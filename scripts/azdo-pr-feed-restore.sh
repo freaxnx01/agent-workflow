@@ -59,7 +59,9 @@ HERMETIC_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 if [[ "${1:-}" != --hermetic ]]; then
   hermetic_home="$(/usr/bin/mktemp -d)"
   /usr/bin/chmod 0700 "$hermetic_home"
-  : > "$hermetic_home/no-plugins"
+  # NUGET_PLUGIN_PATHS below names a path in this fresh directory that is never
+  # created: plugin discovery is pinned to it and finds nothing. NuGet would
+  # start any file it names as a plugin, an empty one included (#723).
   passthrough=(
     "SYSTEM_ACCESSTOKEN=${SYSTEM_ACCESSTOKEN:-}"
     "AWF_NUGET_FEEDS=${AWF_NUGET_FEEDS:-}"

@@ -335,6 +335,9 @@ assert_contains "restore_runs_on_seed_worktree: the seed is the first parent" \
 assert_contains "restore_runs_on_seed_worktree: in a worktree under the work dir" \
   "pwd=$TMP/w/" "$LOGTEXT"
 assert_not_contains "token_not_in_argv" "$SECRET" "$LOGTEXT"
+# NuGet starts any file NUGET_PLUGIN_PATHS names (#723): a path that does not
+# exist pins plugin discovery to nothing without handing NuGet a file to run.
+assert_contains "nuget_plugin_paths_names_no_file" "plugins=absent" "$LOGTEXT"
 assert_eq "temp_config_removed" "" \
   "$(find "$TMP/w" -name 'feed-config.*' | head -n1)"
 assert_eq "success_emits_setvariable" \
