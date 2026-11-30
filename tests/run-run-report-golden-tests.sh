@@ -335,7 +335,7 @@ for wiring in \
   'PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}'
 do
   name="wiring: ${wiring%%:*}"
-  if printf '%s\n' "$STEP_ENV" | grep -qxF -- "$wiring"; then
+  if grep -qxF -- "$wiring" <<< "$STEP_ENV"; then
     pass "$name"
   else
     fail "$name" "no '$wiring' in the Post run report step"

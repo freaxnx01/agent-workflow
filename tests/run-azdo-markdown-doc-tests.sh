@@ -27,14 +27,14 @@ fail() {
 # has NAME TEXT PATTERN [grep flags] — assert PATTERN matches TEXT.
 has() {
   local name="$1" text="$2" pattern="$3" flags="${4:--E}"
-  if printf '%s\n' "$text" | grep -q "$flags" -- "$pattern"; then pass "$name"
+  if grep -q "$flags" -- "$pattern" <<< "$text"; then pass "$name"
   else fail "$name" "no match for: $pattern"; fi
 }
 
 # lacks NAME TEXT PATTERN — assert a fixed string is absent.
 lacks() {
   local name="$1" text="$2" pattern="$3"
-  if printf '%s\n' "$text" | grep -qF -- "$pattern"; then fail "$name" "found: $pattern"
+  if grep -qF -- "$pattern" <<< "$text"; then fail "$name" "found: $pattern"
   else pass "$name"; fi
 }
 

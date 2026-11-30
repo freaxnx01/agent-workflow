@@ -64,7 +64,7 @@ source "$SCRIPT"
 verdict_of() { jq -r --arg r "$1" '.[] | select(.repo == $r) | .verdict' <<< "$graded"; }
 findings_of() { jq -r --arg r "$1" '.[] | select(.repo == $r) | .findings[].code' <<< "$graded"; }
 has_finding() {
-  findings_of "$1" | grep -qx "$2"
+  grep -qx "$2" <<< "$(findings_of "$1")"
 }
 assert_finding() {
   if has_finding "$1" "$2"; then pass "$3"
