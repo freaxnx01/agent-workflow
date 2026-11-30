@@ -3529,7 +3529,7 @@ An alarm raised before this change lists its issues only in its body. The
 resume no longer reads that list: add `ai:paused` to those issues by hand
 before running `pipeline-resume.sh`, or re-dispatch them by hand.
 
-# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@f9d0675)
+# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@4484c6e)
 
 # Azure DevOps Pipeline Agent Setup
 
@@ -3843,6 +3843,12 @@ needs history — GitVersion, MinVer, Nerdbank.GitVersioning — may drop the li
   name, for example `master`, not `refs/heads/master`. Azure DevOps does not
   report the default branch to the job, so without it the restore takes `main`
   and refuses every PR to any other branch.
+
+A step cannot shield itself from a pipeline variable: Azure DevOps drops an
+`env:` entry whose value is empty, so `NAME: ''` in the YAML leaves an inherited
+variable of that name in place (#725). The scripts' `AWF_TEST_*` test hooks are
+therefore ignored unless the tests pass `--test-hooks` on the command line,
+which the template never does.
 
 **No extra permission.** Both pipelines run as the same project build service,
 so the **Feed Reader** role granted in 14.3 already covers this one.
