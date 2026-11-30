@@ -91,6 +91,11 @@ JSON
 jq -n '[range(1; 201) | {number: ., title: "issue \(.)", labels: [],
   milestone: (if . <= 3 then null else {title: "v1.2 · goal"} end),
   createdAt: "2026-01-01T00:00:00Z"}]' > "$WORK/issues-full-page.json"
+# A full Forgejo page: 100 open issues (its limit=100 cap), all but three already
+# scheduled into v1.2, so the filter leaves three rows.
+jq -n '[range(1; 101) | {number: ., title: "issue \(.)", labels: [],
+  milestone: (if . <= 3 then null else {title: "v1.2 · goal"} end),
+  createdAt: "2026-01-01T00:00:00Z"}]' > "$WORK/issues-full-page-fj.json"
 printf '%s\n' '[{"title": "v1.2 · goal", "due_on": null}, {"title": "backlog", "due_on": null}]' > "$WORK/ms-with-backlog.json"
 printf '%s\n' '[{"title": "v1.2 · goal", "due_on": null}]' > "$WORK/ms-without-backlog.json"
 printf '%s\n' '{"number": 42, "milestone": {"title": "v1.2 · goal"}}' > "$WORK/issue-in-v12.json"
@@ -231,6 +236,13 @@ code="$(blocks "$CMDS/milestone.md" Forgejo triage 1)"
 run "$code" "$WORK/ms-with-backlog.json" /dev/null
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
 ok "lists backlog (not parked/roadmap) + every no-milestone issue" "got: $(numbers "$OUT")" test "$(numbers "$OUT")" = "1,2,6"
+ok "reports what was fetched, not what survived the filter" "$OUT" \
+  has "$OUT" "fetched: 6 of at most 100"
+ISSUES="$WORK/issues-full-page-fj.json" run "$code" "$WORK/ms-with-backlog.json" /dev/null
+ok "a full page of 100 reports the cap even when the filter leaves 3 rows" \
+  "rows: $(numbers "$OUT"); $OUT" has "$OUT" "fetched: 100 of at most 100"
+ok "the full page still lists only the 3 unscheduled issues" "got: $(numbers "$OUT")" \
+  test "$(numbers "$OUT")" = "1,2,3"
 run "$code" "$WORK/ms-without-backlog.json" /dev/null
 ok "missing backlog is reported with the create pointer" "$OUT" has "$OUT" "/milestone new backlog"
 
