@@ -66,6 +66,42 @@ Claude Code implements the issue on a new branch and opens a draft PR.
    dispatch a genuinely trivial issue without enriching it, say so explicitly and
    apply a `turns:50` label alongside `ai-implement` to keep the budget honest.
 
+6. **Plan does not write workflow files** — see *Workflow-file guard* below. A hard
+   stop unless the stub already sets `app-token-workflows-write: true`.
+
+## Workflow-file guard — check before labeling (#664)
+
+A plan that creates or edits `.github/workflows/` files cannot be pushed by the
+implement run with the default App token: it carries no `workflows` permission
+unless the consumer set `app-token-workflows-write: true` (by design, #469 — this
+command never widens it). The run does the work, the push is rejected, and the PR
+lands incomplete (#646). So this is a **stop**, not a warning: do not apply
+`ai-implement`, and name both ways forward.
+
+Scan the file lists of the issue's `## Implementation Plan` section (plan prose, `Test:` lines and example code
+blocks do not count), then look at the repo's `agent.yml` stub. `<N>` and `<owner/repo>` are the issue and repo; the stub is read
+from the local checkout when it has one, otherwise through the contents API:
+
+```bash
+source "$HOME/.claude/scripts/lib/plan-workflows.sh"
+mapfile -t workflow_paths < <(gh issue view <N> --repo <owner/repo> --json body --jq .body | plan_section | plan_workflow_paths)
+if (( ${#workflow_paths[@]} > 0 )); then
+  stub=$(cat .github/workflows/agent.yml 2>/dev/null \
+    || gh api repos/<owner/repo>/contents/.github/workflows/agent.yml --jq .content | base64 -d 2>/dev/null \
+    || true)
+  if printf '%s\n' "$stub" | agent_yml_sets_workflows_write; then
+    echo "note: plan edits workflow files and agent.yml sets app-token-workflows-write: true — the pipeline App must also hold the Workflows permission (docs/PIPELINE-APP-SETUP.md)"
+  else
+    workflow_stop_implement "${workflow_paths[@]}"
+  fi
+fi
+```
+
+If the output starts with `STOP:`, print it as the final output and **end the
+command** — no contract comment, no label. Once the option is taken (the input set
+in the stub, or the plan re-edited and the body updated), re-run `/gh:implement`.
+If the output is the `note:` line, pass it on in the report and continue.
+
 ## Post the implementation contract
 
 Read `~/.claude/commands/gh/implementation-contract.md` and follow it: apply its
