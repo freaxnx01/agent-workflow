@@ -63,6 +63,11 @@ there. Check with `--format ansi`: `ESC[2m` before the text means it's a suggest
 which a prompt simply replaces. Sending Enter does **not** submit a suggestion. To act
 on one, send its text with `herdr agent prompt`.
 
+An **empty** input line isn't bare `❯` either: the read shows `❯` followed by a
+non-breaking space (`\xc2\xa0`) and often `\r`. A check that tests "anything after `❯`"
+flags every idle pane as a draft (seen 2026-11-20 on all 19 panes). Strip NBSP, `\r`
+and whitespace first; only what is left counts as a draft.
+
 Send `/loose-ends` to the eligible idle or done panes in parallel
 (`herdr agent prompt <pane> "/loose-ends" --wait --timeout 400000`), then read the replies:
 
@@ -77,6 +82,11 @@ meanwhile may have a new prompt from the user and must be skipped.
 - Anything open: send `/handoff` and confirm from the transcript that the handoff
   was saved (and pushed, if the repo does that). On a **detached HEAD** it can't
   commit, so the files exist only in that worktree. Warn the user not to delete it.
+
+  As evidence, look for a handoff file written after the `/handoff` was sent. A
+  session started in `~` or a handoff that reused an existing file may leave only
+  an updated `handoffs.md` index. That counts too: the index is written last, once
+  the handoff is complete. Say in the report which panes rest on the index alone.
 
 `/handoff` sometimes asks a question. If the transcript shows an answer you didn't
 send, or `/clear` sitting in the input line, tell the user. Someone else may be
