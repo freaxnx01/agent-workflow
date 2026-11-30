@@ -377,8 +377,10 @@ print("backlog: present" if "backlog" in titles
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=created&order=desc" \
   | python3 -c '
 import sys, json
+issues = json.load(sys.stdin)
+print("fetched:", len(issues), "of at most 100")
 rows = []
-for i in json.load(sys.stdin):
+for i in issues:
     where = (i.get("milestone") or {}).get("title")
     labels = [l["name"] for l in i.get("labels") or []]
     if where == "backlog":
@@ -395,8 +397,12 @@ carry on: the no-milestone part of the list is still worth walking. **Never
 create it.**
 
 Print the count with the list, and show for each row whether it sits in
-`backlog` or has `no milestone`. If nothing came back, say there is nothing to
-triage and **stop. Do not enter the walk.**
+`backlog` or has `no milestone`. **Truncation guard:** the fetch caps at 100
+open issues, and the filter runs over that page alone — so read the `fetched:`
+line, not the number of rows. If it says 100, say the list may be incomplete
+rather than implying it is everything, even when the filter left few rows or
+none. If no rows came back, say there is nothing to triage and **stop. Do not
+enter the walk.**
 
 **Phase 2 — walk it.** Fetch the open milestones **once**, before the walk:
 
