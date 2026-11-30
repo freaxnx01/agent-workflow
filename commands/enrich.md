@@ -477,7 +477,11 @@ extra file reads to orient itself. Replace the issue body with:
    section, before the implementation plan.
 4. When Step 5.5 wrote `workflow-warning.md`, a `## Dispatch warning: workflow files`
    section containing its text verbatim, right before the plan — the dispatcher
-   reads the body, so the warning has to live there.
+   reads the body, so the warning has to live there. Keep the text as written: the
+   body is inlined into the implementing agent's prompt, so the warning opens by
+   addressing the operator and telling the agent to ignore it — otherwise option 1
+   ("set `app-token-workflows-write: true`") reads to the agent as a task, and that
+   is the one change it must never make (#469).
 5. An `## Implementation Plan` section containing the **full plan content
    inlined verbatim** (not a link) — the task breakdown, file structure, TDD
    steps, and exact code to produce, exactly as written to the plan file in

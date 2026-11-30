@@ -119,6 +119,27 @@ assert_eq "empty input yields nothing and exits 0" "rc=0" "$got"
 got="$(plan_workflow_paths < "$WORK/plan-nested.md")"
 assert_eq "a nested shorter fence does not end the outer fence" ".github/workflows/real.yml" "$got"
 
+# Trailing commentary on a file line is normal in this repo's plans, and a hard
+# stop has no override — so a workflow path named in a comment about another file
+# is not a write.
+{
+  printf '%s\n' \
+    '- Modify: `docs/CONSUMER-SETUP.md` — document the `.github/workflows/agent.yml` stub' \
+    '- Modify: `scripts/a.sh` — see `gates` for context'
+} > "$WORK/plan-commentary.md"
+got="$(plan_workflow_paths < "$WORK/plan-commentary.md")"
+assert_eq "a workflow path in a file line's trailing commentary is not a write" "" "$got"
+
+{
+  printf '%s\n' \
+    '- Create: `.github/workflows/commented.yml` — the new lint job' \
+    '- Rename: `.github/workflows/from.yml` → `.github/workflows/to.yml`' \
+    '- Create: .github/workflows/no-backticks.yml'
+} > "$WORK/plan-paths.md"
+got="$(plan_workflow_paths < "$WORK/plan-paths.md")"
+want=$'.github/workflows/commented.yml\n.github/workflows/from.yml\n.github/workflows/no-backticks.yml\n.github/workflows/to.yml'
+assert_eq "a real write survives commentary; rename names both paths; a bare path still counts" "$want" "$got"
+
 section "plan_section"
 
 # Built with printf, not a heredoc, so no level-2 heading sits at column 0 of this
@@ -136,8 +157,20 @@ assert_eq "only the Implementation Plan section is scanned" ".github/workflows/i
 got="$(printf 'no plan here\n- Create: `.github/workflows/x.yml`\n' | plan_section | plan_workflow_paths)"
 assert_eq "a body without the section yields nothing" "" "$got"
 
+# Precondition 5 accepts the heading as a case-insensitive prefix
+# (`grep -qi '^## Implementation Plan'`), so the guard has to see those bodies
+# too — otherwise they dispatch with the guard finding nothing.
+for heading in '## Implementation plan' '## Implementation Plan (revised)' '## IMPLEMENTATION PLAN'; do
+  printf '%s\n' 'Original description.' '' "$heading" '' \
+    '- Create: `.github/workflows/in-plan.yml`' > "$WORK/body-heading.md"
+  got="$(plan_section < "$WORK/body-heading.md" | plan_workflow_paths)"
+  assert_eq "the section is found under '$heading'" ".github/workflows/in-plan.yml" "$got"
+done
+
 section "agent_yml_sets_workflows_write"
 
+# No `uses:` names an implement workflow here, so the opt-in cannot be attributed
+# to a job and counts — the documented fallback to the unscoped read.
 if printf 'jobs:\n  x:\n    with:\n      app-token-workflows-write: true\n' | agent_yml_sets_workflows_write; then
   pass "true is recognised"
 else
@@ -157,6 +190,48 @@ if printf '      app-token-pipeline: true\n' | agent_yml_sets_workflows_write; t
   fail "an unrelated input is not recognised"
 else
   pass "an unrelated input is not recognised"
+fi
+
+# The opt-in belongs to one job. A second job setting it does not opt the
+# implement job in.
+printf '%s\n' 'jobs:' \
+  '  claude:' \
+  '    uses: freaxnx01/agent-workflow/.github/workflows/agent-implement.yml@v2' \
+  '    with:' \
+  '      issue-number: 1' \
+  '  other:' \
+  '    uses: freaxnx01/agent-workflow/.github/workflows/chain-dispatch.yml@v2' \
+  '    with:' \
+  '      app-token-workflows-write: true' > "$WORK/stub-other-job.yml"
+if agent_yml_sets_workflows_write < "$WORK/stub-other-job.yml"; then
+  fail "another job's opt-in does not count for the implement job"
+else
+  pass "another job's opt-in does not count for the implement job"
+fi
+
+printf '%s\n' 'jobs:' \
+  '  claude:   # trigger' \
+  '    uses: freaxnx01/agent-workflow/.github/workflows/agent-implement.yml@v2' \
+  '    with:' \
+  '      app-token-workflows-write: true' \
+  '  other:' \
+  '    uses: freaxnx01/agent-workflow/.github/workflows/chain-dispatch.yml@v2' > "$WORK/stub-implement-job.yml"
+if agent_yml_sets_workflows_write < "$WORK/stub-implement-job.yml"; then
+  pass "the implement job's own opt-in counts"
+else
+  fail "the implement job's own opt-in counts"
+fi
+
+# The legacy stub name is still the implement job.
+printf '%s\n' 'jobs:' \
+  '  claude:' \
+  '    uses: freaxnx01/agent-workflow/.github/workflows/claude-implement.yml@v1' \
+  '    with:' \
+  '      app-token-workflows-write: true' > "$WORK/stub-legacy.yml"
+if agent_yml_sets_workflows_write < "$WORK/stub-legacy.yml"; then
+  pass "the legacy claude-implement.yml job's opt-in counts"
+else
+  fail "the legacy claude-implement.yml job's opt-in counts"
 fi
 
 section "warning texts name both options"
@@ -236,13 +311,23 @@ else
 fi
 
 # gh stub: `gh issue view` serves $GH_BODY; `gh api ...contents/...agent.yml`
-# serves $GH_STUB base64-encoded. Every call is logged.
+# serves $GH_STUB base64-encoded. Every call is logged. When $GH_VIEW_FAIL_FILE
+# holds a positive count, `gh issue view` fails transiently that many times
+# first — the i/o-timeout the guard has to retry.
 mkdir -p "$WORK/bin"
 cat > "$WORK/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$*" in
-  *"issue view"*) cat "$GH_BODY" ;;
+  *"issue view"*)
+    fails=0
+    [[ -f "${GH_VIEW_FAIL_FILE:-/nonexistent}" ]] && fails=$(cat "$GH_VIEW_FAIL_FILE")
+    if (( fails > 0 )); then
+      printf '%s' "$(( fails - 1 ))" > "$GH_VIEW_FAIL_FILE"
+      echo "dial tcp 140.82.121.5:443: i/o timeout" >&2
+      exit 1
+    fi
+    cat "$GH_BODY" ;;
   *"contents/.github/workflows/agent.yml"*) base64 < "$GH_STUB" ;;
   *"issue edit"*) echo "label applied" ;;
   *) echo "unexpected gh call: $*" >&2; exit 1 ;;
@@ -250,11 +335,30 @@ esac
 STUB
 chmod +x "$WORK/bin/gh"
 
+# run_guard <issue-body> <api-stub> [local-stub] [cwd-repo]
+# With <local-stub> the run dir carries its own `.github/workflows/agent.yml`,
+# and with <cwd-repo> it is a checkout of that repo — the two inputs to the
+# guard's "only read the local stub when the cwd is the target repo" check.
+# $VIEW_FAILS (default 0) is how many times `gh issue view` fails first.
 run_guard() {
-  local body="$1" stub="$2" dir="$WORK/guard-run"
+  local body="$1" stub="$2" local_stub="${3:-}" cwd_repo="${4:-}" dir="$WORK/guard-run"
   rm -rf "$dir"; mkdir -p "$dir"; : > "$WORK/gh.log"
+  printf '%s' "${VIEW_FAILS:-0}" > "$WORK/view-fails"
+  if [[ -n "$local_stub" ]]; then
+    mkdir -p "$dir/.github/workflows"
+    cp "$local_stub" "$dir/.github/workflows/agent.yml"
+  fi
+  if [[ -n "$cwd_repo" ]]; then
+    git -C "$dir" init -q >/dev/null 2>&1
+    git -C "$dir" remote add origin "https://github.com/$cwd_repo.git"
+    # An insteadOf rewrite must not hide the repo's identity: `git remote
+    # get-url` would report the rewritten URL and the cwd would stop matching.
+    [[ -z "${CWD_INSTEAD_OF:-}" ]] \
+      || git -C "$dir" config "url.$CWD_INSTEAD_OF.insteadOf" "https://github.com/"
+  fi
   ( cd "$dir" \
     && PATH="$WORK/bin:$PATH" HOME="$WORK/home" GH_LOG="$WORK/gh.log" GH_BODY="$body" GH_STUB="$stub" \
+       GH_VIEW_FAIL_FILE="$WORK/view-fails" \
        bash -c "$(printf '%s\n' "$implement_fence" | sed -e 's#<N>#664#g' -e 's#<owner/repo>#o/r#g')" 2>&1 )
 }
 
@@ -263,8 +367,12 @@ for kind in workflow clean; do
   { printf 'Original description.\n\n## Implementation Plan\n\n'; cat "$WORK/plan-$kind.md"; } > "$WORK/body-$kind.md"
 done
 
-printf 'name: agent\njobs:\n  implement:\n    with:\n      model: x\n' > "$WORK/stub-default.yml"
-printf 'name: agent\njobs:\n  implement:\n    with:\n      app-token-workflows-write: true\n' > "$WORK/stub-optin.yml"
+for kind in default optin; do
+  printf '%s\n' 'name: Claude' 'jobs:' '  claude:' \
+    '    uses: freaxnx01/agent-workflow/.github/workflows/agent-implement.yml@v2' \
+    '    with:' '      issue-number: 664' > "$WORK/stub-$kind.yml"
+done
+printf '      app-token-workflows-write: true\n' >> "$WORK/stub-optin.yml"
 
 out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml")"
 assert_has "a workflow plan with the default stub stops" 'STOP: not labelling' "$out"
@@ -280,6 +388,35 @@ assert_has "the opted-in pass still reminds about the App permission" 'Workflows
 
 out="$(run_guard "$WORK/body-clean.md" "$WORK/stub-default.yml")"
 assert_eq "a clean plan passes silently" "" "$out"
+
+# The local checkout is the preferred stub read — but only when it is the repo
+# being dispatched.
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-optin.yml" "o/r")"
+assert_lacks "the cwd's stub is read when the cwd is the target repo" 'STOP' "$out"
+assert_has "the opted-in cwd stub still reminds about the App permission" 'Workflows permission' "$out"
+assert_lacks "reading the cwd's stub skips the contents API" 'contents/.github/workflows/agent.yml' "$(cat "$WORK/gh.log")"
+
+CWD_INSTEAD_OF='git@example.com:'
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-optin.yml" "o/r")"
+assert_lacks "an insteadOf rewrite does not hide that the cwd is the target repo" 'STOP' "$out"
+CWD_INSTEAD_OF=''
+
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-optin.yml" "other/repo")"
+assert_has "an opted-in stub in a foreign checkout does not silence the stop" 'STOP: not labelling' "$out"
+assert_has "the target repo's stub is read through the contents API instead" 'contents/.github/workflows/agent.yml' "$(cat "$WORK/gh.log")"
+
+# A transient body read must fail closed: zero paths found is indistinguishable
+# from a clean plan, and the command would go on to label.
+VIEW_FAILS=9
+rc=0; out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml")" || rc=$?
+assert_has "a body read that keeps failing stops the command" 'STOP: could not read issue' "$out"
+assert_eq "that stop exits non-zero, so the command cannot fall through to the label" "1" "$rc"
+assert_lacks "it does not label after a failed body read" 'issue edit' "$(cat "$WORK/gh.log")"
+
+VIEW_FAILS=2
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml")"
+assert_has "two transient failures are retried, not treated as a clean plan" 'STOP: not labelling' "$out"
+VIEW_FAILS=0
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

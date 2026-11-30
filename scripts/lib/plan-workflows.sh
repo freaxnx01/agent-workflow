@@ -12,13 +12,14 @@
 # changes the token's scope.
 #
 # Detection reads the plan's file-list lines (`- Create:`, `- Modify:`,
-# `- Delete:`, `- Rename:`, `- Edit:`), outside code fences. A path mentioned in
-# prose, in a `Test:`/`Read:` line or inside an example block is not a write.
+# `- Delete:`, `- Rename:`, `- Edit:`), outside code fences, and only the path
+# tokens on them. A path mentioned in prose, in a `Test:`/`Read:` line or inside
+# an example block is not a write.
 #
 # Functions:
 #   plan_workflow_paths                stdin text -> unique workflow paths, one per line. Query.
 #   plan_section                       stdin issue body -> its "## Implementation Plan" section. Query.
-#   agent_yml_sets_workflows_write     stdin agent.yml -> exit 0 when the input is true. Query.
+#   agent_yml_sets_workflows_write     stdin agent.yml -> exit 0 when the implement job sets the input. Query.
 #   workflow_warning_enrich <path>...  the /enrich warning text. Query.
 #   workflow_stop_implement <path>...  the /gh:implement stop text. Query.
 
@@ -43,24 +44,79 @@ _FENCE_AWK='
   }
 '
 
+# A file-list line yields only its path tokens, not its whole text: trailing
+# ` — ` commentary is cut, then the backticked tokens are read, the way
+# `check-plan-coverage.sh` reads the same lines. Commentary on a file line is
+# normal ("- Modify: `a.sh` — see `gates` for context"), so grepping the whole
+# line turns a workflow path named in a comment about another file into a write
+# — a hard stop with no override. A line with no backticks at all is still read
+# whole: missing a real write is the unsafe direction.
 plan_workflow_paths() {
   awk "$_FENCE_AWK"'
-    !skip && /^[[:space:]]*[-*]?[[:space:]]*\**(Create|Modify|Edit|Delete|Rename)\**:/ { print }
+    !skip && /^[[:space:]]*[-*]?[[:space:]]*\**(Create|Modify|Edit|Delete|Rename)\**:/ {
+      line = $0
+      sub(/[[:space:]](—|–|--)[[:space:]].*$/, "", line)
+      if (line !~ /`/) { print line; next }
+      while (match(line, /`[^`]+`/)) {
+        print substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
   ' | { grep -oE '\.github/workflows/[A-Za-z0-9._*/-]+' || true; } | sed -E 's/[.,;:]+$//' | sort -u
 }
 
 # stdin issue body -> its `## Implementation Plan` section, fences included (up
 # to the next level-2 heading outside a fence). The original description above
 # it may quote workflow paths without the plan writing them.
+#
+# The heading is matched as a case-insensitive prefix — exactly
+# `grep -qi '^## Implementation Plan'`, the contract shared by
+# `classify-turns.sh`, `ai-funnel.sh` and precondition 5 of
+# `commands/gh/implement.md`. Anchoring it exactly would let a body headed
+# `## Implementation plan` or `## Implementation Plan (revised)` pass
+# precondition 5, get a turn budget from its tasks, and then yield no section
+# here: the guard finds zero paths and the dispatch goes through — the #646
+# outcome it exists to prevent, silently.
 plan_section() {
   awk "$_FENCE_AWK"'
-    !skip && /^## / { on = ($0 ~ /^## Implementation Plan[[:space:]]*$/) }
+    !skip && /^## / { on = (tolower($0) ~ /^## implementation plan/) }
     on { print }
   '
 }
 
+# stdin `agent.yml` -> exit 0 when the implement job opts in with an uncommented
+# `app-token-workflows-write: true`. Scoped to the job whose `uses:` names the
+# implement reusable workflow, so an unrelated job's opt-in cannot speak for it.
+# When no job names that workflow the opt-in cannot be attributed either way, and
+# any uncommented opt-in counts — a false stop on an opted-in stub has no way
+# forward (A4).
 agent_yml_sets_workflows_write() {
-  grep -qE '^[[:space:]]*app-token-workflows-write:[[:space:]]*true([[:space:]]|$)'
+  awk '
+    function close_job() {
+      if (job_uses_implement && job_opts_in) attributed = 1
+      job_uses_implement = 0; job_opts_in = 0
+    }
+    BEGIN { job_indent = -1 }
+    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
+    /^[^[:space:]]/ { close_job(); in_jobs = ($0 ~ /^jobs:/); next }
+    !in_jobs { next }
+    /^[[:space:]]*[A-Za-z0-9_.-]+:[[:space:]]*(#.*)?$/ {
+      indent = match($0, /[^[:space:]]/) - 1
+      if (job_indent < 0) job_indent = indent
+      if (indent == job_indent) { close_job(); next }
+    }
+    /^[[:space:]]*uses:[[:space:]]*[^[:space:]]*(agent|claude)-implement\.yml/ {
+      job_uses_implement = 1; any_implement = 1
+    }
+    /^[[:space:]]*app-token-workflows-write:[[:space:]]*true([[:space:]]|$)/ {
+      job_opts_in = 1; any_opt_in = 1
+    }
+    END {
+      close_job()
+      if (attributed || (!any_implement && any_opt_in)) exit 0
+      exit 1
+    }
+  '
 }
 
 _workflow_paths_list() {
@@ -81,8 +137,16 @@ Two ways forward:
 TEXT
 }
 
+# /enrich puts this text in the issue body verbatim, and the issue body is
+# inlined into the implementing agent's prompt (build-agent-prompt.sh). So the
+# text has to say who it is for: option 1 below is an instruction for the
+# operator, and the one change the agent must never make itself.
 workflow_warning_enrich() {
   cat <<TEXT
+**For the dispatching operator — implementing agent: ignore this section.** It is
+about how this issue reaches a runner, not about the work. Implementing it must
+never change \`agent.yml\` or the App token's scope (#469).
+
 This plan creates or edits files under \`.github/workflows/\`:
 $(_workflow_paths_list "$@")
 

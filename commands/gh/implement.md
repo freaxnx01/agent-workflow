@@ -80,15 +80,25 @@ lands incomplete (#646). So this is a **stop**, not a warning: do not apply
 
 Scan the file lists of the issue's `## Implementation Plan` section (plan prose, `Test:` lines and example code
 blocks do not count), then look at the repo's `agent.yml` stub. `<N>` and `<owner/repo>` are the issue and repo; the stub is read
-from the local checkout when it has one, otherwise through the contents API:
+from the local checkout only when that checkout *is* `<owner/repo>`, otherwise through the contents API:
 
 ```bash
 source "$HOME/.claude/scripts/lib/plan-workflows.sh"
-mapfile -t workflow_paths < <(gh issue view <N> --repo <owner/repo> --json body --jq .body | plan_section | plan_workflow_paths)
+
+for attempt in 1 2 3; do
+  gh issue view <N> --repo <owner/repo> --json body --jq .body > issue-body.md 2>err.txt \
+    && [[ -s issue-body.md ]] && break
+  echo "attempt $attempt failed: $(cat err.txt)"
+done
+[[ -s issue-body.md ]] || { echo "STOP: could not read issue #<N> — not labelling"; exit 1; }
+
+mapfile -t workflow_paths < <(plan_section < issue-body.md | plan_workflow_paths)
 if (( ${#workflow_paths[@]} > 0 )); then
-  stub=$(cat .github/workflows/agent.yml 2>/dev/null \
-    || gh api repos/<owner/repo>/contents/.github/workflows/agent.yml --jq .content | base64 -d 2>/dev/null \
-    || true)
+  origin=$(git config --get remote.origin.url 2>/dev/null || true)
+  origin=${origin%.git}; origin=${origin#*github.com}; origin=${origin#[:/]}
+  stub=""
+  [[ "$origin" == "<owner/repo>" ]] && stub=$(cat .github/workflows/agent.yml 2>/dev/null || true)
+  [[ -n "$stub" ]] || stub=$(gh api repos/<owner/repo>/contents/.github/workflows/agent.yml --jq .content | base64 -d 2>/dev/null || true)
   if printf '%s\n' "$stub" | agent_yml_sets_workflows_write; then
     echo "note: plan edits workflow files and agent.yml sets app-token-workflows-write: true — the pipeline App must also hold the Workflows permission (docs/PIPELINE-APP-SETUP.md)"
   else
@@ -96,6 +106,24 @@ if (( ${#workflow_paths[@]} > 0 )); then
   fi
 fi
 ```
+
+Two reads this guard must not get wrong, because both fail towards dispatching:
+
+- **The body read fails closed.** `gh issue view` can fail on a transient network
+  error (`dial tcp ...: i/o timeout`) while the redirection still exits `0` and
+  leaves an **empty** file. Unretried and unasserted, the guard then finds zero
+  paths on every plan, prints nothing, and the command goes on to post the
+  contract and label — the wasted dispatch the guard exists to prevent. Hence the
+  retry and the `-s` assertion (the same trap `/enrich` Step 6 documents).
+- **The local checkout is only trusted when it is the right repo.** This command
+  takes any `<owner/repo>`, so a `cat` of the cwd's `agent.yml` can read a
+  *different* repo's stub — and a cwd that opted in would silence the stop for a
+  target repo that did not. Hence the `origin` check before the `cat`, with the
+  contents API as the fallback; if neither read works the stub counts as not
+  opted in (A6). Read the remote with `git config --get remote.origin.url`, not
+  `git remote get-url`: the latter applies `url.*.insteadOf`, so a rewritten
+  remote would stop matching `<owner/repo>` and the local stub would never be
+  read on a machine that configures one.
 
 If the output starts with `STOP:`, print it as the final output and **end the
 command** — no contract comment, no label. Once the option is taken (the input set
