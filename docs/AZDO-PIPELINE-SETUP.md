@@ -173,7 +173,9 @@ webhook resource trigger is not the CI trigger and is unaffected.
 
 The agent opens a PR; this section makes a **build validation** run gate it
 before a human merges. The pipeline is separate from the `ai-implement` one and
-holds no secrets.
+holds no secrets. It also runs on its own agent pool, so no PR's code ever runs
+on the agent registration that takes `ai-implement` jobs — see *Run validation
+on its own pool* below.
 
 ### 9.1 Add the pipeline file
 
@@ -186,15 +188,20 @@ driver refuses to push or open a PR for agent changes to pipeline files
 
 1. *Pipelines > New pipeline > Azure Repos Git > Existing YAML file*, and pick
    `azure-pipelines-pr.yml`.
-2. Create it with **no** variables and link **no** variable group. Never put
-   `CLAUDE_CODE_OAUTH_TOKEN` here. Variables are per pipeline, so this one
-   inherits nothing from the `ai-implement` pipeline.
+2. Create it with **no secret** variables and link **no** variable group. Never
+   put `CLAUDE_CODE_OAUTH_TOKEN` here. Variables are per pipeline, so this one
+   inherits nothing from the `ai-implement` pipeline. Only these non-secret
+   variables belong here, and only for a repo with private feeds (9.6):
+   `AGENT_WORKFLOW_REF`, `AWF_NUGET_FEEDS`, `AWF_NUGET_RESTORE` and, when the
+   default branch is not `main`, `AWF_DEFAULT_BRANCH`.
 3. Turn on *Project settings > Pipelines > Settings > Limit job authorization
    scope to current project*.
-4. Authorize the pipeline on the agent pool: *Project settings > Agent pools >
-   `<pool>` > Security > Pipeline permissions*, or approve the prompt on its
-   first run. Until it is authorized, every validation build stays *not
-   started*, and the policy waits on it indefinitely.
+4. Authorize the pipeline on the **validation** pool: *Project settings > Agent
+   pools > `<validation-pool>` > Security > Pipeline permissions*, or approve
+   the prompt on its first run. Not on `<pool>` — that pool admits only the
+   `ai-implement` pipeline (*Run validation on its own pool*). Until it is
+   authorized, every validation build stays *not started*, and the policy waits
+   on it indefinitely.
 5. *Pipelines > (pipeline) > Edit > ... > Triggers > Continuous integration*:
    tick **Override the YAML continuous integration trigger from here** and
    leave **Enable continuous integration** unticked. Through the REST API this
@@ -203,7 +210,10 @@ driver refuses to push or open a PR for agent changes to pipeline files
    branch, and an agent-pushed branch could queue this pipeline with no PR.
 
 A build service token is still issued to the job, but no step sees it unless it
-is mapped, and the template maps none.
+is mapped. The template maps it into one step only — the private-feed restore
+of 9.6, which runs agent-workflow's own code and is skipped entirely while
+`AWF_NUGET_FEEDS` is empty or unset. For a repo without private feeds the
+template therefore still maps nothing.
 
 ### 9.3 Require it on the default branch
 
@@ -262,6 +272,139 @@ The agent's PRs are always drafts, so validation runs when a human publishes
 the PR, which is also when the policy starts to gate completion. This is
 intended. Do not let the agent publish its own PRs to get an earlier build.
 
+### 9.6 Private feeds
+
+A repo whose build needs a package that only a private Azure Artifacts feed
+serves cannot restore in this pipeline: it maps no credential, because it runs
+code from the PR. With a required build-validation policy every one of its PRs
+would be red. The template's two trusted steps solve that without handing the
+PR's code a token (#699).
+
+**What they do.** The first clones agent-workflow at the pinned
+`AGENT_WORKFLOW_REF`. The second — the only step of this pipeline that holds
+`System.AccessToken` — runs `scripts/azdo-pr-feed-restore.sh`, which restores
+into `/var/cache/awf-nuget` exactly as the implement run does (section 14) and
+then sets `NUGET_FALLBACK_PACKAGES` for the build step. The build step itself
+gets no token and no clone; it reads the private packages out of that folder.
+A final `always()` step empties the folder again, so nothing private outlives
+the job.
+
+**Why the target branch.** For a PR build Azure DevOps checks out
+`refs/pull/<n>/merge`, a merge commit whose **first parent** is the target
+branch's tip at merge time. That parent is the seed: a commit the policy
+already vouched for, which is why the restore may evaluate its MSBuild logic
+while the token is set. Nothing from the PR is ever evaluated. The template's
+`fetchDepth: 2` is what makes that parent available.
+
+`fetchDepth: 2` is in every copy of the template, with or without private
+feeds, and makes the checkout shallow. A repo without private feeds whose build
+needs history — GitVersion, MinVer, Nerdbank.GitVersioning — may drop the line.
+
+**Variables.** On the validation pipeline (9.2), all non-secret:
+
+- `AGENT_WORKFLOW_REF` — the same pinned SHA as the `ai-implement` pipeline.
+- `AWF_NUGET_FEEDS` — the same value as section 14.1. Leave it unset and both
+  steps are skipped, which is the behaviour of a repo without private feeds.
+- `AWF_NUGET_RESTORE` — only if section 14.2 applies.
+- `AWF_DEFAULT_BRANCH` — only if the default branch is not `main`: its short
+  name, for example `master`, not `refs/heads/master`. Azure DevOps does not
+  report the default branch to the job, so without it the restore takes `main`
+  and refuses every PR to any other branch.
+
+**No extra permission.** Both pipelines run as the same project build service,
+so the **Feed Reader** role granted in 14.3 already covers this one.
+
+**Preconditions.**
+
+- **A fresh agent per job**, as in
+  `docker/azp-agent/azp-agent.service.example`. The validation pipeline has no
+  user boundary: the PR's build step runs as the same user as the token-holding
+  step. Within one job the order protects the token; across jobs it does not,
+  so an earlier job must not be able to leave anything behind for the next
+  one's trusted step to pick up. Both trusted steps run hermetically — a fresh
+  `HOME`, no global or system git config, a fixed `PATH`, MSBuild user imports
+  and NuGet plugins off, and the entry point refuses a `dotnet` this user can
+  write — which reduces the damage when the precondition is not met, but does
+  not remove the precondition.
+- **The PR targets the default branch.** The restore refuses otherwise:
+  a PR retargeted onto an agent-pushed branch would make agent-written code
+  the seed.
+- **The agent has the .NET SDK and the package folder**, which is the `dotnet`
+  image of 14.4 — the same one the implement pipeline needs.
+- **The repo's tracked `nuget.config` must not list the private feed.** The
+  untokened build would otherwise ask the feed for every package that is not
+  in the fallback folder and fail with `NU1301` — see 14.5 for the
+  `packageSourceMapping` that avoids this.
+
+**The limitation.** A PR that **adds** a private package, or **raises** its
+version, stays red: the new package is not on the target branch, so the
+restore never fetched it and the build cannot. Such a PR needs a human with
+*Bypass policies when completing pull requests* to complete it with an
+override. Add the package to the default branch first and the next PR is green
+again.
+
+**When the step refuses.** The log line says which kind of problem it is:
+
+- `pr feed restore: <cause>` — an input was refused and nothing was restored:
+  a feed URL that is not an Azure DevOps one (14.1), an `AWF_NUGET_RESTORE`
+  entry that is not a relative solution or project path (14.2), a cache folder
+  that is a symlink or not owned by the job user (rebuild the image), a build
+  that is not a PR merge commit (someone queued the pipeline by hand), a PR
+  that does not target the default branch (or a default branch other than
+  `main` without `AWF_DEFAULT_BRANCH`), a `dotnet` that this user can write,
+  or an MSBuild/NuGet file above `Agent.TempDirectory` left by an earlier job.
+- `private feed restore: <cause>` — there was nothing to restore, so the Feed
+  Reader role is not the cause. Set `AWF_NUGET_RESTORE` (14.2).
+- `private feed restore failed (<feed>): check that the build service has the
+  Feed Reader role on the feed` — the restore itself failed. Same checklist as
+  14.6; `dotnet restore`'s own error is in the log just above the line.
+
+A refusal fails the validation build, so a PR is never merged on the strength
+of a build whose private packages were missing.
+
+### 9.7 Run validation on its own pool
+
+The validation pipeline runs the PR's own YAML, and its build step runs as the
+agent's user. That user owns `/azp/agent`, the volume the unit in section 3
+keeps across jobs, which holds the agent binaries and the registration files
+`.credentials` and `.credentials_rsaparams`. PR code can read those two and
+impersonate the agent from anywhere — the impersonating agent then receives the
+next job on that registration, an `ai-implement` one with its secrets — or
+rewrite the binaries the next job runs.
+
+The section 13 boundary does not cover this. It protects an implement run from
+the agent *it* starts, not from a job that ran earlier on the same
+registration. Nor does the `pool:` value in the PR's YAML: the PR controls that
+file (9.4). The separation has to be enforced by Azure DevOps, which is what
+the pool permissions below do.
+
+**Set up a second agent**, exactly as in 10.1: its own `<name>` (for example
+`<name>-validation`) and so its own `AZP_AGENT_NAME`, container name and
+`<volume>`, its own one-shot registration from section 2 with
+`AZP_POOL=<validation-pool>`, and its own unit from section 3. Never the
+implement agent's volume. Use `<image>-dotnet` if the repo's validation builds
+.NET (section 10).
+
+> **Warning:** as in 10.1, `scripts/azp-agent-start.sh` registers with
+> `--replace`: reusing the implement agent's `<name>` silently replaces it in
+> its pool, and that agent stops connecting.
+
+**Then set the pool permissions.** On *Project settings > Agent pools >
+`<pool>` > Security > Pipeline permissions*: turn **Grant access permission to
+all pipelines** off, and list only the `ai-implement` pipeline. Leaving open
+access on is the trap — authorizing `ai-implement` explicitly changes nothing
+while every other pipeline is admitted too. On `<validation-pool>`, authorize
+the validation pipeline (9.2 step 4).
+
+Check: open a throwaway PR whose `azure-pipelines-pr.yml` says `pool: <pool>`.
+Its validation build gets no agent — it stays *not started*, waiting for pool
+authorization — and the branch policy stays unsatisfied. Abandon the PR.
+
+**What this does not cover.** The validation agent's own registration is still
+readable by the PR's code, and nothing above changes that. Stolen, it yields
+validation jobs only, plus whatever those jobs carry: with private feeds
+(section 14), the feed-read token the restore step maps in.
+
 ## 10. Route .NET jobs to the dotnet agent
 
 Jobs that need the .NET SDK demand it in the pipeline YAML, which lives in the
@@ -277,6 +420,10 @@ pool:
 The agent advertises its environment variables as capabilities, so the
 `dotnet` image (which sets `AWF_TOOLCHAIN=dotnet`) matches this demand and the
 default image does not. There are two ways to run the variant.
+
+The validation agent (9.7, *Run validation on its own pool*) needs the dotnet
+image too when the repo's validation builds .NET — it is a separate agent in a
+separate pool, so routing within `<pool>` does not reach it.
 
 ### 10.1 A second registration
 
@@ -493,6 +640,11 @@ Four things follow for the operator:
 
    `bug` does not retry (section 11), and nothing is pushed.
 
+This boundary is about the agent an implement run starts. A job that ran
+*earlier* on the same registration — a PR's validation build, which could have
+taken the registration's credentials off `/azp/agent` — is outside it, and is
+kept off this registration by 9.7, *Run validation on its own pool*.
+
 Local runs (`implement-azdo.sh` from a terminal) are unchanged: no boundary, no
 sudo, today's behaviour.
 
@@ -517,6 +669,8 @@ Nothing changes for a repo that uses only public packages: with
 The folder is still emptied before every pipeline run and again when the run
 ends, so no agent sees another job's private packages. Its path is fixed: a
 pipeline variable `AWF_NUGET_CACHE` with any other value refuses the run.
+
+PR build validation restores the same feeds: section 9.6.
 
 ### 14.1 `AWF_NUGET_FEEDS`
 
