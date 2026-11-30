@@ -440,6 +440,32 @@ an issue body pointing at paths that are not on `main` is worse than no issue bo
 because it reads as complete. Release the lock (see *Releasing early*) so the issue
 is not left blocked.
 
+### Step 5.5 — Flag plans that edit workflow files
+
+The implement run's App token cannot push `.github/workflows/` changes unless the
+consumer opted in with `app-token-workflows-write: true` (by design, #469 — do not
+propose widening the default). A plan that writes a workflow file therefore ends in
+a rejected push and an incomplete PR (#646). Catch it here, before anyone
+dispatches. **This step only warns:** enrichment still finishes, and `--headless`
+does not escalate on it. The stop belongs to `/gh:implement`.
+
+Scan the committed plan file's file lists (`<plan-file>` is the plan path from
+Step 4). Plan prose, `Test:` lines and example code blocks do not count:
+
+```bash
+source "$HOME/.claude/scripts/lib/plan-workflows.sh"
+mapfile -t workflow_paths < <(plan_workflow_paths < "<plan-file>")
+rm -f workflow-warning.md
+if (( ${#workflow_paths[@]} > 0 )); then
+  workflow_warning_enrich "${workflow_paths[@]}" | tee workflow-warning.md
+fi
+```
+
+If `workflow-warning.md` exists, Step 6 puts it in the issue body, and Step 7
+repeats it. The warning names both ways forward (the opt-in input plus the App's
+Workflows permission, or re-planning the workflow files as a manual post-merge
+step) and links `docs/PIPELINE-APP-SETUP.md`.
+
 ### Step 6 — Update the issue body
 
 The implementing agent should be able to work from the issue body alone — no
@@ -449,11 +475,14 @@ extra file reads to orient itself. Replace the issue body with:
 2. An `## Acceptance Criteria` section with the approved AC as a `- [ ]` checklist
 3. When `$QUICK` is `yes`, an `## Assumptions` section and a `## Consequences`
    section, before the implementation plan.
-4. An `## Implementation Plan` section containing the **full plan content
+4. When Step 5.5 wrote `workflow-warning.md`, a `## Dispatch warning: workflow files`
+   section containing its text verbatim, right before the plan — the dispatcher
+   reads the body, so the warning has to live there.
+5. An `## Implementation Plan` section containing the **full plan content
    inlined verbatim** (not a link) — the task breakdown, file structure, TDD
    steps, and exact code to produce, exactly as written to the plan file in
    Step 4
-5. A `## Spec` section with just the relative path to the spec file (linked as
+6. A `## Spec` section with just the relative path to the spec file (linked as
    markdown) — for human/reviewer reference only; the implementing agent
    should not need it
 
@@ -557,6 +586,9 @@ Print:
 - Paths to spec and plan files
 - Whether the plan had to be elided to fit the 65,536-character body cap — how many
   blocks of how many, and confirmation that no test code was cut
+- If Step 5.5 flagged workflow files: the warning text, and in place of the line
+  below: "Issue is enriched, but `/gh:implement $ISSUE` will stop until the
+  workflow-file options above are resolved."
 - "Issue is ready — run `/gh:implement $ISSUE` to trigger the agent-workflow."
 
 ---
