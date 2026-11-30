@@ -956,6 +956,7 @@ cleanup_on_exit() {
 }
 
 main() {
+  test_hooks_gate "$@"
   preflight
   print_banner
   read_work_item

@@ -172,7 +172,7 @@ run_loop() {
     CLAUDE_MOCK_REVIEW_DIR="$dir" \
     AZ_MOCK_FIXTURE="$FIXTURES/forge-workitem-azdo.json" AZ_MOCK_MAP="$dir/map" AZ_MOCK_LOG="$dir/az.log" \
     CLAUDE_MOCK_STEPS="$dir/steps" CLAUDE_MOCK_STATE="$dir/claude.state" CLAUDE_MOCK_LOG="$dir/claude.log" \
-    AI_REVIEW=0 "$@" bash -c 'cd "$1" && bash "$2"' _ "$WORK" "$ROOT/scripts/implement-azdo.sh" \
+    AI_REVIEW=0 "$@" bash -c 'cd "$1" && bash "$2" --test-hooks' _ "$WORK" "$ROOT/scripts/implement-azdo.sh" \
     >"$dir/out" 2>"$dir/err" || RC=$?
   OUT="$(cat "$dir/out")"; ERR="$(cat "$dir/err")"
   AZLOG="$(cat "$dir/az.log")"
@@ -209,6 +209,7 @@ run_pipeline() {
   : > "$PIPE_SUDO"; : > "$PIPE_AGENT_ENV"; : > "$PIPE_CACHE_SEEN"
   # AWF_TEST_CACHE_ROOT: no pipeline test ever touches the host's real
   # /var/cache/awf-nuget; the driver uses $TMP/root/var/cache/awf-nuget instead.
+  # run_loop passes --test-hooks, without which the driver ignores it (#725).
   run_loop "$steps" TF_BUILD=True SYSTEM_ACCESSTOKEN="$PIPE_PAT" \
     AZURE_DEVOPS_EXT_PAT="$PIPE_PAT" \
     AWF_BOUNDARY_DIR="${PIPE_BOUNDARY_DIR:-$MOCKS/awf-boundary}" \

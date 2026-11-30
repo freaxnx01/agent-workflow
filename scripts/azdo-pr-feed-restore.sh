@@ -35,7 +35,8 @@ set -euo pipefail
 IFS=$'\n\t'
 
 # The PATH of the hermetic re-exec. AWF_TEST_HERMETIC_PATH replaces it in the
-# tests, which have no SDK and must reach their mocks.
+# tests, which have no SDK and must reach their mocks — and only when they pass
+# --test-hooks (#725).
 HERMETIC_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # The hermetic re-exec, before anything else is sourced or read. The validation
@@ -57,6 +58,10 @@ HERMETIC_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # non-secret pipeline variable is exported into this step, so an inherited
 # marker could skip the re-exec.
 if [[ "${1:-}" != --hermetic ]]; then
+  # A pipeline variable reaches this environment even where the YAML maps the
+  # same name to '' (#725), so the test hooks are dropped unless argv, which no
+  # pipeline variable can set, asks for them.
+  [[ "${1:-}" == --test-hooks ]] || unset AWF_TEST_CACHE_ROOT AWF_TEST_HERMETIC_PATH
   hermetic_home="$(/usr/bin/mktemp -d)"
   /usr/bin/chmod 0700 "$hermetic_home"
   # NUGET_PLUGIN_PATHS below names a path in this fresh directory that is never

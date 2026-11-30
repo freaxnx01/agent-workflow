@@ -19,6 +19,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/lib/private-feed-restore.sh"
 
 main() {
+  test_hooks_gate "$@"
   feed_cache_path_check 2>/dev/null || {
     printf 'pr feed cleanup: %s\n' "$FEED_CACHE_CAUSE" >&2
     exit 1
