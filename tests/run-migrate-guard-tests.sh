@@ -161,6 +161,15 @@ for ref in v1 v1.13.0 v2.2.1 v2.0.0 main master '' v2.3 2.3.0 \
   if guard_ref_ok "$ref"; then fail "${ref:-(empty)} does not qualify"; else pass "${ref:-(empty)} does not qualify"; fi
 done
 
+# A leading zero is decimal, not octal: bash arithmetic would read `08` as an
+# invalid octal literal and abort the whole run. v2.03.0 is 2.3.0, so it qualifies.
+for ref in v2.08.0 v2.03.0 v2.09.1; do
+  rc=0; err="$( (guard_ref_ok "$ref") 2>&1 )" || rc=$?
+  assert_eq "$ref qualifies without an arithmetic error" "0:" "$rc:$err"
+done
+rc=0; err="$( (guard_ref_ok v2.02.9) 2>&1 )" || rc=$?
+assert_eq "v2.02.9 predates the guard, without an arithmetic error" "1:" "$rc:$err"
+
 section "add-milestone-guard — dry run"
 
 MG="$(mktemp -d)"
@@ -171,12 +180,13 @@ printf 'https://github.com/o/a/pull/12\n' > "$MG/pr-url"
 printf 'https://github.com/o/a/pull/7\n' > "$MG/open-pr"
 
 # mg_map <agent-fixture> <milestones-fixture> [extra "<pattern>\t<file>" lines]
-# ORDER MATTERS: the mock answers with the first pattern found in argv, and
-# only the sha call carries `--jq .sha`.
+# ORDER MATTERS: the mock answers with the first pattern found in argv, so
+# the extra lines come first and the sha call (`--jq .sha`) is matched late.
 mg_map() {
   local agent="$1" milestones="$2"; shift 2
   base64 -w0 < "$FIX/$agent" > "$MG/agent.b64"
-  { printf -- '--jq .default_branch\t%s\n' "$MG/default-branch"
+  { if (( $# > 0 )); then printf '%b\n' "$@"; fi
+    printf -- '--jq .default_branch\t%s\n' "$MG/default-branch"
     printf 'git/ref/heads/\t%s\n' "$MG/base-sha"
     printf '.sha\t%s\n' "$MG/sha"
     printf 'contents/.github/workflows/agent.yml\t%s\n' "$MG/agent.b64"
@@ -184,7 +194,6 @@ mg_map() {
     printf 'milestone=none\t%s\n' "$FIX/unmilestoned-two-pages.json"
     printf -- '-X POST repos/o/a/milestones\t%s\n' "$FIX/milestone-created.json"
     printf 'pr create\t%s\n' "$MG/pr-url"
-    if (( $# > 0 )); then printf '%b\n' "$@"; fi
   } > "$MG/map"
 }
 
@@ -192,11 +201,16 @@ GUARD_PATH='.github/workflows/issue-milestone.yml'
 # The stub's *lookup*, and nothing else: an argv pattern of just the path would
 # also match the PUT that writes it.
 GUARD_GET="api repos/o/a/contents/$GUARD_PATH"
+# The same file read on the rollout branch (put_new_file). The `--jq` comes
+# first in that argv, so GUARD_GET does not match it: a test can 404 the default
+# branch and answer on the rollout branch independently.
+BRANCH_GET="?ref=ci/backlog-milestone-guard"
 
 # mg_absent — the normal state of a repo that has not been rolled out yet: the
 # stub lookup 404s, exactly as `gh api` reports a missing file.
 mg_absent() {
-  printf '%s\t%s\n' "$GUARD_GET" 'gh: Not Found (HTTP 404)' > "$MG/fail"
+  printf '%s\t%s\n%s\t%s\n' "$GUARD_GET" 'gh: Not Found (HTTP 404)' \
+    "$BRANCH_GET" 'gh: Not Found (HTTP 404)' > "$MG/fail"
   MG_FAIL="$MG/fail"
 }
 
@@ -230,7 +244,7 @@ assert_not_contains "  → no milestone POST" "$(cat "$MG/log")" '-X POST repos/
 # No 404 seam: the lookup succeeds, so the stub is already there.
 mg_map agent-v2.yml milestones-open.json; MG_FAIL=''
 mg_run
-assert_contains "a consumer that already has the guard is skipped" "$OUT" 'o/a  v2  guard present'
+assert_contains "a consumer that already has the guard is skipped" "$OUT" 'o/a  v2  guard present  unmilestoned:3'
 assert_contains "  → and tallied as skipped" "$OUT" '0 changed, 1 skipped, 0 failed'
 assert_eq "  → exit 0" "0" "$RC"
 assert_not_contains "  → its milestones are not even read" "$(cat "$MG/log")" 'milestones?state=all'
@@ -286,7 +300,7 @@ mg_map agent-v2.yml milestones-open.json 'pr list --repo o/a\t'"$MG/open-pr"
 mg_absent
 mg_run
 assert_contains "a rollout PR already open is not duplicated" "$OUT" \
-  'o/a  v2  PR already open https://github.com/o/a/pull/7'
+  'o/a  v2  PR already open https://github.com/o/a/pull/7  unmilestoned:3'
 assert_eq "  → exit 0" "0" "$RC"
 
 mg_map agent-v2.yml milestones-open.json
@@ -305,6 +319,37 @@ printf '%s\t%s\n%s\t%s\n' \
 MG_FAIL="$MG/fail"
 mg_run
 assert_contains "an unreadable issue list fails the repo" "$OUT" 'o/a  v2  CHECK FAILED'
+assert_eq "  → the run exits 1" "1" "$RC"
+MG_FAIL=''
+
+# A leading-zero pin must not abort the run: the repo after it is still reached.
+# o/a pins v2.08.0 (agent-v2.08.0.yml), o/b the moving v2.
+printf 'o/a\no/b\n' > "$MG/fleet"
+base64 -w0 < "$FIX/agent-v2.08.0.yml" > "$MG/agent-08.b64"
+mg_map agent-v2.yml milestones-open.json \
+  'o/a/contents/.github/workflows/agent.yml --jq .content\t'"$MG/agent-08.b64"
+printf '%s\t%s\n%s\t%s\n' "$GUARD_GET" 'gh: Not Found (HTTP 404)' \
+  'api repos/o/b/contents/'"$GUARD_PATH" 'gh: Not Found (HTTP 404)' > "$MG/fail"
+MG_FAIL="$MG/fail"
+# shellcheck disable=SC2031  # PATH is rebuilt per call from the pristine $MOCKS
+mg_run_fleet() {
+  : > "$MG/log"; RC=0
+  OUT="$(env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$MG/log" GH_MOCK_STDOUT_MAP="$MG/map" \
+           GH_MOCK_FAIL_MAP="$MG/fail" GH_RETRY_SLEEP_CMD=true \
+           CONSUMERS="$(cat "$MG/fleet")" bash "$MIGRATE" --add-milestone-guard 2>&1)" || RC=$?
+}
+mg_run_fleet
+assert_contains "a v2.08.0 pin is handled, not an octal abort" "$OUT" 'o/a  v2.08.0  would add guard'
+assert_not_contains "  → no arithmetic error" "$OUT" 'too great for base'
+assert_contains "  → and the next repo in the fleet is still reached" "$OUT" 'o/b  v2  would add guard'
+MG_FAIL=''
+
+mg_map agent-v2.yml milestones-open.json
+printf '%s\t%s\n' 'milestone=none' 'gh: HTTP 502: Bad Gateway' > "$MG/fail"
+MG_FAIL="$MG/fail"
+mg_run
+assert_contains "a guard present verdict needs the count: a failed one fails the repo" "$OUT" \
+  'o/a  v2  CHECK FAILED (could not list the open issues)'
 assert_eq "  → the run exits 1" "1" "$RC"
 MG_FAIL=''
 
@@ -388,6 +433,38 @@ mg_run --apply
 assert_contains "a failed pr create names the branch that was written" "$OUT" \
   'o/a  v2  PR FAILED (branch ci/backlog-milestone-guard written)  backlog:present'
 assert_eq "  → the run exits 1" "1" "$RC"
+
+# A rollout branch left over from an earlier run (PR FAILED, or a closed
+# unmerged PR) already holds the file; a PUT without its sha is a 422 on every
+# re-run. The lookup answers "sha<TAB>base64 content" (the --jq output).
+exp_b64="$(printf '%s\n' "$expected" | base64 -w0)"
+printf 'abc123\t%s\n' "$exp_b64" > "$MG/branch-same"
+printf 'def456\t%s\n' "$(printf 'old stub\n' | base64 -w0)" > "$MG/branch-old"
+printf '%s\t%s\n' "$GUARD_GET" 'gh: Not Found (HTTP 404)' > "$MG/fail"
+
+mg_map agent-v2.yml milestones-open.json "$BRANCH_GET"'\t'"$MG/branch-same"
+MG_FAIL="$MG/fail"
+mg_run --apply
+assert_contains "a branch that already holds the identical stub still gets its PR" "$OUT" \
+  'o/a  v2  added guard → PR https://github.com/o/a/pull/12'
+assert_eq "  → exit 0" "0" "$RC"
+assert_not_contains "  → without a second write" "$(cat "$MG/log")" '-X PUT'
+assert_contains "  → and the PR is opened" "$(cat "$MG/log")" 'pr create'
+
+mg_map agent-v2.yml milestones-open.json "$BRANCH_GET"'\t'"$MG/branch-old"
+mg_run --apply
+assert_contains "a branch holding a different file is updated" "$OUT" 'added guard → PR'
+assert_contains "  → the write carries the existing blob sha" "$(cat "$MG/log")" '-f sha=def456'
+
+mg_map agent-v2.yml milestones-open.json
+printf '%s\t%s\n%s\t%s\n' "$GUARD_GET" 'gh: Not Found (HTTP 404)' \
+  "$BRANCH_GET" 'gh: HTTP 500: Internal Server Error' > "$MG/fail"
+mg_run --apply
+assert_contains "a branch lookup that is not a 404 fails the repo" "$OUT" 'o/a  v2  CHECK FAILED'
+assert_eq "  → the run exits 1" "1" "$RC"
+assert_not_contains "  → nothing is written" "$(cat "$MG/log")" '-X PUT'
+assert_not_contains "  → and no PR is opened" "$(cat "$MG/log")" 'pr create'
+MG_FAIL=''
 
 # --apply must not turn a skipped verdict into a write.
 for case in 'agent-v2.2.1.yml:milestones-open.json:404' \

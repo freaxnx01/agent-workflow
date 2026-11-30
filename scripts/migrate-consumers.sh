@@ -76,7 +76,10 @@
 #   perms:MISSING names scopes agent-implement.yml's jobs request that the stub
 #   does not grant — that consumer fails every dispatch at startup_failure.
 #   --add-milestone-guard replaces the perms column with
-#   `backlog:<present|would create|created|CLOSED>  unmilestoned:<N>`.
+#   `backlog:<present|would create|created|CLOSED>  unmilestoned:<N>`. The
+#   `guard present` and `PR already open` verdicts end in `unmilestoned:<N>`
+#   too, so a re-run still yields the backfill list; `skipped (pins …)` makes
+#   no API calls and carries none.
 #
 # Exit codes:
 #   0  success, including "nothing to do"
@@ -424,13 +427,14 @@ fix_perms_repo() {
 guard_ref_ok() {
   local ref="$1" version
   if [[ "$ref" =~ ^v([0-9]+)$ ]]; then
-    if (( BASH_REMATCH[1] >= 2 )); then return 0; fi
+    if (( 10#${BASH_REMATCH[1]} >= 2 )); then return 0; fi
     return 1
   fi
   [[ "$ref" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
   # One sortable number; minor and patch stay below 1000, as they have for 2
-  # major lines and 40-odd releases.
-  version=$(( BASH_REMATCH[1] * 1000000 + BASH_REMATCH[2] * 1000 + BASH_REMATCH[3] ))
+  # major lines and 40-odd releases. 10# keeps a leading zero (v2.08.0) decimal:
+  # bare, bash reads it as an invalid octal literal and aborts the run.
+  version=$(( 10#${BASH_REMATCH[1]} * 1000000 + 10#${BASH_REMATCH[2]} * 1000 + 10#${BASH_REMATCH[3]} ))
   if (( version >= 2003000 )); then return 0; fi
   return 1
 }
@@ -454,21 +458,47 @@ pipeline_repo_from_stub() {
     | head -1 | sed 's|/\.github/.*||' || printf ''
 }
 
-# put_new_file <repo> <path> <content> <message> — create a file that is not
-# there yet, on $BRANCH (cut from the default branch's head if it does not
-# exist). Separate from put_stub, which updates a file and therefore has to
-# send its blob sha: sending one for a file that does not exist is rejected.
-# Returns 1 when the write failed. Command.
+# branch_file_state <repo> <path> — what <path> holds on $BRANCH, as
+# "<sha>\t<base64 content>" on stdout. Returns 0 when it is there, 1 when it is
+# not (a 404), 2 when the lookup itself failed. `--jq` comes before the path so
+# the argv stays distinct from the default-branch lookup in guard_file_state.
+branch_file_state() {
+  local repo="$1" path="$2" out err err_file rc=0
+  err_file="$(mktemp)"
+  out="$(gh api --jq '.sha + "\t" + (.content | gsub("\n"; ""))' \
+           "repos/${repo}/contents/${path}?ref=${BRANCH}" 2>"$err_file")" || rc=$?
+  err="$(cat "$err_file")"; rm -f "$err_file"
+  if (( rc != 0 )); then
+    if [[ "$err" == *404* || "$err" == *'Not Found'* ]]; then return 1; fi
+    return 2
+  fi
+  printf '%s\n' "$out"
+}
+
+# put_new_file <repo> <path> <content> <message> — put a file on $BRANCH (cut
+# from the default branch's head if it does not exist). A branch left over from
+# an earlier run may already hold the file: identical content needs no write,
+# different content is updated with its blob sha — without one GitHub answers
+# 422. Returns 1 when the write failed, 2 when the branch could not be read.
+# Command.
 put_new_file() {
-  local repo="$1" path="$2" content="$3" msg="$4" base_sha
+  local repo="$1" path="$2" content="$3" msg="$4" base_sha state rc=0 sha='' have
+  local -a sha_args=()
   base_sha="$(gh api "repos/${repo}" --jq '.default_branch' \
               | xargs -I{} gh api "repos/${repo}/git/ref/heads/{}" --jq '.object.sha')"
   gh api -X POST "repos/${repo}/git/refs" -f "ref=refs/heads/${BRANCH}" \
          -f "sha=${base_sha}" >/dev/null 2>&1 || true
+  state="$(branch_file_state "$repo" "$path")" || rc=$?
+  if (( rc == 2 )); then return 2; fi
+  if (( rc == 0 )); then
+    sha="${state%%$'\t'*}"; have="${state#*$'\t'}"
+    if [[ "$have" == "$(printf '%s' "$content" | base64 -w0)" ]]; then return 0; fi
+    sha_args=(-f "sha=${sha}")
+  fi
   gh api -X PUT "repos/${repo}/contents/${path}" \
          -f "message=${msg}" \
          -f "content=$(printf '%s' "$content" | base64 -w0)" \
-         -f "branch=${BRANCH}" >/dev/null 2>&1
+         -f "branch=${BRANCH}" "${sha_args[@]}" >/dev/null 2>&1
 }
 
 # apply_guard_repo <repo> <cur> <content> <state> <count> — create `backlog`
@@ -478,7 +508,7 @@ put_new_file() {
 # re-run after a failure holds no surprises. Updates the counters. Command.
 apply_guard_repo() {
   local repo="$1" cur="$2" pipeline="$3" state="$4" count="$5"
-  local backlog='present' stub title msg url
+  local backlog='present' stub title msg url rc
   if [[ "$state" == missing ]]; then
     if ! create_backlog_milestone "$repo" >/dev/null; then
       printf '%s  %s  MILESTONE CREATE FAILED\n' "$repo" "$cur"; failed=$((failed+1)); return
@@ -488,7 +518,12 @@ apply_guard_repo() {
   stub="$(build_milestone_yml "$pipeline" "$cur")"
   title='ci(milestone): assign backlog to issues opened without a milestone'
   msg="${title}"$'\n\n'"Adds the caller stub for ${pipeline}'s backlog-milestone.yml: an issue opened or reopened without a milestone gets the standing \`backlog\` one. This is the stub scripts/onboard-consumer.sh writes for a new consumer; see https://github.com/freaxnx01/agent-workflow/issues/646 and freaxnx01/ai-instructions#61. Only the issue number reaches the workflow."
-  if ! put_new_file "$repo" "$GUARD_PATH" "$stub"$'\n' "$msg"; then
+  rc=0; put_new_file "$repo" "$GUARD_PATH" "$stub"$'\n' "$msg" || rc=$?
+  if (( rc == 2 )); then
+    printf '%s  %s  CHECK FAILED (could not read %s on %s)  backlog:%s\n' \
+      "$repo" "$cur" "$GUARD_PATH" "$BRANCH" "$backlog"; failed=$((failed+1)); return
+  fi
+  if (( rc != 0 )); then
     printf '%s  %s  WRITE FAILED  backlog:%s\n' "$repo" "$cur" "$backlog"; failed=$((failed+1)); return
   fi
   # One PR per repo in a tight loop: back off on the secondary rate limit.
@@ -519,9 +554,17 @@ add_guard_repo() {
     printf '%s  %s  CHECK FAILED (no pipeline repo in %s)\n' "$repo" "$cur" "$STUB_PATH"
     failed=$((failed+1)); return
   fi
+  # Counted before the early verdicts: a repo whose guard is already in (or whose
+  # PR is open) still wants its backfill list.
+  rc=0; issues="$(list_unmilestoned_issues "$repo")" || rc=$?
+  if (( rc != 0 )); then
+    printf '%s  %s  CHECK FAILED (could not list the open issues)\n' "$repo" "$cur"; failed=$((failed+1)); return
+  fi
+  [[ -z "$issues" ]] || count="$(printf '%s\n' "$issues" | wc -l | tr -d ' ')"
   rc=0; guard_file_state "$repo" || rc=$?
   case "$rc" in
-    0) printf '%s  %s  guard present\n' "$repo" "$cur"; skipped=$((skipped+1)); return ;;
+    0) printf '%s  %s  guard present  unmilestoned:%s\n' "$repo" "$cur" "$count"
+       skipped=$((skipped+1)); return ;;
     2) printf '%s  %s  CHECK FAILED (could not read %s)\n' "$repo" "$cur" "$GUARD_PATH"
        failed=$((failed+1)); return ;;
   esac
@@ -534,7 +577,8 @@ add_guard_repo() {
     printf '%s  %s  CHECK FAILED (could not list open PRs)\n' "$repo" "$cur"; failed=$((failed+1)); return
   fi
   if [[ -n "$open" ]]; then
-    printf '%s  %s  PR already open %s\n' "$repo" "$cur" "$open"; skipped=$((skipped+1)); return
+    printf '%s  %s  PR already open %s  unmilestoned:%s\n' "$repo" "$cur" "$open" "$count"
+    skipped=$((skipped+1)); return
   fi
   rc=0; state="$(backlog_milestone_state "$repo")" || rc=$?
   if (( rc != 0 )); then
@@ -545,11 +589,6 @@ add_guard_repo() {
   if [[ "$state" == closed* ]]; then
     printf '%s  %s  backlog:CLOSED  not edited\n' "$repo" "$cur"; failed=$((failed+1)); return
   fi
-  rc=0; issues="$(list_unmilestoned_issues "$repo")" || rc=$?
-  if (( rc != 0 )); then
-    printf '%s  %s  CHECK FAILED (could not list the open issues)\n' "$repo" "$cur"; failed=$((failed+1)); return
-  fi
-  [[ -z "$issues" ]] || count="$(printf '%s\n' "$issues" | wc -l | tr -d ' ')"
 
   if [[ "$APPLY" != "true" ]]; then
     backlog='present'
