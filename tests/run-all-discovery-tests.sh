@@ -106,6 +106,34 @@ chmod +x "$d/mocks/run-nested-tests.sh"
 assert_eq "does not descend into subdirectories" 0 "$(run_ec "$d")"
 rm -rf "$d"
 
+section "the ambient environment is cleared (#354)"
+
+# Layer-1 tests are hermetic by contract, which has to include the ambient
+# environment: a runner that inherits one of these sees the caller's issue or
+# repo instead of its own fixture. ISSUE_JSON is the one that bit
+# run-build-agent-prompt-tests.sh — build-agent-prompt.sh prefers it over the
+# gh mock, so inside a pipeline runner (which exports it) eight assertions
+# failed on the agent's own issue text, on clean main.
+d="$(mktemp -d)"
+AMBIENT=(GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_TOKEN ISSUE_JSON)
+{
+  printf '#!/usr/bin/env bash\n'
+  # One line per name rather than a generated for-loop over "${AMBIENT[*]}":
+  # that would join the names on this script's IFS, which is a newline.
+  for v in "${AMBIENT[@]}"; do
+    # shellcheck disable=SC2016  # the ${...} is code for the fixture, not an expansion here
+    printf 'printf "%%s=[%%s]\\n" %s "${%s:-}"\n' "$v" "$v"
+  done
+} > "$d/run-env-tests.sh"
+chmod +x "$d/run-env-tests.sh"
+out="$(TESTS_DIR="$d" GITHUB_REPOSITORY=o/r GITHUB_OUTPUT=/tmp/ambient-out \
+  GITHUB_ACTIONS=true GITHUB_TOKEN=ambient-token ISSUE_JSON='{"title":"ambient"}' \
+  bash "$RUN_ALL" 2>&1 || true)"
+for v in "${AMBIENT[@]}"; do
+  assert_contains "$out" "$v=[]" "clears $v before running a runner"
+done
+rm -rf "$d"
+
 section "a broken discovery is an error, not a pass"
 
 d="$(mktemp -d)"
