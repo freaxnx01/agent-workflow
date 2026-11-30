@@ -480,6 +480,18 @@ assert_eq "feed_cache_path_check_SymlinkRefused: rc" "1" "$RC"
 assert_contains "feed_cache_path_check_SymlinkRefused: says why" \
   "is a symlink or not a directory owned by" "$ERR"
 
+section "test_hooks_gate (#725)"
+
+# A pipeline variable reaches every step's environment and an empty `env:` value
+# does not blank it, so the hooks survive only behind --test-hooks.
+pfr 'test_hooks_gate x; printf "cache=%s path=%s\n" "${AWF_TEST_CACHE_ROOT-unset}" "${AWF_TEST_HERMETIC_PATH-unset}"' \
+  AWF_TEST_CACHE_ROOT=/evil AWF_TEST_HERMETIC_PATH=/evil
+assert_eq "test_hooks_gate_WithoutSwitch_DropsHooks" "cache=unset path=unset" "$OUT"
+
+pfr 'test_hooks_gate x --test-hooks; printf "cache=%s\n" "${AWF_TEST_CACHE_ROOT-unset}"' \
+  AWF_TEST_CACHE_ROOT=/t
+assert_eq "test_hooks_gate_WithSwitch_KeepsHooks" "cache=/t" "$OUT"
+
 section "feed_pre_restore — the failure branches"
 
 WD4="$TMP/wd4"; mkdir -p "$WD4"

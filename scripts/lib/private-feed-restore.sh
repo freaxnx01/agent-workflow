@@ -209,6 +209,19 @@ feed_write_config() {
   } >> "$file"
 }
 
+# test_hooks_gate ARG... — keeps the AWF_TEST_* hooks only when one ARG is
+# --test-hooks, and unsets them otherwise. Azure Pipelines exports every
+# non-secret pipeline variable into a step's environment, and an empty `env:`
+# value in the YAML does not blank one (#725), so an entry point decides from
+# its own argv, which no pipeline variable can reach.
+test_hooks_gate() {
+  local arg
+  for arg in "$@"; do
+    [[ "$arg" != --test-hooks ]] || return 0
+  done
+  unset AWF_TEST_CACHE_ROOT AWF_TEST_HERMETIC_PATH
+}
+
 # The cause of the last failed feed_cache_path_check, for a caller that cannot
 # read the function's stderr through a command substitution.
 FEED_CACHE_CAUSE=''

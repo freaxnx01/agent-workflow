@@ -132,7 +132,7 @@ run_restore() {
     BUILD_SOURCESDIRECTORY="$REPO" AWF_PR_RESTORE_WORK_DIR="$TMP/w/$CASE_N" \
     SYSTEM_PULLREQUEST_TARGETBRANCH=refs/heads/main \
     BUILD_REPOSITORY_DEFAULTBRANCH=refs/heads/main \
-    "$@" bash "$RESTORE" 2>"$TMP/err-$CASE_N")" || RC=$?
+    "$@" bash "$RESTORE" --test-hooks 2>"$TMP/err-$CASE_N")" || RC=$?
   ERR="$(cat "$TMP/err-$CASE_N")"
   TRANSCRIPT+="$OUT$ERR"
 }
@@ -435,7 +435,7 @@ run_cleanup() {
   RC=0
   OUT="$(env -i PATH="$BIN" HOME="$TMP/caller-home" \
     AWF_TEST_CACHE_ROOT="$CACHE_ROOT" \
-    "$@" bash "$CLEANUP" 2>"$TMP/err-$CASE_N")" || RC=$?
+    "$@" bash "$CLEANUP" --test-hooks 2>"$TMP/err-$CASE_N")" || RC=$?
   ERR="$(cat "$TMP/err-$CASE_N")"
   TRANSCRIPT+="$OUT$ERR"
 }
@@ -460,6 +460,36 @@ assert_contains "cleanup_symlink_refused: says why" "pr feed cleanup:" "$ERR"
 assert_eq "cleanup_symlink_refused: the target is untouched" "1" \
   "$([[ -f "$TMP/clink-target/keep" ]] && echo 1 || echo 0)"
 
+section "the test hooks need --test-hooks (#725)"
+
+# Every non-secret pipeline variable reaches a step's environment, and an empty
+# `env:` value does not blank it. Without --test-hooks an inherited hook must
+# change nothing. A PATH hook that took effect would fail the re-exec with
+# rc 127; ignored, the run reaches the hermetic phase and refuses the feed URL
+# there, before any dotnet.
+HOOK_RC=0
+HOOK_ERR="$(env -i PATH="$BIN" HOME="$TMP/caller-home" \
+  AWF_TEST_HERMETIC_PATH=/nonexistent \
+  AWF_NUGET_FEEDS='https://example.invalid/index.json' SYSTEM_ACCESSTOKEN="$SECRET" \
+  BUILD_SOURCESDIRECTORY="$REPO" AWF_PR_RESTORE_WORK_DIR="$TMP/w/hooks" \
+  SYSTEM_PULLREQUEST_TARGETBRANCH=refs/heads/main \
+  bash "$RESTORE" 2>&1 >/dev/null)" || HOOK_RC=$?
+assert_eq "inherited_path_hook_ignored: refused in the hermetic phase" "1" "$HOOK_RC"
+assert_contains "inherited_path_hook_ignored: by the feed check" "pr feed restore:" "$HOOK_ERR"
+assert_not_contains "inherited_path_hook_ignored: not by a missing bash" "No such file" "$HOOK_ERR"
+
+# The cache hook: a relative root is refused only if the hook is read. Without
+# --test-hooks the cleanup acts on the fixed folder, so this case runs only
+# where that folder does not exist.
+if [[ ! -e /var/cache/awf-nuget ]]; then
+  HOOK_RC=0
+  HOOK_ERR="$(env -i PATH="$BIN" HOME="$TMP/caller-home" AWF_TEST_CACHE_ROOT=rel \
+    bash "$CLEANUP" 2>&1 >/dev/null)" || HOOK_RC=$?
+  assert_eq "inherited_cache_hook_ignored: rc" "0" "$HOOK_RC"
+  assert_not_contains "inherited_cache_hook_ignored: the hook was not read" \
+    "absolute path" "$HOOK_ERR"
+fi
+
 section "the template"
 
 # block_from <marker> — the template from the first line holding <marker> to
@@ -481,14 +511,12 @@ assert_eq "template_feed_steps_conditional" "3" \
   "$(grep -cF "ne(variables['AWF_NUGET_FEEDS'], '')" "$TEMPLATE" || true)"
 assert_contains "template_cleanup_always" "always()" \
   "$(block_from 'azdo-pr-feed-cleanup.sh')"
-# The test hooks are blanked in the steps that act on the cache, so a pipeline
-# variable of the same name cannot point them elsewhere.
-RESTORE_BLOCK="$(block_from 'azdo-pr-feed-restore.sh')"
-for hook in AWF_TEST_HERMETIC_PATH AWF_TEST_CACHE_ROOT; do
-  assert_contains "template_restore_blanks_$hook" "$hook: ''" "$RESTORE_BLOCK"
-done
-assert_contains "template_cleanup_blanks_AWF_TEST_CACHE_ROOT" \
-  "AWF_TEST_CACHE_ROOT: ''" "$(block_from 'azdo-pr-feed-cleanup.sh')"
+# Azure Pipelines drops an `env:` entry whose value is empty, so `NAME: ''`
+# blanks nothing (#725). The scripts honour their test hooks only behind the
+# --test-hooks argument; the template must neither pretend to blank them nor
+# pass that argument.
+assert_not_contains "template_names_no_test_hook" "AWF_TEST_" "$TEMPLATE_TEXT"
+assert_not_contains "template_passes_no_test_hooks_switch" "--test-hooks" "$TEMPLATE_TEXT"
 BUILD_BLOCK="$(block_from 'BUILD/TEST')"
 assert_not_contains "template_build_step_has_no_env_token: no token" \
   "System.AccessToken" "$BUILD_BLOCK"
