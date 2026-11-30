@@ -239,21 +239,56 @@ run_restore BUILD_SOURCESDIRECTORY="$ALT"
 assert_eq "objects_alternates_refused: rc" "1" "$RC"
 assert_contains "objects_alternates_refused: names the file" "alternates" "$ERR"
 
+# The Azure Pipelines checkout task runs `git sparse-checkout disable` on every
+# checkout, which sets extensions.worktreeConfig and writes a config.worktree
+# that only switches sparse checkout off (#719). That exact state is accepted.
+SPARSE="$TMP/sparse"
+make_pr_checkout sparse >/dev/null
+git -C "$SPARSE" sparse-checkout disable
+run_restore BUILD_SOURCESDIRECTORY="$SPARSE"
+assert_eq "checkout_task_sparse_disable_accepted: rc" "0" "$RC"
+
+# Anything else in that config.worktree is refused, naming file and key.
 WTC="$TMP/wtc"
 make_pr_checkout wtc >/dev/null
-: > "$WTC/.git/config.worktree"
+git -C "$WTC" sparse-checkout disable
+git -C "$WTC" config --worktree core.hooksPath /tmp/hooks
 run_restore BUILD_SOURCESDIRECTORY="$WTC"
-assert_eq "config_worktree_refused: rc" "1" "$RC"
-assert_contains "config_worktree_refused: names the file" "config.worktree" "$ERR"
+assert_eq "config_worktree_other_key_refused: rc" "1" "$RC"
+assert_contains "config_worktree_other_key_refused: names the file" "config.worktree" "$ERR"
+assert_contains "config_worktree_other_key_refused: names the key" "core.hookspath" "$ERR"
 
-for key in extensions.worktreeConfig core.attributesFile; do
-  KEYREPO="$TMP/key-${key%%.*}"
-  make_pr_checkout "key-${key%%.*}" >/dev/null
-  git -C "$KEYREPO" config "$key" true
-  run_restore BUILD_SOURCESDIRECTORY="$KEYREPO"
-  assert_eq "tamper_key_${key}_refused: rc" "1" "$RC"
-  assert_contains "tamper_key_${key}_refused: names the key" "${key,,}" "$ERR"
-done
+WTV="$TMP/wtv"
+make_pr_checkout wtv >/dev/null
+git -C "$WTV" sparse-checkout disable
+git -C "$WTV" config --worktree core.sparseCheckout true
+run_restore BUILD_SOURCESDIRECTORY="$WTV"
+assert_eq "config_worktree_sparse_on_refused: rc" "1" "$RC"
+assert_contains "config_worktree_sparse_on_refused: names the key" "core.sparsecheckout" "$ERR"
+
+# A config.worktree of a linked worktree is never the checkout task's.
+WTL="$TMP/wtl"
+make_pr_checkout wtl >/dev/null
+mkdir -p "$WTL/.git/worktrees/x"
+: > "$WTL/.git/worktrees/x/config.worktree"
+run_restore BUILD_SOURCESDIRECTORY="$WTL"
+assert_eq "linked_worktree_config_refused: rc" "1" "$RC"
+assert_contains "linked_worktree_config_refused: names the file" "worktrees/x/config.worktree" "$ERR"
+
+# The extension alone, with no config.worktree the checkout task wrote.
+WTE="$TMP/wte"
+make_pr_checkout wte >/dev/null
+git -C "$WTE" config extensions.worktreeConfig true
+run_restore BUILD_SOURCESDIRECTORY="$WTE"
+assert_eq "worktreeconfig_without_task_file_refused: rc" "1" "$RC"
+assert_contains "worktreeconfig_without_task_file_refused: names the key" "extensions.worktreeconfig" "$ERR"
+
+KEYREPO="$TMP/key-core"
+make_pr_checkout key-core >/dev/null
+git -C "$KEYREPO" config core.attributesFile true
+run_restore BUILD_SOURCESDIRECTORY="$KEYREPO"
+assert_eq "tamper_key_core.attributesFile_refused: rc" "1" "$RC"
+assert_contains "tamper_key_core.attributesFile_refused: names the key" "core.attributesfile" "$ERR"
 
 # A manual queue, not a PR build: HEAD has one parent, and HEAD~1 is then not
 # a commit any policy vouched for.
