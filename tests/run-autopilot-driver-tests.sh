@@ -348,7 +348,7 @@ esac
 # creates an enrichment-ongoing LABEL as part of bootstrapping the repo's
 # label registry, which legitimately puts the substring in the log — the
 # thing under test is that the driver's own issue-edit writes never touch it.
-if grep 'issue edit' "$GH_MOCK_LOG" | grep -q 'enrichment-ongoing'; then
+if grep -q 'enrichment-ongoing' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
   fail "the driver never touches enrichment-ongoing on success" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "the driver never touches enrichment-ongoing on success"
@@ -387,7 +387,7 @@ case "$edits" in
     pass "an incomplete enrich adds needs-human and releases the lock (#458)" ;;
   *) fail "an incomplete enrich adds needs-human and releases the lock (#458)" "edits were: $edits" ;;
 esac
-if printf '%s\n' "$edits" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$edits"; then
   fail "an incomplete enrich dispatches nothing (Fix 1)" "$edits"
 else
   pass "an incomplete enrich dispatches nothing (Fix 1)"
@@ -403,7 +403,7 @@ case "$out" in
     pass "a failed escalation of an incomplete enrich is called out (#458)" ;;
   *) fail "a failed escalation of an incomplete enrich is called out (#458)" "output was: $out" ;;
 esac
-if grep 'issue edit' "$GH_MOCK_LOG" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
   fail "a failed escalation of an incomplete enrich dispatches nothing (#458)" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "a failed escalation of an incomplete enrich dispatches nothing (#458)"
@@ -490,7 +490,7 @@ esac
 # Scoped to 'issue edit' lines (not the whole log, #380): ensure-issue-labels.sh
 # creates the ai-implement LABEL as part of bootstrapping the repo's label
 # registry, which legitimately puts the substring in the log.
-if grep 'issue edit' "$GH_MOCK_LOG" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
   fail "needs-human withholds ai-implement" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "needs-human withholds ai-implement"
@@ -515,7 +515,7 @@ assert_eq "the failure escalation is a single call" "1" "$(printf '%s\n' "$edits
 # Scoped to $edits (already filtered to 'issue edit' lines, #380): the
 # ai-implement LABEL created by ensure-issue-labels.sh's bootstrap
 # legitimately puts the substring elsewhere in the raw log.
-if printf '%s\n' "$edits" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$edits"; then
   fail "a failed session withholds ai-implement" "$edits"
 else
   pass "a failed session withholds ai-implement"

@@ -32,7 +32,10 @@ fail() {
 # check NAME TEXT PATTERN [grep flags] — assert PATTERN matches TEXT.
 check() {
   local name="$1" text="$2" pattern="$3" flags="${4:--E}"
-  if printf '%s\n' "$text" | grep -q "$flags" -- "$pattern"; then
+  # Here-string, not `printf | grep -q`: grep -q exits on the first match and
+  # printf dies of SIGPIPE before it finished writing, which pipefail reports
+  # as "no match" (#660).
+  if grep -q "$flags" -- "$pattern" <<< "$text"; then
     pass "$name"
   else
     fail "$name" "no match for: $pattern"

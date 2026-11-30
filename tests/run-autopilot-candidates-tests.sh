@@ -71,7 +71,7 @@ section "exclusions"
 # Each of these numbers is in the fixture and must never be selected.
 out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/mixed.map" autopilot_candidates o/r 10)"
 for n in 42 43 44 45 46 47 48; do
-  if printf '%s\n' "$out" | grep -qx "$n"; then
+  if grep -qx "$n" <<< "$out"; then
     fail "issue $n excluded" "it was selected"
   else
     pass "issue $n excluded"

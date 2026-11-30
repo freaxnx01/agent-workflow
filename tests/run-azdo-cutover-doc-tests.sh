@@ -71,8 +71,8 @@ fi
 missing=()
 for n in 1 2 3 4 5 6 7 8 9 10; do
   body="$(section "$n")"
-  printf '%s\n' "$body" | grep -qE '^- \[ \]' || missing+=("$n: no '- [ ]' checklist")
-  printf '%s\n' "$body" | grep -qE '^Check:' || missing+=("$n: no 'Check:' line")
+  grep -qE '^- \[ \]' <<< "$body" || missing+=("$n: no '- [ ]' checklist")
+  grep -qE '^Check:' <<< "$body" || missing+=("$n: no 'Check:' line")
 done
 if [[ ${#missing[@]} -eq 0 ]]; then
   pass "cutover_doc_EveryStepHasChecklistAndCheck"
@@ -82,8 +82,8 @@ fi
 
 # --- the mirror warning ----------------------------------------------------
 step4="$(section 4)"
-if printf '%s\n' "$step4" | grep -q 'Never' \
-  && printf '%s\n' "$step4" | grep -qF 'git push --mirror'; then
+if grep -q 'Never' <<< "$step4" \
+  && grep -qF 'git push --mirror' <<< "$step4"; then
   pass "cutover_doc_MirrorWarning"
 else
   fail "cutover_doc_MirrorWarning" "step 4 needs both 'Never' and 'git push --mirror'"
@@ -94,7 +94,7 @@ step2="$(section 2)"
 pull_line="$(printf '%s\n' "$step2" | grep -nF 'refs/pull' | head -1 | cut -d: -f1)"
 bundle_line="$(printf '%s\n' "$step2" | grep -nF 'git bundle create' | head -1 | cut -d: -f1)"
 if [[ -n "$pull_line" && -n "$bundle_line" && "$pull_line" -lt "$bundle_line" ]] \
-  && printf '%s\n' "$step2" | grep -qF 'admin:org'; then
+  && grep -qF 'admin:org' <<< "$step2"; then
   pass "cutover_doc_BackupOrder"
 else
   fail "cutover_doc_BackupOrder" \
@@ -103,8 +103,8 @@ fi
 
 # --- step 9 closes by marker, not by --close -------------------------------
 step9="$(section 9)"
-if printf '%s\n' "$step9" | grep -qF 'awf-migrated-to:' \
-  && printf '%s\n' "$step9" | grep -qF 'gh issue close'; then
+if grep -qF 'awf-migrated-to:' <<< "$step9" \
+  && grep -qF 'gh issue close' <<< "$step9"; then
   pass "cutover_doc_Step9UsesMarker"
 else
   fail "cutover_doc_Step9UsesMarker" "step 9 needs 'awf-migrated-to:' and 'gh issue close'"
@@ -112,9 +112,9 @@ fi
 
 # --- step 7's flags: --dry-run then --area, and no --close yet -------------
 step7="$(section 7)"
-if printf '%s\n' "$step7" | grep -qF -- '--dry-run' \
-  && printf '%s\n' "$step7" | grep -qF -- '--area' \
-  && ! printf '%s\n' "$step7" | grep -qF -- '--close'; then
+if grep -qF -- '--dry-run' <<< "$step7" \
+  && grep -qF -- '--area' <<< "$step7" \
+  && ! grep -qF -- '--close' <<< "$step7"; then
   pass "cutover_doc_MigrateFlags"
 else
   fail "cutover_doc_MigrateFlags" "step 7 needs --dry-run and --area, and must not use --close"
@@ -122,8 +122,8 @@ fi
 
 # --- step 6 sends PR validation to its own pool (#703) ---------------------
 step6="$(section 6)"
-if printf '%s\n' "$step6" | tr -s '[:space:]' ' ' | grep -qF '<validation-pool>' \
-  && printf '%s\n' "$step6" | tr -s '[:space:]' ' ' | grep -qF 'ai-implement'; then
+if grep -qF '<validation-pool>' <<< "$(tr -s '[:space:]' ' ' <<< "$step6")" \
+  && grep -qF 'ai-implement' <<< "$(tr -s '[:space:]' ' ' <<< "$step6")"; then
   pass "cutover_doc_Step6_ValidationPool"
 else
   fail "cutover_doc_Step6_ValidationPool" \

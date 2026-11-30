@@ -307,7 +307,7 @@ section "workflow wiring"
 
 WF="$ROOT/.github/workflows/agent-implement.yml"
 coverage_step="$(awk '/- name: Check plan coverage/{on=1;print;next} on&&/^      - name: /{exit} on' "$WF")"
-if printf '%s\n' "$coverage_step" | grep -q 'continue-on-error: true'; then
+if grep -q 'continue-on-error: true' <<< "$coverage_step"; then
   pass "the coverage step can never fail the implement job"
 else
   fail "the coverage step can never fail the implement job"

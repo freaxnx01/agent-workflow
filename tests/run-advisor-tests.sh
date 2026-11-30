@@ -67,7 +67,7 @@ else
   pass "no commands/advisor.md (clashes with the built-in /advisor)"
 fi
 if [[ -f "$COMMAND" ]] && [[ "$(head -n1 "$COMMAND")" == "---" ]] \
-   && sed -n '2,/^---$/p' "$COMMAND" | grep -q '^description: '; then
+   && grep -q '^description: ' <<< "$(sed -n '2,/^---$/p' "$COMMAND")"; then
   pass "has description front-matter"
 else
   fail "has description front-matter" "missing file or front-matter"

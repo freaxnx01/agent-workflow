@@ -31,7 +31,7 @@ fail() {
 # check NAME PATTERN [grep flags] — assert PATTERN matches the section.
 check() {
   local name="$1" pattern="$2" flags="${3:--E}"
-  if printf '%s\n' "$section" | grep -q "$flags" -- "$pattern"; then
+  if grep -q "$flags" -- "$pattern" <<< "$section"; then
     pass "$name"
   else
     fail "$name" "no match for: $pattern"
@@ -54,7 +54,7 @@ done
 
 model_section="$(printf '%s\n' "$section" | awk '/^### Model by issue size$/{on=1; next} on && /^### /{exit} on{print}')"
 for name in Sonnet Opus Fable; do
-  if printf '%s\n' "$model_section" | grep -q "$name"; then
+  if grep -q "$name" <<< "$model_section"; then
     pass "the model subsection names $name"
   else
     fail "the model subsection names $name"

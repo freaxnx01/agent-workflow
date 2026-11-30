@@ -44,8 +44,8 @@ fail() {
 # still counts: these assertions are about what the doc says, not how it wraps.
 assert_has() {
   local name="$1" needle="$2" text="$3"
-  if printf '%s' "$text" | tr -s '[:space:]' ' ' \
-    | grep -qF -- "$(printf '%s' "$needle" | tr -s '[:space:]' ' ')"; then
+  if grep -qF -- "$(printf '%s' "$needle" | tr -s '[:space:]' ' ')" \
+    <<< "$(tr -s '[:space:]' ' ' <<< "$text")"; then
     pass "$name"
   else
     fail "$name" "missing: $needle"
@@ -75,8 +75,8 @@ fi
 OWN_POOL="$(subsection 'Run validation on its own pool$')"
 
 assert_has "setup_doc_OwnPool_NamesValidationPool" '<validation-pool>' "$OWN_POOL"
-if printf '%s\n' "$OWN_POOL" | grep -qF 'Pipeline permissions' \
-  && printf '%s\n' "$OWN_POOL" | grep -qF 'ai-implement'; then
+if grep -qF 'Pipeline permissions' <<< "$OWN_POOL" \
+  && grep -qF 'ai-implement' <<< "$OWN_POOL"; then
   pass "setup_doc_OwnPool_ImplementPoolOnlyAiImplement"
 else
   fail "setup_doc_OwnPool_ImplementPoolOnlyAiImplement" \
@@ -85,14 +85,14 @@ fi
 assert_has "setup_doc_OwnPool_OpenAccessOff" \
   'Grant access permission to all pipelines' "$OWN_POOL"
 assert_has "setup_doc_OwnPool_NamesTheft" '.credentials_rsaparams' "$OWN_POOL"
-if printf '%s\n' "$OWN_POOL" | grep -qF -- '--replace' \
-  || printf '%s\n' "$OWN_POOL" | grep -qF '10.1'; then
+if grep -qF -- '--replace' <<< "$OWN_POOL" \
+  || grep -qF '10.1' <<< "$OWN_POOL"; then
   pass "setup_doc_OwnPool_WarnsReplace"
 else
   fail "setup_doc_OwnPool_WarnsReplace" \
     "the subsection needs '--replace' or a pointer to 10.1"
 fi
-if printf '%s\n' "$OWN_POOL" | grep -qE '^Check:'; then
+if grep -qE '^Check:' <<< "$OWN_POOL"; then
   pass "setup_doc_OwnPool_HasCheck"
 else
   fail "setup_doc_OwnPool_HasCheck" "the subsection needs a line starting 'Check:'"
@@ -136,8 +136,8 @@ assert_has "setup_doc_13_PointsToOwnPool" 'Run validation on its own pool' "$(le
 printf '\n── the unit example and the ADR ──\n'
 
 UNIT_TEXT="$(cat "$UNIT_EXAMPLE" 2>/dev/null || true)"
-if printf '%s\n' "$UNIT_TEXT" | grep -qF 'validation agent' \
-  && printf '%s\n' "$UNIT_TEXT" | grep -qF 'own volume'; then
+if grep -qF 'validation agent' <<< "$UNIT_TEXT" \
+  && grep -qF 'own volume' <<< "$UNIT_TEXT"; then
   pass "unit_example_OneUnitPerAgent"
 else
   fail "unit_example_OneUnitPerAgent" \
@@ -157,8 +157,8 @@ ADR_BODY="$(awk '
   on && /^## ADR-/{exit}
   on
 ' "$DECISIONS")"
-if printf '%s\n' "$ADR_BODY" | grep -qF 'awf-agent' \
-  && printf '%s\n' "$ADR_BODY" | grep -qF 'read-only'; then
+if grep -qF 'awf-agent' <<< "$ADR_BODY" \
+  && grep -qF 'read-only' <<< "$ADR_BODY"; then
   pass "decisions_OwnPoolAdr_RejectsWrapper"
 else
   fail "decisions_OwnPoolAdr_RejectsWrapper" \
