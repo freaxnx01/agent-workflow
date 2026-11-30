@@ -611,6 +611,286 @@ rc=0; AZ_MOCK_MAP="$tg3/map-fail.tsv" run_lib azdo-revisions-no-tag.json azdo_ed
 assert_eq "editors_failing_second_page_exits_1" "1" "$rc"
 rm -rf "$tg3"
 
+section "azdo_create_markdown_item / azdo_comment_markdown — the Markdown item"
+
+# #642 — the migration writes Markdown, not HTML, so the body of a GitHub issue
+# survives verbatim. The project name deliberately carries a SPACE here: it has
+# to be percent-encoded into the project-scoped URL, and `Contoso Project` is
+# the shape that catches a raw interpolation.
+md_dir="$(mktemp -d)"
+# shellcheck disable=SC2030,SC2031
+run_md() {
+  local curl_fixture="$1"; shift
+  (
+    export PATH="$MOCKS:$PATH"
+    export CURL_MOCK_FIXTURE="$FIXTURES/$curl_fixture"
+    export CURL_MOCK_BODY_LOG="$md_dir/body.txt" CURL_MOCK_LOG="$md_dir/argv.txt"
+    export AZDO_ORG=contoso AZDO_PROJECT='Contoso Project' AZDO_REPO=consumer-repo
+    export AZURE_DEVOPS_EXT_PAT=s3cr3t
+    # shellcheck disable=SC1090
+    source "$LIB"
+    "$@"
+  )
+}
+
+# A body that has broken every hand-quoted JSON builder: a double quote, a
+# backslash, a fenced code block and a task list.
+desc_file="$md_dir/description.md"
+# SC2016: the `$x` and `$User Story` below are literal issue-body and literal
+# URL text, not expansions — expanding them is exactly what must not happen.
+# shellcheck disable=SC2016
+printf '%s\n' \
+  'He said "hi" and C:\temp\x' \
+  '' \
+  '```bash' \
+  'printf "%s\n" "$x"' \
+  '```' \
+  '' \
+  '- [ ] a task' > "$desc_file"
+
+assert_eq "azdo_project_url_path_percent_encodes_the_project" \
+  "https://dev.azure.com/contoso/Contoso%20Project" \
+  "$(run_md azdo-create-item.json azdo_project_url_path)"
+
+: > "$md_dir/argv.txt"; : > "$md_dir/body.txt"
+assert_eq "azdo_create_markdown_item_PrintsId" "42" \
+  "$(run_md azdo-create-item.json azdo_create_markdown_item \
+      'User Story' 'A migrated issue' 'Contoso Project\consumer-repo' 'enhancement; roadmap' "$desc_file")"
+
+# shellcheck disable=SC2016
+if grep -qF -- 'https://dev.azure.com/contoso/Contoso%20Project/_apis/wit/workitems/$User%20Story?api-version=7.1' "$md_dir/argv.txt"; then
+  pass "azdo_create_markdown_item_PostsProjectScopedUrl"
+else
+  fail "azdo_create_markdown_item_PostsProjectScopedUrl" "argv: $(cat "$md_dir/argv.txt")"
+fi
+
+# json-patch op reader: <body-file> <path> -> the op's value, or MISSING.
+md_op_value() {
+  python3 -c '
+import json, sys
+ops = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
+for op in ops:
+    if op["path"] == sys.argv[2]:
+        sys.stdout.write(op["value"]); break
+else:
+    sys.stdout.write("MISSING")' "$@"
+}
+
+assert_eq "azdo_create_markdown_item_SetsMarkdownFormat" "Markdown" \
+  "$(md_op_value "$md_dir/body.txt" /multilineFieldsFormat/System.Description)"
+
+assert_eq "azdo_create_markdown_item_DescriptionByteIdentical" "$(cat "$desc_file")" \
+  "$(md_op_value "$md_dir/body.txt" /fields/System.Description)"
+
+assert_eq "azdo_create_markdown_item_SetsTitleAndArea" "A migrated issue|Contoso Project\\consumer-repo" \
+  "$(md_op_value "$md_dir/body.txt" /fields/System.Title)|$(md_op_value "$md_dir/body.txt" /fields/System.AreaPath)"
+
+assert_eq "azdo_create_markdown_item_SetsTags" "enhancement; roadmap" \
+  "$(md_op_value "$md_dir/body.txt" /fields/System.Tags)"
+
+# No tags at all must not send an empty System.Tags op — an empty value is a
+# write of nothing, and the field is better left untouched.
+: > "$md_dir/body.txt"
+run_md azdo-create-item.json azdo_create_markdown_item \
+  'User Story' 'A migrated issue' 'Contoso Project\consumer-repo' '' "$desc_file" >/dev/null
+assert_eq "azdo_create_markdown_item_OmitsEmptyTags" "MISSING" \
+  "$(md_op_value "$md_dir/body.txt" /fields/System.Tags)"
+
+rc=0
+err="$(run_md azdo-create-item-error.json azdo_create_markdown_item \
+        'Nope' 't' 'a' '' "$desc_file" 2>&1 >/dev/null)" || rc=$?
+assert_eq "azdo_create_markdown_item_ApiErrorFails" "1" "$rc"
+case "$err" in
+  *"TF401232"*) pass "azdo_create_markdown_item_ApiErrorNamesIt" ;;
+  *) fail "azdo_create_markdown_item_ApiErrorNamesIt" "stderr: $err" ;;
+esac
+
+: > "$md_dir/argv.txt"
+comment_file="$md_dir/comment.md"
+printf '**octocat** on GitHub, 2026-03-04:\n\nA comment with "quotes".\n' > "$comment_file"
+rc=0; run_md azdo-comment-created.json azdo_comment_markdown 42 "$comment_file" >/dev/null || rc=$?
+assert_eq "azdo_comment_markdown_Succeeds" "0" "$rc"
+if grep -qF -- '/Contoso%20Project/_apis/wit/workItems/42/comments?format=markdown&api-version=7.1-preview.4' "$md_dir/argv.txt"; then
+  pass "azdo_comment_markdown_UsesFormatMarkdown"
+else
+  fail "azdo_comment_markdown_UsesFormatMarkdown" "argv: $(cat "$md_dir/argv.txt")"
+fi
+assert_eq "azdo_comment_markdown_SendsTheTextVerbatim" "$(cat "$comment_file")" \
+  "$(python3 -c '
+import json, sys
+sys.stdout.write(json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])["text"])' "$md_dir/body.txt")"
+
+rc=0
+err="$(CURL_MOCK_FAIL=1 run_md azdo-comment-created.json azdo_comment_markdown 42 "$comment_file" 2>&1 >/dev/null)" || rc=$?
+assert_eq "azdo_comment_markdown_TransportFailureFails" "1" "$rc"
+
+# The PAT rides in on `curl -K -` stdin. Both writers, one assertion: argv is
+# what a process listing shows, so that is where it must never appear.
+if grep -q 's3cr3t' "$md_dir/argv.txt"; then
+  fail "azdo_writes_PatNotInArgv" "found the PAT in argv"
+else
+  pass "azdo_writes_PatNotInArgv"
+fi
+
+assert_eq "azdo_create_markdown_item_UsageWithoutArguments" "2" \
+  "$( rc=0; run_md azdo-create-item.json azdo_create_markdown_item 'User Story' >/dev/null 2>&1 || rc=$?
+     printf '%s' "$rc" )"
+assert_eq "azdo_comment_markdown_UsageWithoutArguments" "2" \
+  "$( rc=0; run_md azdo-comment-created.json azdo_comment_markdown 42 >/dev/null 2>&1 || rc=$?
+     printf '%s' "$rc" )"
+
+rm -rf "$md_dir"
+
+section "azdo_description_format / azdo_set_markdown_description — the Markdown field"
+
+# #683 — a board now holds HTML items beside Markdown ones, so /enrich has to
+# ask each item which it is before composing a body. Reading it wrong writes
+# HTML into a Markdown item, where it is stored as raw text.
+df_dir="$(mktemp -d)"
+# shellcheck disable=SC2030,SC2031
+run_fmt() {
+  local az_fixture="$1" curl_fixture="$2"; shift 2
+  (
+    export PATH="$MOCKS:$PATH"
+    export AZ_MOCK_FIXTURE="$FIXTURES/$az_fixture"
+    export CURL_MOCK_FIXTURE="$FIXTURES/$curl_fixture"
+    export CURL_MOCK_BODY_LOG="$df_dir/body.txt" CURL_MOCK_LOG="$df_dir/argv.txt"
+    export AZDO_ORG=contoso AZDO_PROJECT='Contoso Project' AZDO_REPO=consumer-repo
+    export AZURE_DEVOPS_EXT_PAT=s3cr3t
+    # shellcheck disable=SC1090
+    source "$LIB"
+    "$@"
+  )
+}
+
+assert_eq "azdo_description_format_Markdown" "markdown" \
+  "$(run_fmt azdo-workitem-with-description.json azdo-workitem-format-markdown.json \
+      azdo_description_format 7)"
+
+# The service has returned both spellings; a case-sensitive compare would read
+# `Markdown` as "not markdown" and send HTML into a Markdown item.
+assert_eq "azdo_description_format_CaseInsensitive" "markdown" \
+  "$(run_fmt azdo-workitem-with-description.json azdo-workitem-format-markdown-capitalised.json \
+      azdo_description_format 7)"
+
+# An absent key is how the API spells "HTML" — every item created before the
+# format op existed omits it.
+assert_eq "azdo_description_format_AbsentIsHtml" "html" \
+  "$(run_fmt azdo-workitem-with-description.json azdo-workitem-format-absent.json \
+      azdo_description_format 7)"
+
+rc=0
+out="$(CURL_MOCK_FAIL=1 run_fmt azdo-workitem-with-description.json azdo-workitem-format-markdown.json \
+        azdo_description_format 7 2>/dev/null)" || rc=$?
+assert_eq "azdo_description_format_ReadFails" "1" "$rc"
+assert_eq "azdo_description_format_ReadFailsPrintsNothing" "" "$out"
+
+# A response without `fields` is the same read failure azdo_description treats
+# it as: guessing `html` from a broken read is how HTML lands in a Markdown item.
+rc=0
+out="$(run_fmt azdo-workitem-with-description.json azdo-workitem-no-fields.json \
+        azdo_description_format 7 2>/dev/null)" || rc=$?
+assert_eq "azdo_description_format_NoFieldsFails" "1" "$rc"
+assert_eq "azdo_description_format_NoFieldsPrintsNothing" "" "$out"
+
+: > "$df_dir/argv.txt"
+run_fmt azdo-workitem-with-description.json azdo-workitem-format-markdown.json \
+  azdo_description_format 7 >/dev/null
+if grep -qF -- 'https://dev.azure.com/contoso/Contoso%20Project/_apis/wit/workitems/7?api-version=7.1' "$df_dir/argv.txt"; then
+  pass "azdo_description_format_ProjectScopedUrl"
+else
+  fail "azdo_description_format_ProjectScopedUrl" "argv: $(cat "$df_dir/argv.txt")"
+fi
+
+# The write. The body carries the characters that break a hand-quoted builder,
+# and it must arrive byte-identical with the format op alongside it.
+md_desc_file="$df_dir/description.md"
+# SC2016: `$x` is literal issue-body text, not an expansion.
+# shellcheck disable=SC2016
+printf '%s\n' \
+  'He said "hi" and C:\temp\x' \
+  '' \
+  '## Implementation Plan' \
+  '' \
+  '```bash' \
+  'printf "%s\n" "$x"' \
+  '```' > "$md_desc_file"
+
+: > "$df_dir/body.txt"; : > "$df_dir/argv.txt"
+rc=0
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" >/dev/null || rc=$?
+assert_eq "azdo_set_markdown_description_Succeeds" "0" "$rc"
+
+# json-patch op reader: <body-file> <path> -> the op's value, or MISSING.
+df_op_value() {
+  python3 -c '
+import json, sys
+ops = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
+for op in ops:
+    if op["path"] == sys.argv[2]:
+        sys.stdout.write(op["value"]); break
+else:
+    sys.stdout.write("MISSING")' "$@"
+}
+
+assert_eq "azdo_set_markdown_description_FormatOp" "Markdown" \
+  "$(df_op_value "$df_dir/body.txt" /multilineFieldsFormat/System.Description)"
+
+assert_eq "azdo_set_markdown_description_BodyByteIdentical" "$(cat "$md_desc_file")" \
+  "$(df_op_value "$df_dir/body.txt" /fields/System.Description)"
+
+# An item that already has a description is REPLACED, never appended to.
+assert_eq "azdo_set_markdown_description_ReplacesExisting" "replace" \
+  "$(python3 -c '
+import json, sys
+ops = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
+print(next(o["op"] for o in ops if o["path"] == "/fields/System.Description"))' "$df_dir/body.txt")"
+
+: > "$df_dir/body.txt"
+run_fmt azdo-workitem-no-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" >/dev/null
+assert_eq "azdo_set_markdown_description_AddsWhenAbsent" "add" \
+  "$(python3 -c '
+import json, sys
+ops = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
+print(next(o["op"] for o in ops if o["path"] == "/fields/System.Description"))' "$df_dir/body.txt")"
+
+# A failed read must not become a write: composing from an empty read would
+# pick `add` and append to the body it meant to replace.
+rm -f "$df_dir/body.txt"
+rc=0
+run_fmt azdo-workitem-no-fields.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" >/dev/null 2>&1 || rc=$?
+assert_eq "azdo_set_markdown_description_UnreadableItemFails" "1" "$rc"
+if [[ -s "$df_dir/body.txt" ]]; then
+  fail "azdo_set_markdown_description_UnreadableItemSendsNoPatch" "a request body was recorded"
+else
+  pass "azdo_set_markdown_description_UnreadableItemSendsNoPatch"
+fi
+
+rc=0
+run_fmt azdo-workitem-with-description.json azdo-workitem-no-fields.json \
+  azdo_set_markdown_description 7 "$md_desc_file" >/dev/null 2>&1 || rc=$?
+assert_eq "azdo_set_markdown_description_UnexpectedResponseFails" "1" "$rc"
+
+assert_eq "azdo_set_markdown_description_UsageWithoutFile" "2" \
+  "$( rc=0; run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+       azdo_set_markdown_description 7 >/dev/null 2>&1 || rc=$?
+     printf '%s' "$rc" )"
+assert_eq "azdo_set_markdown_description_UsageUnreadableFile" "2" \
+  "$( rc=0; run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+       azdo_set_markdown_description 7 "$df_dir/nope.md" >/dev/null 2>&1 || rc=$?
+     printf '%s' "$rc" )"
+
+if grep -q 's3cr3t' "$df_dir/argv.txt"; then
+  fail "azdo_markdown_helpers_PatNotInArgv" "found the PAT in argv"
+else
+  pass "azdo_markdown_helpers_PatNotInArgv"
+fi
+
+rm -rf "$df_dir"
+
 # --- summary -------------------------------------------------------------
 
 printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"

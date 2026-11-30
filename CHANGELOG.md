@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.4.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.4.0) - 2026-11-20
+
+**Upgrading from 2.3.x:** no change to a consumer's `agent.yml` is needed. This
+release restores the AI review: `claude.ai/install.sh` changed upstream, and
+with the old pinned checksum every review job failed with "installer checksum
+mismatch" (#669).
+
+### Added
+
+- **commands:** /parked and /roadmap move issues to backlog instead of stripping the milestone (#656)
+
+### Fixed
+
+- **azdo:** Judge the implement run behind an agent user boundary (#626)
+- **runners:** Re-pin the Claude installer checksum (#669)
+
+### Documentation
+
+- **specs:** Spec for the backlog guard rollout (#653)
+- **plans:** Plan for the backlog guard rollout (#653)
+- Replace the personal Azure DevOps org name with a placeholder (#668)
+
 ## [2.3.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.3.0) - 2026-11-19
 
 **Upgrading from 2.2.x:** no change to a consumer's `agent.yml` is needed on
@@ -443,6 +465,11 @@ additions are the optional `NTFY_TOKEN` secret and the
 ### Added
 
 - *(migrate)* `scripts/migrate-consumers.sh --add-milestone-guard` rolls the backlog milestone guard out to existing consumers, one PR per repo (#653). Dry run by default; per repo it reports the pinned ref, whether the `issue-milestone.yml` stub and the `backlog` milestone are there, and how many open issues carry no milestone. `--apply` creates a missing `backlog` and opens the PR on `ci/backlog-milestone-guard`. A repo pinned below `v2.3.0` is skipped rather than handed a stub that 404s, and a closed `backlog` fails the repo rather than being reopened.
+- **azdo:** Azure DevOps PR build validation restores private NuGet feeds from the target branch (#699). Two trusted steps in `templates/azdo/pr-validation.yml`, skipped while `AWF_NUGET_FEEDS` is empty: one clones agent-workflow at the pinned ref, the other (`scripts/azdo-pr-feed-restore.sh`, the only step the job token is mapped into) restores the PR merge commit's first parent hermetically and hands the untokened build step `NUGET_FALLBACK_PACKAGES`; `scripts/azdo-pr-feed-cleanup.sh` empties the cache on every outcome. A PR that adds or raises a private reference still needs a human override. The template's `fetchDepth: 2` applies to every copy, private feeds or not; a repo without private feeds whose build needs history (GitVersion, MinVer, Nerdbank.GitVersioning) may drop that line. See `docs/AZDO-PIPELINE-SETUP.md` section 9.6.
+- **azdo:** `azdo_description_format` and `azdo_set_markdown_description` in `scripts/lib/azdo.sh` read a work item's description format and write a Markdown description, keeping the Markdown format (#683).
+- **azdo:** `scripts/migrate-gh-issues-to-azdo.sh` migrates a consumer's **open** GitHub issues to Azure DevOps work items for the cutover (#642). One Markdown-format work item per issue, so the body arrives verbatim; comments copied in order with an author/date header; labels mapped to tags with the pipeline's own left behind. Each migrated issue gets a link comment carrying a marker, so a re-run skips it, and `--dry-run` writes nothing. See `docs/AZDO-PIPELINE-SETUP.md` section 15.
+- **azdo:** `docs/AZDO-CUTOVER.md` — the ordered runbook for moving a consumer repository from GitHub to Azure DevOps as its only forge, with the GitHub repository kept as a read-only archive (#643). Ten checkable steps: preconditions, backup, freeze, last mirror sync, disabling the GitHub workflows, the ADO setup, the issue migration, verification, closing and archiving, and rollback. Linked from `docs/AZDO-PIPELINE-SETUP.md`.
+- **azdo:** The driver restores private Azure Artifacts feeds (`AWF_NUGET_FEEDS`) into a read-only package folder before the agent starts, and refuses the run when the restore fails (#641). See `docs/AZDO-PIPELINE-SETUP.md` section 14.
 - *(milestone)* Issues opened or reopened without a milestone get the standing `backlog` milestone (#646, freaxnx01/ai-instructions#61). New reusable workflow `backlog-milestone.yml`; `scripts/onboard-consumer.sh` writes the `issue-milestone.yml` stub. A repo without an open `backlog` milestone gets a warning — it is never created. `scripts/backfill-backlog-milestone.sh -R <owner/repo> [--apply]` sweeps existing issues (dry run by default). GitHub-only.
 - *(pipeline)* A failure of the implement job **before the agent starts** now posts a run report on the issue naming the failed step, stamps `ai:failed`, and carries an `ai-run` marker with `class: "pre_agent"` (ADR-023, #597). It does not count as an attempt, so a repeated outage is bounded by `MAX_NON_STARTS` rather than burning the issue's budget.
 - **review:** Every GitHub review comment ends with one hidden
@@ -734,6 +761,9 @@ additions are the optional `NTFY_TOKEN` secret and the
 
 ### Changed
 
+- **azdo:** PR build validation runs on its own agent pool, never the `ai-implement` one (#703, ADR-026). `templates/azdo/pr-validation.yml` now says `pool: <validation-pool>`. A validation build step runs as the agent's user, which owns the persistent `/azp/agent` volume and so can read the registration's `.credentials_rsaparams` and impersonate the agent for the next `ai-implement` job — the ADR-024 boundary covers an implement run's own agent, not an earlier job on the same registration. **Operator action:** register a second agent with its own volume and unit, and set the implement pool's *Pipeline permissions* to list only the `ai-implement` pipeline with **Grant access permission to all pipelines** off. See `docs/AZDO-PIPELINE-SETUP.md` section 9.7.
+- **azdo:** The package-cache path check is shared by the implement run and PR validation (`feed_cache_path_check` in `scripts/lib/private-feed-restore.sh`), so both refuse the same values with the same words (#699).
+- **azdo:** `/enrich` on a Markdown work item writes the GitHub-shaped body with the plan inlined (`## Acceptance Criteria`, `## Implementation Plan`, `## Spec`); an HTML item behaves as before. `/new` creates Markdown items. Recorded as ADR-025, which amends ADR-017 (#683).
 - **commands:** `/parked repark` and `/roadmap defer` move an issue to the
   standing `backlog` milestone instead of stripping its milestone, and stop with
   a pointer to `/milestone new backlog` when that milestone is missing — never
@@ -832,6 +862,19 @@ additions are the optional `NTFY_TOKEN` secret and the
 
 ### Fixed
 
+- **azdo:** The driver sizes the turn budget from a plan inlined in a Markdown work item and prints no "unplanned default" suffix for it (#683). A plan pointer still wins.
+- **azdo:** Restore the named solution when the repo root holds none, through the new `AWF_NUGET_RESTORE` pipeline variable (#682)
+- **azdo:** Refuse a private-feed run that has nothing to restore by naming `AWF_NUGET_RESTORE` instead of the Feed Reader role, which pointed at the wrong cause. A root holding a project but no solution keeps restoring as before, so no consumer has to set the new variable to stay working (#682)
+- **azdo:** an `ai-implement` run now sizes its turn budget from the plan file
+  the work item points to, instead of always taking the 120-turn unplanned
+  default. ADR-017 keeps the plan out of the HTML description field, so the body
+  carried no `## Implementation Plan` section for `classify-turns.sh` to count —
+  every ADO run was budgeted as un-enriched, which is far too much for a
+  one-task item and too little for a large plan. The driver resolves the
+  pointer, reads it with `git show "HEAD:<path>"` and sizes from it, reaching
+  the same tiers a GitHub issue with that plan inlined gets. A `turns:N` tag
+  still wins; a missing or traversing pointer keeps the unplanned default and
+  says which on the `turns :` line (#651).
 - *(pipeline)* `ensure-toolchain.sh` retries transient apt failures (3 attempts, 5s/10s backoff, `APT_ATTEMPTS` / `APT_RETRY_DELAY`) before the release-binary fallback (#597). A mirror failing DNS for one attempt no longer fails the run.
 - **autopilot:** the test-gate eligibility condition now verifies the gate
   gates. "Has completed a run on the default branch" was satisfied by a

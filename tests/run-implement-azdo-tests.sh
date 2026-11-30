@@ -117,6 +117,20 @@ run_loop() {
   git init -q -b main "$seed"
   git -C "$seed" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
   git -C "$seed" push -q "$BARE" main
+  # LOOP_SEED_FILES='<path>…' commits those paths on main before the run. The
+  # private-feed cases need it: the pre-restore refuses a seed with nothing to
+  # restore (#682), so a case that reaches `dotnet restore` names a solution.
+  if [[ -n "${LOOP_SEED_FILES:-}" ]]; then
+    local file files
+    IFS=' ' read -r -a files <<<"$LOOP_SEED_FILES"
+    for file in "${files[@]}"; do
+      mkdir -p "$(dirname "$seed/$file")"
+      printf '<Solution/>\n' > "$seed/$file"
+    done
+    git -C "$seed" add -A
+    git -C "$seed" -c user.name=t -c user.email=t@example.invalid commit -q -m solutions
+    git -C "$seed" push -q "$BARE" main
+  fi
   # LOOP_SEED_BRANCH=<name> puts a foreign commit on that branch of the origin
   # before the run, as a human's salvage of an earlier run would.
   if [[ -n "${LOOP_SEED_BRANCH:-}" ]]; then
@@ -133,6 +147,9 @@ run_loop() {
   git -C "$WORK" config user.email t@example.invalid
   # Azure Pipelines checks out a detached HEAD; LOOP_DETACH=1 reproduces that.
   [[ -z "${LOOP_DETACH:-}" ]] || git -C "$WORK" checkout -q --detach
+  # LOOP_PERSIST_CREDENTIALS=1 is what `persistCredentials: true` leaves behind.
+  [[ -z "${LOOP_PERSIST_CREDENTIALS:-}" ]] ||
+    git -C "$WORK" config http.extraheader 'Authorization: Basic c2VjcmV0'
   tr ',' '\n' <<<"$steps" > "$dir/steps"
   : > "$dir/az.log"; : > "$dir/claude.log"; : > "$dir/az.stdin"
   : > "$dir/fix.log"; : > "$dir/review.log"
@@ -165,6 +182,42 @@ run_loop() {
 }
 
 count_reports() { grep -c 'ai-implement run (local, Azure DevOps) — attempt' <<<"$1" || true; }
+count_pipeline_reports() { grep -c 'ai-implement run (pipeline, Azure DevOps) — attempt' <<<"$1" || true; }
+
+# run_pipeline <steps-csv> [VAR=value ...] — run_loop in pipeline mode, with the
+# agent user boundary in place: tests/mocks/sudo stands in for sudo and
+# tests/mocks/awf-boundary for the image's entry point dir (the git and reap
+# entry points are the real ones). Each run gets its own workspace root, so a
+# seed never meets a workspace an earlier run left. Sets PIPE_WS, PIPE_SUDO and
+# PIPE_AGENT_ENV on top of run_loop's own variables.
+PIPE_N=0
+PIPE_WS=''; PIPE_SUDO=''; PIPE_AGENT_ENV=''
+PIPE_PAT='tok-SECRET-9f3a'
+# What the mock sudo passes through on top of the production allowlist: the test
+# mocks' own configuration, which the real rule has no reason to carry.
+PIPE_SUDO_KEEP='CLAUDE_MOCK_STEPS,CLAUDE_MOCK_STATE,CLAUDE_MOCK_LOG,CLAUDE_MOCK_FIX_LOG,CLAUDE_MOCK_FIX_TOUCH,CLAUDE_MOCK_FIX_FAIL,CLAUDE_MOCK_REVIEWS,CLAUDE_MOCK_REVIEW_LOG,CLAUDE_MOCK_REVIEW_DIR,CLAUDE_MOCK_DROP_ORIGIN_MAIN,GIT_MOCK_REAL,GIT_MOCK_ORIGIN_URL,GIT_MOCK_LOG'
+# The package cache every pipeline run uses (see AWF_TEST_CACHE_ROOT below).
+FEED_CACHE="$TMP/root/var/cache/awf-nuget"
+
+run_pipeline() {
+  local steps="$1"; shift
+  PIPE_N=$((PIPE_N + 1))
+  local dir="$TMP/pipe-$PIPE_N"
+  PIPE_WS="$dir/ws"; PIPE_SUDO="$dir/sudo.log"; PIPE_AGENT_ENV="$dir/agent-env.log"
+  PIPE_CACHE_SEEN="$dir/cache-seen.log"
+  mkdir -p "$PIPE_WS"
+  : > "$PIPE_SUDO"; : > "$PIPE_AGENT_ENV"; : > "$PIPE_CACHE_SEEN"
+  # AWF_TEST_CACHE_ROOT: no pipeline test ever touches the host's real
+  # /var/cache/awf-nuget; the driver uses $TMP/root/var/cache/awf-nuget instead.
+  run_loop "$steps" TF_BUILD=True SYSTEM_ACCESSTOKEN="$PIPE_PAT" \
+    AZURE_DEVOPS_EXT_PAT="$PIPE_PAT" \
+    AWF_BOUNDARY_DIR="${PIPE_BOUNDARY_DIR:-$MOCKS/awf-boundary}" \
+    AWF_WS_ROOT="$PIPE_WS" AWF_RUN_ID="p$PIPE_N" \
+    AWF_RUN_ENV_LOG="$PIPE_AGENT_ENV" \
+    AWF_TEST_CACHE_ROOT="$TMP/root" \
+    AWF_RUN_CACHE_DIR="$FEED_CACHE" AWF_RUN_CACHE_LOG="$PIPE_CACHE_SEEN" \
+    SUDO_LOG="$PIPE_SUDO" SUDO_MOCK_KEEP="$PIPE_SUDO_KEEP" "$@"
+}
 
 section "token source"
 
@@ -286,6 +339,26 @@ cap_roundtrip() {
   env -i HOME="$TMP" PATH="$PATH" ISSUE_NUMBER=7 REPO=contoso/my-repo DRY_RUN=1 \
     ISSUE_COMMENTS_JSON="$comments" bash "$ROOT/scripts/check-attempt-cap.sh"
 }
+# A boundary refusal starts no agent, so its report is a non-start (#393), not
+# an attempt: a misconfigured image must not park the work item.
+# shellcheck disable=SC2016  # $1/$2 are for the inner bash, not this one
+env -i HOME="$TMP" PATH="$PATH" bash -c '
+  source "$1"
+  REFUSAL_OUT="$2"
+  forge_issue_comment() { cp "$2" "$REFUSAL_OUT"; }
+  remote_branch_exists() { return 1; }
+  WORK_DIR="$(mktemp -d)" ISSUE_NUMBER=7 RUN_CONTEXT=pipeline RUN_ATTEMPT=1 TURNS_BUDGET=80
+  BOUNDARY_REFUSAL="the agent user boundary is not available: sudo: a password is required"
+  refuse_without_boundary' _ "$ROOT/scripts/implement-azdo.sh" "$TMP/refusal.md" >/dev/null 2>&1 || true
+refusal_body="$(cat "$TMP/refusal.md" 2>/dev/null || true)"
+cap_out="$(env -i HOME="$TMP" PATH="$PATH" ISSUE_NUMBER=7 REPO=contoso/my-repo DRY_RUN=1 \
+  ISSUE_COMMENTS_JSON="$(jq -Rs '[{body: .}]' <<<"$refusal_body")" \
+  bash "$ROOT/scripts/check-attempt-cap.sh")"
+assert_contains "refusalReport_IsANonStart: names the refusal" \
+  "the agent user boundary is not available" "$refusal_body"
+assert_contains "refusalReport_IsANonStart: attempt not consumed" "attempt=1" "$cap_out"
+assert_contains "refusalReport_IsANonStart: counted as a non-start" "non-starts=1" "$cap_out"
+
 cap_out="$(cap_roundtrip "$FIXTURES/result-max-turns.json")"
 assert_contains "cap_roundtrip_max_turns: attempt" "attempt=2" "$cap_out"
 assert_contains "cap_roundtrip_max_turns: non-starts" "non-starts=0" "$cap_out"
@@ -570,6 +643,490 @@ attempt_body="$(env -i HOME="$TMP" PATH="$PATH" bash -c '
   render_report success "next: x"' _ "$ROOT/scripts/implement-azdo.sh" "$FIXTURES/result-max-turns.json")"
 both_comments="$(jq -s '.[0] + .[1]' <(jq -Rs '[{body: .}]' <<<"$attempt_body") <<<"$verdict_comments")"
 assert_contains "verdict_comment_not_counted_by_cap: with one attempt" "attempt=2" "$(cap_check "$both_comments")"
+
+section "pipeline mode: the agent runs behind the user boundary (#591)"
+
+# The boundary is a requirement, not a preference. A sudo that exists but
+# refuses must stop the run before the agent starts — never fall back to
+# running the agent as the driver, which is the weakness #591 closes.
+run_pipeline success SUDO_MOCK_DENY=1
+assert_eq "preflight_BoundaryRefused_ExitsBeforeAgent: rc" "1" "$RC"
+assert_contains "preflight_BoundaryRefused_ExitsBeforeAgent: names the boundary" \
+  "the agent user boundary is not available" "$ERR"
+assert_contains "preflight_BoundaryRefused_ExitsBeforeAgent: names sudo as the cause" "sudo" "$ERR"
+assert_eq "preflight_BoundaryRefused_ExitsBeforeAgent: the agent never ran" "" "$CLAUDELOG"
+# Spec acceptance: "exits 1 with a report when the boundary is missing".
+assert_contains "preflight_BoundaryRefused_ExitsBeforeAgent: a run report is posted" \
+  "ai-implement run" "$AZLOG"
+assert_contains "preflight_BoundaryRefused_ExitsBeforeAgent: the report says why" \
+  "the agent user boundary is not available" "$AZLOG"
+
+# `persistCredentials: true` leaves an http.extraheader in the checkout, and
+# nothing in this repo can enforce that setting on the consumer's YAML.
+LOOP_PERSIST_CREDENTIALS=1 run_pipeline success
+assert_eq "preflight_CheckoutHasCredentials_Refuses: rc" "1" "$RC"
+assert_contains "preflight_CheckoutHasCredentials_Refuses: names the setting" \
+  "persistCredentials must be false" "$ERR"
+assert_eq "preflight_CheckoutHasCredentials_Refuses: the agent never ran" "" "$CLAUDELOG"
+assert_contains "preflight_CheckoutHasCredentials_Refuses: the report says why" \
+  "persistCredentials must be false" "$AZLOG"
+
+run_pipeline success
+assert_eq "attempt_Success_PushesCollectedBranch: rc" "0" "$RC"
+assert_contains "attempt_Success_PushesCollectedBranch: the agent ran through the boundary" \
+  "awf-agent-run $PIPE_WS/p3-1 --" "$(cat "$PIPE_SUDO")"
+assert_contains "attempt_Success_PushesCollectedBranch: as awf-agent, non-interactively" \
+  "-n -u awf-agent" "$(cat "$PIPE_SUDO")"
+assert_contains "attempt_Success_PushesCollectedBranch: the collected branch is pushed" \
+  "ai/7-ok-1" "$(git -C "$BARE" branch --list 'ai/7-ok-1')"
+assert_contains "attempt_Success_PushesCollectedBranch: PR created" "repos pr create" "$AZLOG"
+assert_eq "attempt_Success_PushesCollectedBranch: one report" "1" "$(count_pipeline_reports "$AZLOG")"
+assert_contains "attempt_Success_PushesCollectedBranch: outcome" "**Outcome:** success" "$AZLOG"
+assert_contains "attempt_Success_PushesCollectedBranch: the imported result still carries the metrics" \
+  "**Turns:** 4 / cap" "$AZLOG"
+assert_not_contains "attempt_Success_PushesCollectedBranch: no evidence line on a clean run" \
+  "- evidence:" "$AZLOG"
+assert_eq "attempt_Success_PushesCollectedBranch: the driver ends on the agent's branch" \
+  "ai/7-ok-1" "$(git -C "$WORK" symbolic-ref --quiet --short HEAD)"
+for leak in AZURE_DEVOPS_EXT_PAT SYSTEM_ACCESSTOKEN "$PIPE_PAT"; do
+  assert_not_contains "attempt_Success_PushesCollectedBranch: the agent could not read $leak" \
+    "$leak" "$(cat "$PIPE_AGENT_ENV")"
+done
+assert_contains "attempt_Success_PushesCollectedBranch: the agent only ever saw its own workspace" \
+  "PWD=$PIPE_WS/p3-1" "$(cat "$PIPE_AGENT_ENV")"
+assert_not_contains "authGit_TokenNeverInArgv: no git call carried the token" \
+  "$PIPE_PAT" "$(cat "$LOOPDIR/git.log")"
+assert_not_contains 'authGit_TokenNeverInArgv: no git -c header either' \
+  "-c http.extraheader" "$(cat "$LOOPDIR/git.log")"
+assert_contains "authGit_HeaderTravelsInTheEnvironment" "env:GIT_CONFIG_KEY_0=http.extraheader" \
+  "$(grep -E '(^| )push ' "$LOOPDIR/git.log" || true)"
+
+# A second attempt gets a workspace of its own: an attempt never inherits what
+# the previous agent left behind.
+run_pipeline transient,success
+assert_eq "retry_Pipeline_UsesAFreshWorkspace: rc" "0" "$RC"
+assert_eq "retry_Pipeline_UsesAFreshWorkspace: two reports" "2" "$(count_pipeline_reports "$AZLOG")"
+assert_contains "retry_Pipeline_UsesAFreshWorkspace: first workspace" "$PIPE_WS/p4-1 --" "$(cat "$PIPE_SUDO")"
+assert_contains "retry_Pipeline_UsesAFreshWorkspace: second workspace" "$PIPE_WS/p4-2 --" "$(cat "$PIPE_SUDO")"
+assert_contains "retry_Pipeline_UsesAFreshWorkspace: the second attempt's branch is pushed" \
+  "ai/7-ok-2" "$(git -C "$BARE" branch --list 'ai/7-ok-2')"
+assert_eq "retry_Pipeline_UsesAFreshWorkspace: refs/awf/collected is not left behind" "" \
+  "$(git -C "$WORK" for-each-ref --format='%(refname)' 'refs/awf/collected' | grep -v 'refs/awf/collected$' || true)"
+
+# A reap that reports survivors fails the attempt closed: nothing the agent
+# left is used, nothing is pushed, and the class does not retry.
+SURVIVOR_DIR="$TMP/boundary-survivor"
+mkdir -p "$SURVIVOR_DIR"
+printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$MOCKS/awf-boundary/awf-agent-run" > "$SURVIVOR_DIR/awf-agent-run"
+printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$ROOT/docker/azp-agent/boundary/awf-agent-git" > "$SURVIVOR_DIR/awf-agent-git"
+# The preflight reap finds nothing; every reap after it reports survivors.
+# shellcheck disable=SC2016  # the $1 belongs to the generated reap, not to this shell
+printf '#!/usr/bin/env bash\n[[ "${1:-}" != --protocol ]] || { printf "2\\n"; exit 0; }\ncount=%q\nn=$(( $(cat "$count" 2>/dev/null || echo 0) + 1 ))\nprintf "%%s\\n" "$n" > "$count"\n(( n > 1 )) || { printf "0\\n"; exit 0; }\nprintf "2\\n"\nexit 1\n' \
+  "$TMP/survivor-reap.count" > "$SURVIVOR_DIR/awf-agent-reap"
+chmod +x "$SURVIVOR_DIR"/*
+PIPE_BOUNDARY_DIR="$SURVIVOR_DIR"
+rm -f "$TMP/survivor-reap.count"
+run_pipeline success
+PIPE_BOUNDARY_DIR=''
+assert_eq "attempt_ReapFails_InvalidEvidence: rc" "1" "$RC"
+assert_contains "attempt_ReapFails_InvalidEvidence: outcome" "**Outcome:** failed: bug" "$AZLOG"
+assert_contains "attempt_ReapFails_InvalidEvidence: evidence line" \
+  "- evidence: an agent process survived the attempt" "$AZLOG"
+assert_not_contains "attempt_ReapFails_InvalidEvidence: no PR" "repos pr create" "$AZLOG"
+assert_eq "attempt_ReapFails_InvalidEvidence: nothing pushed" "" "$(git -C "$BARE" branch --list 'ai/7-ok-1')"
+assert_eq "attempt_ReapFails_InvalidEvidence: no retry" "1" "$(grep -c . <<<"$CLAUDELOG" || true)"
+
+# The agent names its own branch, so the name is hostile input. One git would
+# accept but the driver will not must fail the attempt, not reach a push.
+run_pipeline success-longbranch
+assert_eq "attempt_HostileBranchName_InvalidEvidence: rc" "1" "$RC"
+assert_contains "attempt_HostileBranchName_InvalidEvidence: outcome" "**Outcome:** failed: bug" "$AZLOG"
+assert_contains "attempt_HostileBranchName_InvalidEvidence: evidence line" \
+  "- evidence: the agent named an unusable branch" "$AZLOG"
+assert_not_contains "attempt_HostileBranchName_InvalidEvidence: no PR" "repos pr create" "$AZLOG"
+assert_eq "attempt_HostileBranchName_InvalidEvidence: nothing pushed" "" \
+  "$(git -C "$BARE" branch --list 'ai/7-ok-x*')"
+
+run_pipeline success-oversized
+assert_eq "attempt_OversizedResult_InvalidEvidence: rc" "1" "$RC"
+assert_contains "attempt_OversizedResult_InvalidEvidence: outcome" "**Outcome:** failed: bug" "$AZLOG"
+assert_contains "attempt_OversizedResult_InvalidEvidence: evidence line" \
+  "- evidence: the agent handed over no valid result evidence" "$AZLOG"
+assert_not_contains "attempt_OversizedResult_InvalidEvidence: no PR" "repos pr create" "$AZLOG"
+
+# The pipeline-file guard still runs on what came back through the boundary.
+run_pipeline pipeline-file
+assert_eq "attempt_PipelineFileInBundle_Refused: rc" "1" "$RC"
+assert_contains "attempt_PipelineFileInBundle_Refused: names the file" "azure-pipelines.yml" "$AZLOG"
+assert_not_contains "attempt_PipelineFileInBundle_Refused: no PR" "repos pr create" "$AZLOG"
+assert_eq "attempt_PipelineFileInBundle_Refused: nothing pushed" "" \
+  "$(git -C "$BARE" branch --list 'ai/7-pf-1')"
+
+# A crashed earlier job can leave an agent process on the long-lived container:
+# it is reaped before anything authenticated runs.
+run_pipeline success
+first_call="$(grep -v -- '--protocol' "$PIPE_SUDO" | head -n1)"
+assert_contains "preflight_ReapsLeftoversBeforeTheRun: first boundary call is the reap" \
+  "awf-agent-reap" "$first_call"
+
+LEFTOVER_DIR="$TMP/boundary-leftover"
+mkdir -p "$LEFTOVER_DIR"
+cp "$SURVIVOR_DIR/awf-agent-run" "$SURVIVOR_DIR/awf-agent-git" "$LEFTOVER_DIR/"
+# shellcheck disable=SC2016  # the $1 belongs to the generated reap, not to this shell
+printf '#!/usr/bin/env bash\n[[ "${1:-}" != --protocol ]] || { printf "2\\n"; exit 0; }\nprintf "1\\n"\nexit 1\n' > "$LEFTOVER_DIR/awf-agent-reap"
+chmod +x "$LEFTOVER_DIR"/*
+PIPE_BOUNDARY_DIR="$LEFTOVER_DIR"
+run_pipeline success
+PIPE_BOUNDARY_DIR=''
+assert_eq "preflight_LeftoverSurvivesReap_Refuses: rc" "1" "$RC"
+assert_contains "preflight_LeftoverSurvivesReap_Refuses: the report says why" \
+  "an agent process from an earlier run survived the reap" "$AZLOG"
+assert_eq "preflight_LeftoverSurvivesReap_Refuses: the agent never ran" "" "$CLAUDELOG"
+
+# Nothing posts the review verdict while the fix agent could still be running.
+run_pipeline success AI_REVIEW=1 SELF_FIX=1 \
+  CLAUDE_MOCK_REVIEWS=review-request-changes.json,review-approve.json
+last_call="$(grep -v -- '--protocol' "$PIPE_SUDO" | tail -n1)"
+assert_eq "selfFix_Pipeline_ReapsBeforeTheVerdict: rc" "0" "$RC"
+assert_contains "selfFix_Pipeline_ReapsBeforeTheVerdict: the fix ran in the boundary" \
+  "awf-agent-run" "$(grep -c 'awf-agent-run' "$PIPE_SUDO" | awk '$1 >= 2 {print "awf-agent-run"}')"
+assert_contains "selfFix_Pipeline_ReapsBeforeTheVerdict: last boundary call is the reap" \
+  "awf-agent-reap" "$last_call"
+
+section "pipeline mode: private feeds are restored before the agent (#641)"
+
+# tests/mocks/dotnet is on PATH in every run_pipeline call, so "no dotnet call"
+# is a real observation, not an absent binary. An agent run is matched by its
+# workspace argument: preflight's `awf-agent-run --protocol` probe is no agent.
+FEED_URL='https://pkgs.dev.azure.com/contoso/_packaging/feed/nuget/v3/index.json'
+mkdir -p "$FEED_CACHE"
+# seed_cache — a package an earlier job on the same agent left behind.
+seed_cache() { mkdir -p "$FEED_CACHE/stale/1.0.0"; : > "$FEED_CACHE/stale/1.0.0/stale.1.0.0.nupkg"; }
+cache_left() { find "$FEED_CACHE" -mindepth 1 | head -n1; }
+FEED_DOTNET_LOG="$TMP/feed-dotnet.log"
+
+: > "$FEED_DOTNET_LOG"
+run_pipeline success DOTNET_LOG="$FEED_DOTNET_LOG"
+assert_eq "implement_NoFeeds_NoDotnetCall: rc" "0" "$RC"
+assert_eq "implement_NoFeeds_NoDotnetCall: dotnet never ran" "" "$(cat "$FEED_DOTNET_LOG")"
+assert_contains "implement_NoFeeds_NoDotnetCall: the agent ran as before" \
+  "awf-agent-run $PIPE_WS/" "$(cat "$PIPE_SUDO")"
+
+# The container outlives the job: an earlier job's private packages must be
+# gone before an agent without feeds starts, and gone again after every run.
+seed_cache
+run_pipeline success
+assert_eq "implement_NoFeeds_ClearsStaleCacheBeforeAgent: rc" "0" "$RC"
+assert_contains "implement_NoFeeds_ClearsStaleCacheBeforeAgent: the agent started" \
+  "agent-start" "$(cat "$PIPE_CACHE_SEEN")"
+assert_not_contains "implement_NoFeeds_ClearsStaleCacheBeforeAgent: no stale package at agent start" \
+  "stale" "$(cat "$PIPE_CACHE_SEEN")"
+assert_eq "implement_NoFeeds_ClearsStaleCacheBeforeAgent: the cache is empty after the run" "" \
+  "$(cache_left)"
+
+seed_cache
+PIPE_BOUNDARY_DIR="$LEFTOVER_DIR"
+run_pipeline success
+PIPE_BOUNDARY_DIR=''
+assert_eq "implement_Refusal_ClearsCacheAfterRun: rc" "1" "$RC"
+assert_eq "implement_Refusal_ClearsCacheAfterRun: the agent never ran" "" "$CLAUDELOG"
+assert_eq "implement_Refusal_ClearsCacheAfterRun: the cache is empty after the run" "" \
+  "$(cache_left)"
+
+# AWF_NUGET_CACHE is not the pipeline's to choose: `find -delete` and `chmod -R`
+# act on it. Another value refuses before anything is deleted.
+EVIL_CACHE="$TMP/evil-cache"
+mkdir -p "$EVIL_CACHE"; : > "$EVIL_CACHE/keep"
+run_pipeline success AWF_NUGET_CACHE="$EVIL_CACHE"
+assert_eq "implement_ForeignCachePath_Refuses: rc" "1" "$RC"
+assert_contains "implement_ForeignCachePath_Refuses: the report says why" \
+  "AWF_NUGET_CACHE" "$AZLOG"
+assert_contains "implement_ForeignCachePath_Refuses: points to the feed section" \
+  "AZDO-PIPELINE-SETUP.md §14" "$AZLOG"
+assert_eq "implement_ForeignCachePath_Refuses: no agent call" "" "$CLAUDELOG"
+assert_eq "implement_ForeignCachePath_Refuses: nothing was deleted" "1" \
+  "$([[ -f "$EVIL_CACHE/keep" ]] && echo 1 || echo 0)"
+
+run_pipeline success AWF_NUGET_CACHE=/var/cache/awf-nuget
+assert_eq "implement_DefaultCachePathSpelledOut_Runs: rc" "0" "$RC"
+
+# A symlinked cache would point `find -delete` at its target.
+mv "$FEED_CACHE" "$FEED_CACHE.real"
+LINK_TARGET="$TMP/cache-link-target"
+mkdir -p "$LINK_TARGET"; : > "$LINK_TARGET/keep"
+ln -s "$LINK_TARGET" "$FEED_CACHE"
+run_pipeline success
+rm "$FEED_CACHE"; mv "$FEED_CACHE.real" "$FEED_CACHE"
+assert_eq "implement_SymlinkedCache_Refuses: rc" "1" "$RC"
+assert_contains "implement_SymlinkedCache_Refuses: the report says why" "symlink" "$AZLOG"
+assert_contains "implement_SymlinkedCache_Refuses: points to the feed section" \
+  "AZDO-PIPELINE-SETUP.md §14" "$AZLOG"
+assert_eq "implement_SymlinkedCache_Refuses: no agent call" "" "$CLAUDELOG"
+assert_eq "implement_SymlinkedCache_Refuses: the target is untouched" "1" \
+  "$([[ -f "$LINK_TARGET/keep" ]] && echo 1 || echo 0)"
+
+: > "$FEED_DOTNET_LOG"
+LOOP_SEED_FILES='App.sln' run_pipeline success DOTNET_LOG="$FEED_DOTNET_LOG" \
+  DOTNET_MOCK_FAIL=1 AWF_NUGET_FEEDS="$FEED_URL"
+assert_eq "implement_FeedRestoreFails_RefusesBeforeAgent: rc" "1" "$RC"
+assert_contains "implement_FeedRestoreFails_RefusesBeforeAgent: the restore was tried" \
+  "argv=restore" "$(cat "$FEED_DOTNET_LOG")"
+assert_not_contains "implement_FeedRestoreFails_RefusesBeforeAgent: the agent never ran" \
+  "awf-agent-run $PIPE_WS/" "$(cat "$PIPE_SUDO")"
+assert_eq "implement_FeedRestoreFails_RefusesBeforeAgent: no agent call" "" "$CLAUDELOG"
+assert_contains "implement_FeedRestoreFails_RefusesBeforeAgent: the report names the feed" \
+  "private feed restore failed ($FEED_URL)" "$AZLOG"
+assert_contains "implement_FeedRestoreFails_RefusesBeforeAgent: the report names the role" \
+  "Feed Reader" "$AZLOG"
+assert_contains "implement_FeedRestoreFails_RefusesBeforeAgent: points to the feed section" \
+  "see AZDO-PIPELINE-SETUP.md §14" "$AZLOG"
+assert_not_contains "implement_FeedRestoreFails_RefusesBeforeAgent: no PR" "repos pr create" "$AZLOG"
+
+: > "$FEED_DOTNET_LOG"
+run_pipeline success DOTNET_LOG="$FEED_DOTNET_LOG" \
+  AWF_NUGET_FEEDS='https://nuget.contoso.example/v3/index.json'
+assert_eq "implement_ForeignFeedUrl_RefusesBeforeAgent: rc" "1" "$RC"
+assert_eq "implement_ForeignFeedUrl_RefusesBeforeAgent: dotnet never ran" "" "$(cat "$FEED_DOTNET_LOG")"
+assert_contains "implement_ForeignFeedUrl_RefusesBeforeAgent: the report says why" \
+  "private feed setup:" "$AZLOG"
+assert_contains "implement_ForeignFeedUrl_RefusesBeforeAgent: points to the feed section" \
+  "see AZDO-PIPELINE-SETUP.md §14" "$AZLOG"
+assert_eq "implement_ForeignFeedUrl_RefusesBeforeAgent: no agent call" "" "$CLAUDELOG"
+assert_not_contains "implement_ForeignFeedUrl_RefusesBeforeAgent: the agent never ran" \
+  "awf-agent-run $PIPE_WS/" "$(cat "$PIPE_SUDO")"
+
+# One ordered log: the dotnet mock appends to the same file the sudo mock does,
+# so the line order is the call order.
+next_sudo_log="$TMP/pipe-$((PIPE_N + 1))/sudo.log"
+LOOP_SEED_FILES='App.sln' run_pipeline success DOTNET_LOG="$next_sudo_log" \
+  AWF_NUGET_FEEDS="$FEED_URL"
+assert_eq "implement_FeedRestoreOk_AgentRuns: rc" "0" "$RC"
+restore_line="$(grep -n '^argv=restore' "$PIPE_SUDO" | head -n1 | cut -d: -f1 || true)"
+agent_line="$(grep -n -F "awf-agent-run $PIPE_WS/" "$PIPE_SUDO" | head -n1 | cut -d: -f1 || true)"
+assert_eq "implement_FeedRestoreOk_AgentRuns: the restore ran, then the agent" "1" \
+  "$([[ -n "$restore_line" && -n "$agent_line" && "$restore_line" -lt "$agent_line" ]] && echo 1 || echo 0)"
+assert_contains "implement_FeedRestoreOk_AgentRuns: the package is in the cache when the agent starts" \
+  "testpkg.1.0.0.nupkg" "$(cat "$PIPE_CACHE_SEEN")"
+assert_eq "implement_FeedRestoreOk_AgentRuns: the cache is empty after the run" "" \
+  "$(cache_left)"
+assert_not_contains "implement_FeedRestoreOk_AgentRuns: the token is not in the restore argv" \
+  "$PIPE_PAT" "$(grep '^argv=' "$PIPE_SUDO" || true)"
+
+: > "$FEED_DOTNET_LOG"
+run_pipeline success DRY_RUN=1 DOTNET_LOG="$FEED_DOTNET_LOG" \
+  AWF_NUGET_FEEDS="$FEED_URL"
+assert_eq "implement_DryRun_NoRestore: rc" "0" "$RC"
+assert_eq "implement_DryRun_NoRestore: dotnet never ran" "" "$(cat "$FEED_DOTNET_LOG")"
+
+seed_cache
+run_pipeline success DRY_RUN=1
+assert_eq "implement_DryRun_LeavesCacheAlone: rc" "0" "$RC"
+assert_contains "implement_DryRun_LeavesCacheAlone: nothing was deleted" "stale" "$(cache_left)"
+rm -rf "${FEED_CACHE:?}"/*
+
+section "pipeline mode: what the pre-restore restores (#682)"
+
+# A solution in a subdirectory is named by AWF_NUGET_RESTORE. A bad value is
+# refused in preflight, and a seed with nothing to restore before the agent.
+: > "$FEED_DOTNET_LOG"
+run_pipeline success DOTNET_LOG="$FEED_DOTNET_LOG" AWF_NUGET_FEEDS="$FEED_URL" \
+  AWF_NUGET_RESTORE='/abs.sln'
+assert_eq "implement_RestoreBadSyntax_RefusedInPreflight: rc" "1" "$RC"
+assert_contains "implement_RestoreBadSyntax_RefusedInPreflight: the report names the entry" \
+  "private feed setup: AWF_NUGET_RESTORE entry '/abs.sln'" "$AZLOG"
+assert_contains "implement_RestoreBadSyntax_RefusedInPreflight: points to the feed section" \
+  "see AZDO-PIPELINE-SETUP.md §14" "$AZLOG"
+assert_eq "implement_RestoreBadSyntax_RefusedInPreflight: dotnet never ran" "" \
+  "$(cat "$FEED_DOTNET_LOG")"
+assert_not_contains "implement_RestoreBadSyntax_RefusedInPreflight: the agent never ran" \
+  "awf-agent-run $PIPE_WS/" "$(cat "$PIPE_SUDO")"
+
+: > "$FEED_DOTNET_LOG"
+run_pipeline success DOTNET_LOG="$FEED_DOTNET_LOG" AWF_NUGET_FEEDS="$FEED_URL"
+assert_eq "implement_NoRootSolution_RefusedWithHint: rc" "1" "$RC"
+assert_contains "implement_NoRootSolution_RefusedWithHint: the report says what to set" \
+  "private feed restore: no solution or project at the repository root; set AWF_NUGET_RESTORE" "$AZLOG"
+assert_contains "implement_NoRootSolution_RefusedWithHint: points to the feed section" \
+  "see AZDO-PIPELINE-SETUP.md §14" "$AZLOG"
+assert_not_contains "implement_NoRootSolution_RefusedWithHint: not the Feed Reader cause" \
+  "Feed Reader" "$AZLOG"
+assert_eq "implement_NoRootSolution_RefusedWithHint: dotnet never ran" "" \
+  "$(cat "$FEED_DOTNET_LOG")"
+assert_eq "implement_NoRootSolution_RefusedWithHint: no agent call" "" "$CLAUDELOG"
+
+next_sudo_log="$TMP/pipe-$((PIPE_N + 1))/sudo.log"
+LOOP_SEED_FILES='samples/dotnet/Sample.sln' run_pipeline success \
+  DOTNET_LOG="$next_sudo_log" AWF_NUGET_FEEDS="$FEED_URL" \
+  AWF_NUGET_RESTORE='samples/dotnet/Sample.sln'
+assert_eq "implement_ExplicitTarget_AgentRuns: rc" "0" "$RC"
+assert_contains "implement_ExplicitTarget_AgentRuns: the named solution was restored" \
+  "argv=restore samples/dotnet/Sample.sln " "$(cat "$PIPE_SUDO")"
+restore_line="$(grep -n '^argv=restore' "$PIPE_SUDO" | head -n1 | cut -d: -f1 || true)"
+agent_line="$(grep -n -F "awf-agent-run $PIPE_WS/" "$PIPE_SUDO" | head -n1 | cut -d: -f1 || true)"
+assert_eq "implement_ExplicitTarget_AgentRuns: the restore ran, then the agent" "1" \
+  "$([[ -n "$restore_line" && -n "$agent_line" && "$restore_line" -lt "$agent_line" ]] && echo 1 || echo 0)"
+
+# A restore that fails on a named target is a restore failure, not a missing
+# target: the Feed-Reader hint is still the right one.
+LOOP_SEED_FILES='samples/dotnet/Sample.sln' run_pipeline success \
+  DOTNET_MOCK_FAIL=1 AWF_NUGET_FEEDS="$FEED_URL" \
+  AWF_NUGET_RESTORE='samples/dotnet/Sample.sln'
+assert_eq "implement_RestoreFailure_KeepsFeedReaderText: rc" "1" "$RC"
+assert_contains "implement_RestoreFailure_KeepsFeedReaderText: the report names the role" \
+  "Feed Reader" "$AZLOG"
+assert_eq "implement_RestoreFailure_KeepsFeedReaderText: no agent call" "" "$CLAUDELOG"
+assert_contains "implement_RestoreFailure_StderrReachesJobLog" \
+  "error NU1301: unable to load the service index (mock)" "$ERR"
+
+# Without feeds there is no restore, so the variable is not even checked.
+: > "$FEED_DOTNET_LOG"
+run_pipeline success DOTNET_LOG="$FEED_DOTNET_LOG" AWF_NUGET_RESTORE='/abs.sln'
+assert_eq "implement_RestoreVarWithoutFeeds_Ignored: rc" "0" "$RC"
+assert_eq "implement_RestoreVarWithoutFeeds_Ignored: dotnet never ran" "" \
+  "$(cat "$FEED_DOTNET_LOG")"
+assert_contains "implement_RestoreVarWithoutFeeds_Ignored: the agent ran as before" \
+  "awf-agent-run $PIPE_WS/" "$(cat "$PIPE_SUDO")"
+
+# Local mode is untouched: no sudo, no boundary, today's behaviour.
+: > "$TMP/local-sudo.log"
+run_loop success SUDO_LOG="$TMP/local-sudo.log"
+assert_eq "local_Mode_Unchanged: rc" "0" "$RC"
+assert_eq "local_Mode_Unchanged: no sudo call" "" "$(cat "$TMP/local-sudo.log")"
+assert_eq "local_Mode_Unchanged: one report" "1" "$(count_reports "$AZLOG")"
+assert_contains "local_Mode_Unchanged: branch pushed" "ai/7-ok-1" \
+  "$(git -C "$BARE" branch --list 'ai/7-ok-1')"
+
+section "turn budget sized from the pointed-to plan file (#651)"
+
+# ADR-017 keeps the plan out of the HTML description, so the budget has to come
+# from the file the work item points to. The expected tiers are never hard-coded
+# here: each one is whatever classify-turns.sh returns for the same plan inlined
+# into a GitHub issue, which is the parity the issue asks for.
+
+# plan_checkout <name> <task-count> — a checkout whose HEAD holds a plan at
+# docs/superpowers/plans/p.md with <task-count> `## Task N:` headings.
+plan_checkout() {
+  local dir="$TMP/$1" count="$2" i
+  mkdir -p "$dir/docs/superpowers/plans"
+  { printf '# Plan\n\n'
+    for ((i = 1; i <= count; i++)); do printf '## Task %d: step %d\n\nDo it.\n\n' "$i" "$i"; done
+  } > "$dir/docs/superpowers/plans/p.md"
+  git -C "$dir" init -q -b main
+  git -C "$dir" add -A
+  git -C "$dir" -c user.name=t -c user.email=t@example.invalid commit -q -m plan
+  printf '%s' "$dir"
+}
+
+# inlined_budget <task-count> — the budget classify-turns.sh gives a GitHub
+# issue carrying the same plan inline.
+inlined_budget() {
+  local count="$1" i body out="$TMP/inlined-$1.out"
+  body="$(printf 'the title\n## Implementation Plan\n'
+          for ((i = 1; i <= count; i++)); do printf '## Task %d: step %d\n' "$i" "$i"; done)"
+  : > "$out"
+  env -i HOME="$TMP" PATH="$PATH" ISSUE_NUMBER=7 REPO=contoso/my-repo \
+    ISSUE_LABELS='' ISSUE_BODY="$body" GITHUB_OUTPUT="$out" \
+    bash "$ROOT/scripts/classify-turns.sh" >/dev/null 2>&1 || true
+  sed -n 's/^turns=//p' "$out" | tail -1
+}
+
+# classify_in <checkout> <body> [tags] — calls classify_issue with the driver
+# sourced, in <checkout>; sets OUT, BUDGET and BODY_UNCHANGED.
+BUDGET=''; BODY_UNCHANGED=''
+classify_in() {
+  local dir="$1" body="$2" tags="${3-}" work
+  work="$(mktemp -d "$TMP/classify-XXXXXX")"
+  # shellcheck disable=SC2016  # $1/$2/$3 are for the inner bash, not this one
+  OUT="$(env -i HOME="$TMP" PATH="$MOCKS:$PATH" \
+    ISSUE_NUMBER=7 REPO=MyProject/my-repo ISSUE_BODY="$body" ISSUE_LABELS="$tags" \
+    bash -c 'cd "$1" && source "$2"
+      WORK_DIR="$3" RUN_ATTEMPT=1
+      before="$ISSUE_BODY"
+      classify_issue
+      printf "budget=%s\nbody_unchanged=%s\n" "$TURNS_BUDGET" \
+        "$([[ "$ISSUE_BODY" == "$before" ]] && printf yes || printf no)"' \
+    _ "$dir" "$ROOT/scripts/implement-azdo.sh" "$work" 2>&1)" || true
+  BUDGET="$(sed -n 's/^budget=//p' <<<"$OUT" | tail -1)"
+  BODY_UNCHANGED="$(sed -n 's/^body_unchanged=//p' <<<"$OUT" | tail -1)"
+}
+
+POINTER_BODY='Do the thing
+<p>Plan: <code>docs/superpowers/plans/p.md</code></p>'
+
+small_repo="$(plan_checkout plan-small 1)"
+large_repo="$(plan_checkout plan-large 6)"
+
+classify_in "$small_repo" "$POINTER_BODY"
+assert_eq "classify_issue_SizesFromPlanFile: matches the inlined tier" \
+  "$(inlined_budget 1)" "$BUDGET"
+
+classify_in "$large_repo" "$POINTER_BODY"
+assert_eq "classify_issue_LargePlan: matches the inlined tier" "$(inlined_budget 6)" "$BUDGET"
+# A positive control: without this the two cases could both be passing on 120.
+assert_eq "classify_issue_LargePlan: a 6-task plan outranks a 1-task one" "1" \
+  "$([[ "$(inlined_budget 6)" -gt "$(inlined_budget 1)" ]] && printf 1 || printf 0)"
+
+classify_in "$large_repo" 'Do the thing
+<p>No plan here, just <code>scripts/x.sh</code>.</p>'
+assert_eq "classify_issue_NoPointer: unplanned default" "120" "$BUDGET"
+assert_contains "classify_issue_NoPointer: says why" "(unplanned default: no plan pointer)" "$OUT"
+
+classify_in "$large_repo" 'Do the thing
+<p>Plan: <code>docs/superpowers/plans/missing.md</code></p>'
+assert_eq "classify_issue_MissingFile: unplanned default" "120" "$BUDGET"
+assert_contains "classify_issue_MissingFile: names the path" \
+  "(unplanned default: docs/superpowers/plans/missing.md not in checkout)" "$OUT"
+
+# The agent's own uncommitted edits must not resize its budget mid-run.
+printf '## Task 1: a\n## Task 2: b\n## Task 3: c\n## Task 4: d\n## Task 5: e\n## Task 6: f\n' \
+  > "$small_repo/docs/superpowers/plans/untracked.md"
+classify_in "$small_repo" 'Do the thing
+<p>Plan: <code>docs/superpowers/plans/untracked.md</code></p>'
+assert_eq "classify_issue_UncommittedFileIgnored: unplanned default" "120" "$BUDGET"
+assert_contains "classify_issue_UncommittedFileIgnored: names the path" \
+  "docs/superpowers/plans/untracked.md not in checkout" "$OUT"
+
+# A traversing pointer is refused before any read, so a plan that really exists
+# outside the repository cannot size the run.
+mkdir -p "$TMP/outside/plans"
+printf '## Task 1: a\n## Task 2: b\n## Task 3: c\n## Task 4: d\n## Task 5: e\n## Task 6: f\n' \
+  > "$TMP/outside/plans/p.md"
+classify_in "$small_repo" 'Do the thing
+<p>Plan: <code>docs/../../outside/plans/p.md</code></p>'
+assert_eq "classify_issue_TraversalIgnored: unplanned default" "120" "$BUDGET"
+assert_contains "classify_issue_TraversalIgnored: says no pointer" \
+  "(unplanned default: no plan pointer)" "$OUT"
+
+classify_in "$large_repo" "$POINTER_BODY" 'turns:50'
+assert_eq "classify_issue_TagWins: tag beats the plan file" "50" "$BUDGET"
+
+classify_in "$large_repo" "$POINTER_BODY"
+assert_eq "classify_issue_LeavesBodyAlone: ISSUE_BODY untouched" "yes" "$BODY_UNCHANGED"
+assert_contains "classify_issue_LeavesBodyAlone: no fallback suffix when sized" \
+  "turns : $(inlined_budget 6)" "$OUT"
+
+# A Markdown work item carries the plan inline (#683, ADR-025), exactly like a
+# GitHub issue body, so classify-turns.sh can size it as it stands.
+inline_body() {
+  local count="$1" i
+  printf 'the title\n## Implementation Plan\n'
+  for ((i = 1; i <= count; i++)); do printf '## Task %d: step %d\n' "$i" "$i"; done
+}
+
+classify_in "$small_repo" "$(inline_body 6)"
+assert_eq "classify_issue_InlinePlanNoPointer: matches the inlined tier" \
+  "$(inlined_budget 6)" "$BUDGET"
+assert_not_contains "classify_issue_InlinePlanNoPointer: no fallback suffix" \
+  "unplanned default" "$OUT"
+
+# The pointer wins: the committed file is the source of truth.
+classify_in "$small_repo" "$(printf '%s\n<p>Plan: <code>docs/superpowers/plans/p.md</code></p>' "$(inline_body 6)")"
+assert_eq "classify_issue_PointerWinsOverInline: sized from the 1-task file" \
+  "$(inlined_budget 1)" "$BUDGET"
+
+classify_in "$small_repo" 'Do the thing, no plan anywhere'
+assert_contains "classify_issue_NeitherKeepsSuffix: suffix stays" \
+  "(unplanned default: no plan pointer)" "$OUT"
 
 section "B6: never vote"
 

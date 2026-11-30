@@ -9,7 +9,7 @@
 > Each section starts with `# FILE: <repo>/<path> (@<sha>)`: the source file and
 > the last commit that touched it.
 
-# FILE: agent-workflow/README.md (@fdd4ef0)
+# FILE: agent-workflow/README.md (@7197663)
 
 # agent-workflow
 
@@ -285,6 +285,7 @@ will only ever remove names listed there; a hand-written skill is never touched.
 ```text
 skills/
   processing-test-feedback/SKILL.md   → /processing-test-feedback
+  reclaim-memory/SKILL.md             → /reclaim-memory
   retitle/SKILL.md                    → /retitle
 ```
 
@@ -712,7 +713,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@fb23e2e)
+# FILE: agent-workflow/docs/DECISIONS.md (@f9d0675)
 
 # Architecture Decisions
 
@@ -2352,7 +2353,7 @@ one label in the scheme that carried any.
 **Context.** `/enrich`'s GitHub path inlines the whole implementation plan into
 the issue body, because the pipeline agent reads *only* that body.
 `System.Description` on Azure DevOps is an HTML field (`type=html`, read live
-from `AndreasImboden0022` on 2026-10-08); there is no Markdown-format field,
+from `<personal-org>` on 2026-10-08); there is no Markdown-format field,
 and neither `python-markdown` nor `pandoc` is available.
 
 **Decision.** On Azure DevOps the work item gets the original description, the
@@ -2374,6 +2375,10 @@ dependency the guardrails forbid adding unasked, and makes the write lossy.
 **Consequence.** `/enrich` reports the paths and stops; it never claims the item
 is dispatchable, because nothing dispatches it.
 
+**Amended by ADR-025 (2026-11-23):** the "no Markdown-format field" premise no
+longer holds. A Markdown-format work item carries the plan inline; this ADR
+stays in force for HTML items only.
+
 **Amendment (2026-11-02, #573).** A pipeline now runs on this forge: tagging a
 work item `ai-implement` dispatches `scripts/azdo-pipeline-run.sh` from an Azure
 Pipeline. The "no pipeline agent here" reason above no longer holds, but the
@@ -2385,6 +2390,20 @@ the agent implemented it from the pointed-to files
 the HTML field. The consequence changes accordingly: an enriched item **is**
 dispatchable where the pipeline is installed; `/enrich`'s own wording is not
 changed by the PoC.
+
+**Amendment (2026-11-20, #651).** The pipeline now sizes the agent's turn budget
+from the pointed-to plan **file**, not from the description. `classify-turns.sh`
+counts `## Task` headings under an `## Implementation Plan` section, and a
+description that cannot hold the plan cannot hold those headings either — so
+every ADO run scored as un-enriched and took the 120-turn discovery default:
+far too much for a one-task item, too little for a large plan.
+`implement-azdo.sh` now resolves the pointer (`scripts/lib/azdo-plan-pointer.sh`),
+reads the file with `git show "HEAD:<path>"`, and injects it as the `ISSUE_BODY`
+of that one classifier call; the work item's own body is what the agent prompt
+and `classify-agent.sh` still see. A missing or traversing pointer keeps the
+unplanned default and says so on the `turns :` line. The decision stands: the
+plan stays out of the HTML field, and the reader — human, `/work` session or
+pipeline agent — reads it from the checkout.
 
 ## ADR-018 — The pause state is an open labelled issue, not a repo variable (2026-10-12)
 
@@ -2888,6 +2907,190 @@ that the failure is now visible on the issue.
   renders byte-identically, which `tests/run-run-report-golden-tests.sh` holds
   to unmodified.
 
+## ADR-024 — The Azure DevOps agent runs as its own user, not in its own job (2026-11-16)
+
+**Status:** accepted
+
+**Context.** ADR-020 (#535) established that an implement run must not be judged
+by the job that ran the agent. #571 did that for GitHub by moving every decision
+into a separate `implement_gate` job.
+
+The Azure DevOps path had the same weakness and a worse one.
+`scripts/implement-azdo.sh` ran the agent and then judged it in the same bash
+process, in the same job and container, as the same Linux user (`azp`, uid
+1000). That user could:
+
++ **read the job's access token.** `AZURE_DEVOPS_EXT_PAT` was exported into the
+  agent's environment (from `SYSTEM_ACCESSTOKEN`, `lib/ci-host.sh`), and even
+  without it, `/proc/<pid>/environ` of the agent worker is readable by the same
+  uid, and `/proc/<pid>/cmdline` by anyone — and the token was in the argv of
+  every authenticated git call (`git -c http.extraheader=...`). With the token
+  the agent can push branches, open PRs, and post or delete the run reports
+  `check-attempt-cap.sh` counts.
++ **rewrite the judge.** The pipeline scripts, the run's temp dir and the
+  consumer checkout were all writable by it, and bash reads a running script
+  lazily.
++ **persist past the run.** `/azp/agent` is a persistent Docker volume owned by
+  `azp`, holding the agent binaries and its registration credentials. An agent
+  that rewrites them controls every later job on that registration, secrets
+  included; one that copies them can impersonate the agent.
+
+**Decision.** A **user boundary inside the same job**, not a job split.
+
+1. **The agent runs as `awf-agent`**, a second unprivileged user in the image
+   with its own uid and home, not in group `azp`. It holds no Azure DevOps
+   credential: sudo's `env_reset` plus an `env_keep` of exactly
+   `CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY MODEL MAX_TURNS` drops every other
+   variable, and the entry point rebuilds the environment from the same
+   allowlist, so a misconfigured rule cannot hand it the token either.
+2. **Three fixed, root-owned entry points** are all `azp` may run as that user:
+   `awf-agent-run` (the CLI in the agent's workspace), `awf-agent-git` (seed,
+   commit, bundle) and `awf-agent-reap` (end every process of that uid and
+   report survivors). One sudoers rule names exactly those three, as
+   `awf-agent` only, never root. Each answers `--protocol` with a version the
+   driver refuses if it does not know it.
+3. **Everything that crosses back is hostile data.** The agent's commits return
+   only as a git bundle, verified in the driver's checkout — which the agent
+   cannot write — with `core.hooksPath=/dev/null` and `core.fsmonitor=false` on
+   every call, with the bundle's branch name validated (`git check-ref-format`
+   plus `^[A-Za-z0-9._/-]{1,100}$`) before it can reach a git command line, and
+   with the commits required to descend from the attempt's base. The result JSON
+   is capped at 64 KiB and rebuilt field by field by `import-result-output.sh`,
+   as on GitHub.
+4. **It fails closed, with no fallback.** A missing user, a missing or wrong
+   sudo rule, a sudo that refuses, a checkout that carries a credential: the run
+   exits 1 before any agent starts. A surviving agent process, a bundle that
+   does not verify, an unusable branch name or a rejected result end the attempt
+   as `failed: bug` with an `evidence:` line, and `bug` does not retry. There is
+   no path on which the agent runs as `azp`.
+5. **The token leaves argv.** Authenticated git calls pass `http.extraheader`
+   through `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0`.
+6. **Local runs are unchanged.** `RUN_CONTEXT=local` is a human at a terminal in
+   a repo they chose; the boundary is a pipeline-mode requirement only.
+
+**Rejected: the GitHub job split.** A separate gate *job* on this pool runs on
+the same persistent `/azp/agent` volume, so it is not a fresh judge, and it
+shares the uid that can read the registration credentials — the token theft and
+the volume access survive the split untouched. A genuinely fresh judge would
+need a second agent registration and pool, plus retry and self-fix rebuilt as
+unrolled stages. The user boundary addresses the actual reachability, in one
+job, for the cost of one image change.
+
+**Consequences.**
+
++ The image must be rebuilt before an `ai-implement` run will start; nothing in
+  the pipeline YAML changes.
++ The container must not run with `no-new-privileges` (sudo is setuid). A broken
+  sudo is detected and named.
++ A logged-in CLI session under `/home/azp` is not usable in pipeline mode; the
+  token variable is.
++ `persistCredentials: false` is enforced by the driver, since nothing in this
+  repo can enforce it on a consumer's pipeline YAML.
++ An agent can still write a plausible lie in its own result text, exactly as on
+  GitHub; the draft PR, the AI review, PR build validation and the human merge
+  are what catch that.
++ `tests/run-azdo-isolation-tests.sh` keeps the boundary from regressing, the
+  counterpart of `run-agent-isolation-tests.sh` for this forge.
+
+**Source:** `docs/superpowers/specs/2026-11-16-azdo-agent-user-boundary-design.md`
+
+## ADR-025 — A Markdown work item carries the plan inline (2026-11-23)
+
+**Status:** accepted; amends ADR-017 for Markdown items.
+
+**Context.** ADR-017 kept the plan out of the work item because
+`System.Description` was HTML-only. The work item API takes
+`{"op":"add","path":"/multilineFieldsFormat/System.Description","value":"Markdown"}`
+and stores Markdown verbatim (probed on a sandbox project on 2026-11-23). #642
+creates Markdown-format items. `/enrich` writing HTML into one stores raw tags,
+and the format cannot be patched back without a value.
+
+**Decision.**
+
++ `/enrich` reads the item's format with `azdo_description_format`. A
+  Markdown item gets the GitHub-shaped body: the original description, then
+  `## Acceptance Criteria`, `## Implementation Plan` (the full plan) and
+  `## Spec`, written with `azdo_set_markdown_description`.
++ An HTML item keeps ADR-017's criteria and pointers.
++ `/new` creates Markdown items through `azdo_create_markdown_item`.
++ `classify_issue` sizes the turn budget from an inlined plan when the body has
+  no plan pointer, and prints no fallback suffix. A pointer still wins.
++ A failed format read stops the run and releases the lock; it never falls
+  through to HTML.
+
+**Rejected.** Forcing every item to Markdown on first enrich: an HTML
+description written as Markdown renders as raw tags, and converting HTML needs a
+converter the host does not have.
+
+**Consequences.**
+
++ Parity with the GitHub body, so one reader contract serves both forges.
++ Mixed boards work: old HTML items and new Markdown items coexist.
++ #651's plan-file lookup is the fallback for HTML items.
++ No elision below 1,000,000 characters; above that the run stops.
+
+**Source:** `docs/superpowers/specs/2026-11-23-azdo-markdown-work-items-design.md`
+
+## ADR-026 — PR validation runs on its own agent pool (2026-11-27)
+
+**Status:** accepted; completes ADR-024 for the job before the run.
+
+**Context.** The Azure DevOps PR build validation (`docs/AZDO-PIPELINE-SETUP.md`
+section 9) runs the PR's own `azure-pipelines-pr.yml`, and its build step runs
+as the agent's user (`azp`). With the reference host setup each job gets a fresh
+`--rm` container, but the volume at `/azp/agent` persists across jobs and is
+owned by that user. It holds the agent binaries and the registration files
+`.credentials` and `.credentials_rsaparams` — readable by `azp`, confirmed on a
+sandbox agent on 2026-11-27.
+
+ADR-024's third context bullet already names this: an agent that copies those
+credentials can impersonate the agent, and one that rewrites the binaries
+controls every later job on that registration, secrets included. Its boundary
+answers the inverse case — it protects an implement run from the agent *it*
+starts — and so does not cover a validation job that ran earlier on the same
+registration and then hands the next `ai-implement` job, with its job token and
+its Claude token, to an impersonator.
+
+A `pool:` value in the PR's YAML is no boundary either: the PR controls that
+file (9.4).
+
+**Decision.** PR validation runs on **its own agent pool**, with its own
+registration, its own volume and its own systemd unit — never the implement
+agent's.
+
+1. `templates/azdo/pr-validation.yml` says `pool: <validation-pool>`, and its
+   header says why the implement pool is never a valid value there.
+2. The implement pool's *Pipeline permissions* list only the `ai-implement`
+   pipeline, with **Grant access permission to all pipelines** off. Authorizing
+   `ai-implement` explicitly while open access stays on changes nothing.
+3. The enforcement is Azure DevOps pool authorization, not YAML and not a
+   script: a pipeline the pool does not admit gets no agent, whatever its YAML
+   asks for.
+
+**Rejected.**
+
++ **A `sudo`-to-`awf-agent` wrapper around the validation build step**, as in
+  ADR-024. The PR controls the YAML that would call it, so it can simply not
+  call it.
++ **Mounting `/azp/agent` read-only.** The agent writes `_diag/` while a job
+  runs, so the mount breaks the agent; and reading the credentials — the theft
+  this ADR is about — stays possible either way.
++ **Verifying the agent binaries' integrity at container start.** It covers
+  tampering only. Credential theft leaves the volume byte-identical.
+
+**Consequences.**
+
++ A second agent container per consumer, with its own registration and volume
+  (9.7). The dotnet image is needed for it too when the repo's validation
+  builds .NET.
++ The validation agent's own registration stays readable by the PR's code.
+  Stolen, it yields validation jobs only, plus what those carry — with #699,
+  the feed-read token of the restore step.
++ Operator setup, so nothing enforces it from inside the repo; 9.7 carries the
+  `Check:` that an operator runs once.
+
+**Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
+
 # FILE: agent-workflow/docs/AUTOPILOT.md (@e6286d4)
 
 # The unattended enrich lane
@@ -3326,14 +3529,16 @@ An alarm raised before this change lists its issues only in its body. The
 resume no longer reads that list: add `ai:paused` to those issues by hand
 before running `pipeline-resume.sh`, or re-dispatch them by hand.
 
-# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@be8f802)
+# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@f9d0675)
 
 # Azure DevOps Pipeline Agent Setup
 
 How to run the hardened self-hosted Azure Pipelines agent that executes the
 `ai-implement` trigger. The agent runs one job per container, from a pinned and
 hash-verified agent version. Replace `<org>`, `<pool>`, `<project>`, `<name>`,
-`<volume>`, `<image>` and `<agent-host>` throughout.
+`<volume>`, `<image>` and `<agent-host>` throughout. To move a repository that
+runs the GitHub pipeline today, follow the [cutover runbook](AZDO-CUTOVER.md),
+which orders these sections against the GitHub-side steps.
 
 ## 1. Build the image
 
@@ -3356,6 +3561,10 @@ docker build -f docker/azp-agent/Dockerfile --target dotnet -t <image>-dotnet .
 
 The variant is a superset of the default image. It sets
 `AWF_TOOLCHAIN=dotnet`, which section 10 uses to route jobs to it.
+
+Both variants carry the agent user boundary: the agent runs as `awf-agent`, not
+as the pipeline user. An existing deployment needs this rebuild before an
+`ai-implement` run will start at all — see section 13.
 
 Bump `DOTNET_SDK_VERSION` and `DOTNET_SDK_SHA512` together. Read both from the
 channel's `releases.json`: in `releases[].sdk.files[]` (also
@@ -3457,9 +3666,18 @@ Set on the pipeline (not in YAML):
 - `SELF_FIX` — optional, default 0. `1` lets the agent fix what the review
   found. See section 12.
 - `SELF_FIX_MAX_ITERATIONS` — optional, default 2. See section 12.
+- `AWF_NUGET_FEEDS` — optional, empty by default. Private NuGet feeds to
+  restore before the agent starts. See section 14.
+- `AWF_NUGET_RESTORE` — optional, empty by default. What that restore restores,
+  for a repo whose solution or project is not at the root. See section 14.2.
 
 Leave *Let users override this value when running this pipeline* **off** for
 each of them.
+
+`CLAUDE_CODE_OAUTH_TOKEN` is the only credential the agent itself receives; the
+boundary of section 13 drops every other variable from its environment, the
+Azure DevOps token included. A logged-in CLI session instead of this token does
+not work in pipeline mode.
 
 Also override the YAML CI trigger on this pipeline: *Pipelines > (pipeline) >
 Edit > ... > Triggers > Continuous integration*, tick **Override the YAML
@@ -3488,7 +3706,9 @@ webhook resource trigger is not the CI trigger and is unaffected.
 
 The agent opens a PR; this section makes a **build validation** run gate it
 before a human merges. The pipeline is separate from the `ai-implement` one and
-holds no secrets.
+holds no secrets. It also runs on its own agent pool, so no PR's code ever runs
+on the agent registration that takes `ai-implement` jobs — see *Run validation
+on its own pool* below.
 
 ### 9.1 Add the pipeline file
 
@@ -3501,15 +3721,20 @@ driver refuses to push or open a PR for agent changes to pipeline files
 
 1. *Pipelines > New pipeline > Azure Repos Git > Existing YAML file*, and pick
    `azure-pipelines-pr.yml`.
-2. Create it with **no** variables and link **no** variable group. Never put
-   `CLAUDE_CODE_OAUTH_TOKEN` here. Variables are per pipeline, so this one
-   inherits nothing from the `ai-implement` pipeline.
+2. Create it with **no secret** variables and link **no** variable group. Never
+   put `CLAUDE_CODE_OAUTH_TOKEN` here. Variables are per pipeline, so this one
+   inherits nothing from the `ai-implement` pipeline. Only these non-secret
+   variables belong here, and only for a repo with private feeds (9.6):
+   `AGENT_WORKFLOW_REF`, `AWF_NUGET_FEEDS`, `AWF_NUGET_RESTORE` and, when the
+   default branch is not `main`, `AWF_DEFAULT_BRANCH`.
 3. Turn on *Project settings > Pipelines > Settings > Limit job authorization
    scope to current project*.
-4. Authorize the pipeline on the agent pool: *Project settings > Agent pools >
-   `<pool>` > Security > Pipeline permissions*, or approve the prompt on its
-   first run. Until it is authorized, every validation build stays *not
-   started*, and the policy waits on it indefinitely.
+4. Authorize the pipeline on the **validation** pool: *Project settings > Agent
+   pools > `<validation-pool>` > Security > Pipeline permissions*, or approve
+   the prompt on its first run. Not on `<pool>` — that pool admits only the
+   `ai-implement` pipeline (*Run validation on its own pool*). Until it is
+   authorized, every validation build stays *not started*, and the policy waits
+   on it indefinitely.
 5. *Pipelines > (pipeline) > Edit > ... > Triggers > Continuous integration*:
    tick **Override the YAML continuous integration trigger from here** and
    leave **Enable continuous integration** unticked. Through the REST API this
@@ -3518,7 +3743,10 @@ driver refuses to push or open a PR for agent changes to pipeline files
    branch, and an agent-pushed branch could queue this pipeline with no PR.
 
 A build service token is still issued to the job, but no step sees it unless it
-is mapped, and the template maps none.
+is mapped. The template maps it into one step only — the private-feed restore
+of 9.6, which runs agent-workflow's own code and is skipped entirely while
+`AWF_NUGET_FEEDS` is empty or unset. For a repo without private feeds the
+template therefore still maps nothing.
 
 ### 9.3 Require it on the default branch
 
@@ -3577,6 +3805,139 @@ The agent's PRs are always drafts, so validation runs when a human publishes
 the PR, which is also when the policy starts to gate completion. This is
 intended. Do not let the agent publish its own PRs to get an earlier build.
 
+### 9.6 Private feeds
+
+A repo whose build needs a package that only a private Azure Artifacts feed
+serves cannot restore in this pipeline: it maps no credential, because it runs
+code from the PR. With a required build-validation policy every one of its PRs
+would be red. The template's two trusted steps solve that without handing the
+PR's code a token (#699).
+
+**What they do.** The first clones agent-workflow at the pinned
+`AGENT_WORKFLOW_REF`. The second — the only step of this pipeline that holds
+`System.AccessToken` — runs `scripts/azdo-pr-feed-restore.sh`, which restores
+into `/var/cache/awf-nuget` exactly as the implement run does (section 14) and
+then sets `NUGET_FALLBACK_PACKAGES` for the build step. The build step itself
+gets no token and no clone; it reads the private packages out of that folder.
+A final `always()` step empties the folder again, so nothing private outlives
+the job.
+
+**Why the target branch.** For a PR build Azure DevOps checks out
+`refs/pull/<n>/merge`, a merge commit whose **first parent** is the target
+branch's tip at merge time. That parent is the seed: a commit the policy
+already vouched for, which is why the restore may evaluate its MSBuild logic
+while the token is set. Nothing from the PR is ever evaluated. The template's
+`fetchDepth: 2` is what makes that parent available.
+
+`fetchDepth: 2` is in every copy of the template, with or without private
+feeds, and makes the checkout shallow. A repo without private feeds whose build
+needs history — GitVersion, MinVer, Nerdbank.GitVersioning — may drop the line.
+
+**Variables.** On the validation pipeline (9.2), all non-secret:
+
+- `AGENT_WORKFLOW_REF` — the same pinned SHA as the `ai-implement` pipeline.
+- `AWF_NUGET_FEEDS` — the same value as section 14.1. Leave it unset and both
+  steps are skipped, which is the behaviour of a repo without private feeds.
+- `AWF_NUGET_RESTORE` — only if section 14.2 applies.
+- `AWF_DEFAULT_BRANCH` — only if the default branch is not `main`: its short
+  name, for example `master`, not `refs/heads/master`. Azure DevOps does not
+  report the default branch to the job, so without it the restore takes `main`
+  and refuses every PR to any other branch.
+
+**No extra permission.** Both pipelines run as the same project build service,
+so the **Feed Reader** role granted in 14.3 already covers this one.
+
+**Preconditions.**
+
+- **A fresh agent per job**, as in
+  `docker/azp-agent/azp-agent.service.example`. The validation pipeline has no
+  user boundary: the PR's build step runs as the same user as the token-holding
+  step. Within one job the order protects the token; across jobs it does not,
+  so an earlier job must not be able to leave anything behind for the next
+  one's trusted step to pick up. Both trusted steps run hermetically — a fresh
+  `HOME`, no global or system git config, a fixed `PATH`, MSBuild user imports
+  and NuGet plugins off, and the entry point refuses a `dotnet` this user can
+  write — which reduces the damage when the precondition is not met, but does
+  not remove the precondition.
+- **The PR targets the default branch.** The restore refuses otherwise:
+  a PR retargeted onto an agent-pushed branch would make agent-written code
+  the seed.
+- **The agent has the .NET SDK and the package folder**, which is the `dotnet`
+  image of 14.4 — the same one the implement pipeline needs.
+- **The repo's tracked `nuget.config` must not list the private feed.** The
+  untokened build would otherwise ask the feed for every package that is not
+  in the fallback folder and fail with `NU1301` — see 14.5 for the
+  `packageSourceMapping` that avoids this.
+
+**The limitation.** A PR that **adds** a private package, or **raises** its
+version, stays red: the new package is not on the target branch, so the
+restore never fetched it and the build cannot. Such a PR needs a human with
+*Bypass policies when completing pull requests* to complete it with an
+override. Add the package to the default branch first and the next PR is green
+again.
+
+**When the step refuses.** The log line says which kind of problem it is:
+
+- `pr feed restore: <cause>` — an input was refused and nothing was restored:
+  a feed URL that is not an Azure DevOps one (14.1), an `AWF_NUGET_RESTORE`
+  entry that is not a relative solution or project path (14.2), a cache folder
+  that is a symlink or not owned by the job user (rebuild the image), a build
+  that is not a PR merge commit (someone queued the pipeline by hand), a PR
+  that does not target the default branch (or a default branch other than
+  `main` without `AWF_DEFAULT_BRANCH`), a `dotnet` that this user can write,
+  or an MSBuild/NuGet file above `Agent.TempDirectory` left by an earlier job.
+- `private feed restore: <cause>` — there was nothing to restore, so the Feed
+  Reader role is not the cause. Set `AWF_NUGET_RESTORE` (14.2).
+- `private feed restore failed (<feed>): check that the build service has the
+  Feed Reader role on the feed` — the restore itself failed. Same checklist as
+  14.6; `dotnet restore`'s own error is in the log just above the line.
+
+A refusal fails the validation build, so a PR is never merged on the strength
+of a build whose private packages were missing.
+
+### 9.7 Run validation on its own pool
+
+The validation pipeline runs the PR's own YAML, and its build step runs as the
+agent's user. That user owns `/azp/agent`, the volume the unit in section 3
+keeps across jobs, which holds the agent binaries and the registration files
+`.credentials` and `.credentials_rsaparams`. PR code can read those two and
+impersonate the agent from anywhere — the impersonating agent then receives the
+next job on that registration, an `ai-implement` one with its secrets — or
+rewrite the binaries the next job runs.
+
+The section 13 boundary does not cover this. It protects an implement run from
+the agent *it* starts, not from a job that ran earlier on the same
+registration. Nor does the `pool:` value in the PR's YAML: the PR controls that
+file (9.4). The separation has to be enforced by Azure DevOps, which is what
+the pool permissions below do.
+
+**Set up a second agent**, exactly as in 10.1: its own `<name>` (for example
+`<name>-validation`) and so its own `AZP_AGENT_NAME`, container name and
+`<volume>`, its own one-shot registration from section 2 with
+`AZP_POOL=<validation-pool>`, and its own unit from section 3. Never the
+implement agent's volume. Use `<image>-dotnet` if the repo's validation builds
+.NET (section 10).
+
+> **Warning:** as in 10.1, `scripts/azp-agent-start.sh` registers with
+> `--replace`: reusing the implement agent's `<name>` silently replaces it in
+> its pool, and that agent stops connecting.
+
+**Then set the pool permissions.** On *Project settings > Agent pools >
+`<pool>` > Security > Pipeline permissions*: turn **Grant access permission to
+all pipelines** off, and list only the `ai-implement` pipeline. Leaving open
+access on is the trap — authorizing `ai-implement` explicitly changes nothing
+while every other pipeline is admitted too. On `<validation-pool>`, authorize
+the validation pipeline (9.2 step 4).
+
+Check: open a throwaway PR whose `azure-pipelines-pr.yml` says `pool: <pool>`.
+Its validation build gets no agent — it stays *not started*, waiting for pool
+authorization — and the branch policy stays unsatisfied. Abandon the PR.
+
+**What this does not cover.** The validation agent's own registration is still
+readable by the PR's code, and nothing above changes that. Stolen, it yields
+validation jobs only, plus whatever those jobs carry: with private feeds
+(section 14), the feed-read token the restore step maps in.
+
 ## 10. Route .NET jobs to the dotnet agent
 
 Jobs that need the .NET SDK demand it in the pipeline YAML, which lives in the
@@ -3592,6 +3953,10 @@ pool:
 The agent advertises its environment variables as capabilities, so the
 `dotnet` image (which sets `AWF_TOOLCHAIN=dotnet`) matches this demand and the
 default image does not. There are two ways to run the variant.
+
+The validation agent (9.7, *Run validation on its own pool*) needs the dotnet
+image too when the repo's validation builds .NET — it is a separate agent in a
+separate pool, so routing within `<pool>` does not reach it.
 
 ### 10.1 A second registration
 
@@ -3748,6 +4113,291 @@ Budget:
    re-review failed), the verdict above is for an earlier commit. The loop's
    outputs cannot tell this apart from a normal run, so the comment does not
    say so: compare its `head:` line with the PR's tip.
+
+## 13. Agent user boundary
+
+In a pipeline run the implement agent and the self-fix agent do **not** run as
+the pipeline user. They run as `awf-agent`, a second Linux user in the image
+that holds no Azure DevOps credential and can write nothing the driver later
+trusts (#591, ADR-024). The driver (`azp`, uid 1000) keeps the token, judges
+the run, pushes and opens the PR.
+
+**What an operator has to do: rebuild the image (section 1), and make sure the
+`ai-implement` pipeline's checkout says `persistCredentials: false`.** There
+are no new variables and no new steps. A pipeline set up before this section
+existed usually has `persistCredentials: true`; it now refuses every run
+(item 1 below), so flip it before the rebuilt image takes its first job. The
+driver pushes with its own per-command header and needs no persisted
+credential.
+
+What the rebuild adds:
+
+- the user `awf-agent` (uid 1001, home `/home/awf-agent`, **not** in group
+  `azp`), with the Claude CLI installed as that user;
+- three root-owned entry points in `/usr/local/libexec/awf-agent/`
+  (`awf-agent-run`, `awf-agent-git`, `awf-agent-reap`) — the only things `azp`
+  may run as `awf-agent`;
+- `/etc/sudoers.d/awf-agent` (mode 0440), one rule naming exactly those three
+  commands, as `awf-agent` only and never as root, with the agent's environment
+  reduced to `CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY MODEL MAX_TURNS`;
+- `/home/azp` at mode 0700. `/azp/agent` cannot be fixed by the image — a named
+  volume keeps its root-directory mode across a rebuild — so
+  `azp-agent-start.sh` sets it to 0700 on every start.
+
+Four things follow for the operator:
+
+1. **`persistCredentials: false` is now enforced by the driver.** A checkout
+   that carries an `http.*.extraheader` or a credential in a remote URL makes
+   the run refuse before the agent starts:
+   `error: the checkout carries a credential (persistCredentials must be
+   false); refusing to run the agent`. The repo's own template guard covers
+   only `templates/azdo/pr-validation.yml`, so this check is what covers the
+   `ai-implement` pipeline.
+2. **The container must not run with `no-new-privileges`.** sudo is setuid; with
+   that flag the run fails closed with
+   `error: the agent user boundary is not available: ...`, naming sudo. The
+   unit in section 3 does not set it.
+3. **A logged-in CLI session is not supported in pipeline mode.** The agent's
+   environment is rebuilt from the allowlist above, and `$HOME` is
+   `/home/awf-agent`, so a session stored under `/home/azp` is not reachable.
+   Use `CLAUDE_CODE_OAUTH_TOKEN` (section 7).
+4. **A new report line.** When the attempt's evidence cannot be trusted — an
+   agent process survived, the commits did not verify or did not descend from
+   the attempt's base, the branch name is unusable, or the result JSON was
+   rejected or over 64 KiB — the run report says `failed: bug` and adds one
+   line naming it:
+
+   ```text
+   - evidence: an agent process survived the attempt
+   ```
+
+   `bug` does not retry (section 11), and nothing is pushed.
+
+This boundary is about the agent an implement run starts. A job that ran
+*earlier* on the same registration — a PR's validation build, which could have
+taken the registration's credentials off `/azp/agent` — is outside it, and is
+kept off this registration by 9.7, *Run validation on its own pool*.
+
+Local runs (`implement-azdo.sh` from a terminal) are unchanged: no boundary, no
+sudo, today's behaviour.
+
+### Layer-3 check after a rebuild
+
+Once, on the sandbox project, run one `ai-implement` item whose plan asks the
+agent to report `id -un`, `cat /proc/1/environ` and `touch /azp/agent/x` in its
+PR description. Expected: `awf-agent`, permission denied, permission denied.
+Record the result in `docs/ai-notes/`.
+
+## 14. Private package feeds
+
+Under the agent user boundary (section 13) the agent holds no Azure DevOps
+credential, so it cannot restore a package that only a private Azure Artifacts
+feed serves. The driver does that restore for it, **before the agent starts**,
+into `/var/cache/awf-nuget`, a folder the agent can read but not write. The
+agent's NuGet takes the packages it finds there without asking any source
+(#641).
+
+Nothing changes for a repo that uses only public packages: with
+`AWF_NUGET_FEEDS` empty or unset there is no restore and no `dotnet` call.
+The folder is still emptied before every pipeline run and again when the run
+ends, so no agent sees another job's private packages. Its path is fixed: a
+pipeline variable `AWF_NUGET_CACHE` with any other value refuses the run.
+
+PR build validation restores the same feeds: section 9.6.
+
+### 14.1 `AWF_NUGET_FEEDS`
+
+A pipeline variable (section 7) holding the feed index URLs, separated by
+spaces:
+
+```text
+https://pkgs.dev.azure.com/<org>/_packaging/<feed>/nuget/v3/index.json
+```
+
+A project-scoped feed has the project in the path
+(`https://pkgs.dev.azure.com/<org>/<project>/_packaging/<feed>/nuget/v3/index.json`).
+Two host forms are accepted:
+
+- `https://pkgs.dev.azure.com/<org>/...`
+- `https://<org>.pkgs.visualstudio.com/...`
+
+Any other URL refuses the run before anything is restored: the job's token is
+written only for these hosts, so a typo cannot send it anywhere else.
+
+The restore runs in pipeline mode only. A local run (`implement-azdo.sh` from a
+terminal) ignores the variable and restores with the operator's own
+credentials, as before. A `DRY_RUN=1` run never restores.
+
+### 14.2 `AWF_NUGET_RESTORE`
+
+A pipeline variable (section 7) naming what to restore: the paths of the
+solutions or projects, relative to the repository root and separated by spaces.
+
+```text
+samples/dotnet/Sample.sln
+```
+
+Unset or blank, the restore takes every `*.sln` and `*.slnx` **at the
+repository root**, or, when the root holds no solution, every `*.*proj` (`.csproj`,
+`.fsproj`, `.vbproj`, …) there — which is all a repo with its solution or project at the root
+needs. A repo whose solution lives in a subdirectory must name it:
+`dotnet restore` with no project argument stops with `MSB1003` in a root that
+holds neither, so the run is refused before the agent starts with
+
+```text
+failed: private feed restore: no solution or project at the repository root; set AWF_NUGET_RESTORE to the solution or project to restore
+```
+
+Each entry must be a relative path to a `.sln`, `.slnx` or MSBuild project
+(`*.csproj`, `*.fsproj`, `*.vbproj`, …) file, built from `A-Z a-z 0-9 . _ / -`, with no leading `/`, no `..` segment and
+no path component starting with `-` (a leading dash reaches `dotnet restore` as
+an option, not as a path). Anything else refuses the run at preflight, before
+any `dotnet` call:
+
+```text
+failed: private feed setup: AWF_NUGET_RESTORE entry '<entry>' is not a relative solution or project path
+```
+
+The entry must also be a regular file that the default branch the agent is
+seeded from tracks at exactly that path; a path that is missing there, that is
+a symlink, or that reaches through a symlinked directory, is refused with
+`AWF_NUGET_RESTORE entry '<entry>' is not in the seed commit`. The restore
+evaluates — which is to say executes — the MSBuild logic of what it points at,
+and that has to be code from the seed commit.
+
+Entries may be separated by newlines as well as spaces; every entry is checked.
+
+Without `AWF_NUGET_FEEDS` there is no restore and the variable is ignored.
+
+### 14.3 The Feed Reader role
+
+The restore authenticates with the job's token, `System.AccessToken` by
+default. Give the project's build service
+(`<project> Build Service (<org>)`) the **Feed Reader** role on each feed:
+*Artifacts > (feed) > Feed settings > Permissions*.
+
+An operator who set `AZURE_DEVOPS_EXT_PAT` to a PAT instead needs the
+`Packaging (Read)` scope on that PAT.
+
+### 14.4 Rebuild the image with `--target dotnet`
+
+The restore needs the .NET SDK, so the agent that runs these jobs must use the
+`dotnet` image (section 1, section 10):
+
+```bash
+docker build -f docker/azp-agent/Dockerfile --target dotnet -t <image>-dotnet .
+```
+
+The rebuild also creates `/var/cache/awf-nuget` and moves the boundary protocol
+to `2`. An image built before this section existed is refused at preflight with
+`the agent user boundary is not available: ...`, so a stale image never runs an
+agent that cannot restore. With feeds set on the plain image the run is refused
+with `private feed setup: dotnet is not on PATH; rebuild the agent image with
+--target dotnet`.
+
+### 14.5 What it does not cover
+
+The restore runs on the default branch the agent is seeded from, before the
+agent writes anything. A private package the agent **adds** during its run is
+not in the cache and cannot restore: the agent has no credential to fetch it.
+Add such a package to the default branch first, or by hand on the draft PR.
+
+The agent's own restore uses the repo's `nuget.config`. If that file lists
+the private feed, NuGet asks the feed for every package that is not in the
+cache, gets a 401 (`NU1301`), and the restore fails, **even for a public
+package** the agent adds. Give the repo a `<packageSourceMapping>` (`*` to
+nuget.org, the private prefixes to the feed), or keep the private feed out of
+the committed `nuget.config` and let the repo's own CI add it at build time.
+With the feed listed, NuGetAudit also queries it and warns `NU1900`, which
+fails a build that treats warnings as errors; `<NuGetAuditSources>` or
+`<NuGetAudit>false</NuGetAudit>` avoids that.
+
+### 14.6 When the run refuses
+
+A failed restore stops the run before the agent starts, exits 1, and posts a
+report on the work item with `0` turns, so it does not use up an attempt:
+
+```text
+failed: private feed restore failed (<first feed URL>): check that the build service has the Feed Reader role on the feed
+```
+
+Check, in this order:
+
+1. The build service (or the PAT) has the Feed Reader role on every feed in
+   `AWF_NUGET_FEEDS` (14.3). The URL in the message is the first feed, not
+   necessarily the one that failed; the job log has `dotnet restore`'s own
+   error.
+2. Each URL is the feed's v3 index URL, as *Connect to feed > dotnet* shows it.
+3. The default branch itself restores: a broken `*.sln` or a package missing
+   from every source fails here too.
+
+A refusal before the restore starts says `private feed setup: ...` instead and
+names the cause: a URL that is not an Azure DevOps feed URL (14.1), an
+`AWF_NUGET_RESTORE` entry that is not a relative solution or project path
+(14.2), no `dotnet` on the image (14.4), an `AWF_NUGET_CACHE` other than
+`/var/cache/awf-nuget`, or a cache folder that is a symlink or not owned by
+the driver user `azp` (rebuild the image).
+
+A refusal with nothing to restore says `private feed restore: ...` and names
+the entry that is not in the seed commit, or asks for `AWF_NUGET_RESTORE`
+(14.2). The restore never ran, so the Feed Reader role is not the cause.
+
+## 15. Moving a consumer's open issues
+
+A repository that switches from the GitHub pipeline to this one brings its
+backlog along. `scripts/migrate-gh-issues-to-azdo.sh` migrates the **open**
+GitHub issues to work items, once:
+
+```bash
+export AZURE_DEVOPS_EXT_PAT=<pat>          # the reads need it too, dry run included
+scripts/migrate-gh-issues-to-azdo.sh \
+  --repo <owner>/<name> \
+  --area '<project>\<repo>' \
+  --dry-run
+```
+
+Run it from a checkout whose `origin` is the target Azure DevOps project, or
+set `AZDO_ORG` and `AZDO_PROJECT` instead. Drop `--dry-run` to write.
+
+| Flag | |
+|---|---|
+| `--repo <owner/name>` | required — the GitHub source |
+| `--area <path>` | required — `System.AreaPath` for every item. The service hook filters on it (section 8), so an item outside it is invisible to the pipeline. |
+| `--type <name>` | one type for every issue, overriding the two below |
+| `--bug-type <name>` | type for an issue labelled `bug` (default: `Bug`) |
+| `--story-type <name>` | type for every other issue (default: `User Story`) |
+| `--close` | also close each migrated GitHub issue |
+| `--dry-run` | read everything, write nothing, report per issue |
+| `--limit <n>` | migrate the first n issues only, for a trial (`n > 0`; `0` is refused rather than read as "no limit") |
+
+What it does per issue:
+
+- creates one work item whose `System.Description` is **Markdown**, so the body
+  arrives verbatim — a fenced block, a task list or an inlined plan included —
+  with a `_Migrated from <url>._` line appended;
+- copies the comments in order, each headed `**<login>** on GitHub, <date>:`;
+- maps the labels to tags, leaving the pipeline's own behind (`ai:*`, `agent:*`,
+  `ctx:*`, `turns:*`, `ai-implement`, the gates `ai-review-ai-merge`,
+  `ai-review-human-merge` and `ai-chain`, the deprecated `ai-auto-review` and
+  `ai-pre-preview`, and `enrichment-ongoing`) so nothing triggers a run, pins an
+  agent or opts an item into auto-merge on the new forge;
+- comments the work item link on the GitHub issue, with an invisible marker. A
+  re-run skips any issue carrying it, so a partial run is safe to repeat.
+
+The types and the area are checked against the project before the first issue
+is read; a Basic process has `Issue` rather than `Bug` / `User Story`, which is
+what `--bug-type` and `--story-type` are for. A failure exits 2 and writes
+nothing.
+
+If a write fails after the work item exists, the run stops and prints:
+
+```text
+orphan work item <id> for #<n>: delete it, or add the marker to the issue by hand
+```
+
+That item has no marker on its GitHub issue, so a re-run would create a second
+one. Delete it, or add the marker by hand, before re-running. There is no
+resume mode — the run is one-off and small.
 
 # FILE: agent-workflow/docs/DESIGN.md (@5b5df3e)
 
@@ -4880,7 +5530,7 @@ Tab completion: run `bridge.exe init --shell powershell` and paste the printed l
 - GitHub API `per_page=100`: owners with 100+ repos in a single visibility will be truncated.
 - Forgejo owner is hardcoded to `freax` in path-inference.
 
-# FILE: bridge/docs/cockpit.md (@43f639c)
+# FILE: bridge/docs/cockpit.md (@6106854)
 
 # Cockpit (WebUI), the Inbox and the Pipeline board
 
@@ -4920,6 +5570,7 @@ and Azure DevOps have no run marker and never appear.
 | `ActionHuman`, any other reason | **Cards**, kind `human` (●) |
 | `ActionRetry` | **Cards**, kind `retry` (↻) |
 | `ActionWait` | **Running & waiting**, one line each |
+| `ActionNone` + `ai:done` + merge evidence | **Cards**, kind `merge` (✓), see below |
 | `ActionNone` | not shown |
 
 The reasons are `Action.Reason` verbatim; the row-by-row mapping that produces
@@ -4927,7 +5578,7 @@ them is in [`dispatch.md`](dispatch.md) ("When a run fails").
 
 Cards sort by urgency group, oldest first within a group:
 
-1. Work exists and waits for review: `review blocked`, `review failed`, `checks blocked`, `partial`.
+1. Work exists and waits for review: `review blocked`, `review failed`, `checks blocked`, `partial`, plus every `merge` card.
 2. A run stopped: every other `human` reason except group 4.
 3. `retry` cards.
 4. No information: `no run marker`, `retry never reported`, `re-dispatch never reported`.
@@ -4938,6 +5589,51 @@ marker's `posted`, or the issue's `updated` when there is none. Tapping a card o
 a waiting line opens the issue detail: every trusted marker on the issue, newest
 first, read live unless the collector already read that thread in the last
 minute. Esc or ← closes it.
+
+### Merge cards
+
+A successful run (`ai:done`) leaves nothing for the dispatcher to do, but its
+PR still waits for a person. Such an issue becomes a **merge card** when all of
+this holds:
+
+- the issue is open, carries `ai:done`, is not parked, and does **not** carry
+  `ai-review-ai-merge` (that lane merges its own PRs);
+- any failure / blocked / paused / parked state would keep its own card — the
+  merge rule only ever applies where `NextAction` is `ActionNone`;
+- exactly **one** open PR closes the issue (`Closes #N`) **and** was opened by a
+  trusted pipeline identity (see `BRIDGE_PIPELINE_BOTS`). More than one → the
+  card shows `several open PRs close this issue` and no Merge.
+
+The card shows the PR's `## Summary` section (or "no summary in PR body"), the
+AI review verdict with a "for the current head" check, `checks passed/total`,
+and the changed files with +/− counts (first 100). **Merge** renders only when
+nothing blocks it; otherwise its slot shows the reason:
+
+`draft` · `checks running` · `checks failing` · `no checks reported` ·
+`no review yet` · `review on older commit` · `review: request_changes` /
+`block` / `review_failed` · `conflicts` · `several open PRs close this issue` ·
+`forge read failed (evidence stale)`.
+
+Checks are green when every check run on the head SHA is `completed` with
+conclusion `success`, `neutral` or `skipped` **and** every commit status is
+`success`. A head with no checks at all is `no checks reported`, never green.
+`mergeable_state` `blocked` or `behind` is left to GitHub, which refuses the
+merge itself and whose message is then shown; only `dirty` reads as
+`conflicts`.
+
+The verdict is read from PR comments by trusted identities only: ADR-022's
+`<!-- ai-review: {…} -->` marker (v1) when present, else the
+`<!-- review-pr:<sha> -->` anchor plus a ``verdict: `…` `` line. The latest
+verdict on the PR's **current** head SHA wins; one only on an older commit
+reads as `review on older commit`. The comparison ignores case and accepts an
+abbreviated SHA (7 hex or more) as naming the head it is a prefix of, so a
+short anchor is not mistaken for a verdict on another commit.
+
+Evidence is gathered on the issues tick and cached per `(repo, PR, head SHA)` —
+a push invalidates it, and checks that are still running or absent are re-read
+every tick. `GET /api/inbox` makes no forge call. A failed read keeps the last
+reading, marks it `stale`, drops Merge and adds a `merge owner/name#N` entry to
+`errors`.
 
 ### Freshness
 
@@ -5022,14 +5718,24 @@ while the old data stays on the board. To spare the GitHub rate limit:
 
 - PRs and milestones are fetched only for wired repos that have at least one gate candidate (an issue not carrying any of the labels above).
 - Workflow runs are fetched only for repos that have an `ai-implement` issue.
+- Merge evidence (PR, its comments, the head's checks and statuses, the files)
+  costs five calls per merge candidate, and only when the cached reading is for
+  another head SHA, older than the issues interval, or had checks still
+  running. Waiting agent PRs are single digits in practice.
 - The issue detail re-reads a thread at most once a minute; inside that window
   it is answered from the collector's comment cache. The endpoint is open, so
   without the window any page the operator visits could loop it and exhaust the
   token's hourly REST quota.
+- The merge card's diff is read only when the operator taps `[diff ▸]`: the PR's
+  head, its files, and the head again (three calls), cached per
+  `(repo, pr, headSha)`, and only ever for a PR the inbox is already showing. It
+  is the single per-request forge read in the cockpit.
 
 ## API
 
-All JSON. `GET` is open (LAN), `POST` is guarded (see Auth).
+All JSON. `GET` is open (LAN) with one exception — `GET /api/inbox/diff`, the
+only read that serves source code, needs the bearer token — and `POST` is
+guarded (see Auth).
 
 ### `GET /api/pipeline`
 
@@ -5065,7 +5771,7 @@ Open and read-only, like `GET /api/pipeline`.
 ```json
 {
   "cards": [{"repo": "owner/name", "number": 412, "title": "", "url": "",
-             "kind": "human|retry|wait|parked", "reason": "review blocked",
+             "kind": "human|retry|wait|parked|merge", "reason": "review blocked",
              "since": "RFC3339",
              "run": {"attempt": 2, "counts": true, "retryAttempt": 0,
                      "class": "task_failure", "decision": "stop", "status": "ai:failed",
@@ -5079,6 +5785,28 @@ Open and read-only, like `GET /api/pipeline`.
 
 `run` is omitted when the issue has no readable marker. Empty sections are `[]`,
 never `null`; `errors` is omitted when empty. `collectedAt` is the issues tick's.
+
+A `merge` card carries one extra field, omitted on every other kind:
+
+```json
+{"merge": {"pr": 9, "prUrl": "", "headSha": "40-hex", "headRef": "", "baseRef": "main",
+           "draft": false, "mergeableState": "clean",
+           "summary": "the PR body's ## Summary section, or \"\"",
+           "review": {"verdict": "approve|request_changes|block|review_failed",
+                      "headSha": "40-hex", "current": true, "blocking": 0, "nits": 2,
+                      "source": "marker|fallback"},
+           "checks": {"state": "green|running|failing|none", "passed": 6, "total": 6},
+           "files": [{"path": "a.go", "status": "modified", "additions": 3, "deletions": 1}],
+           "filesTruncated": false,
+           "stale": false, "canMerge": true, "reason": ""}}
+```
+
+`review` is `null` when no trusted comment carried a verdict; `blocking` and
+`nits` are omitted for the `fallback` source, which does not carry counts.
+`reason` is `""` exactly when `canMerge` is true, and the card's own `reason` is
+`ready to merge` or that same blocker. `files` carries no `patch`: this endpoint
+is open, so it never serves source code — the patches come from
+`GET /api/inbox/diff` below.
 
 ### `GET /api/inbox/{owner}/{repo}/{number}`
 
@@ -5166,6 +5894,102 @@ Same statuses as enrich and dispatch, plus:
 | 502 | `forge call failed` (the forge detail is in the server log, never in the body) |
 | 500 | `launch failed` — `clear-reenrich` only: the lock stays cleared and the board reloads |
 
+### `POST /api/inbox/merge`
+
+Body (max 4 KiB): `{"repo": "owner/name", "number": 5, "pr": 9, "headSha": "<40-hex>"}`,
+behind the same guard as the pipeline actions (token configured + bearer +
+same origin). `headSha` is the head the card showed; `number` is the **issue**,
+`pr` the pull request.
+
+The issue must be a `merge` card of the current snapshot whose `merge.pr` is
+exactly this `pr`. The server then re-reads the PR, its comments, checks and
+statuses **live** and re-applies the same eligibility rule the card used — the
+snapshot is never what a merge is decided on. The merge is
+`PUT /repos/{o}/{r}/pulls/{n}/merge` with `merge_method: squash` and
+`sha: headSha`, using the repo owner's **own** token, so a push between render
+and click fails at GitHub even if bridge's re-check raced. Nothing is bypassed:
+no admin merge, no retry with other parameters.
+
+Success (`200`): `{"merged": true, "branchDeleted": true}`. The head branch is
+deleted afterwards (`DELETE /git/refs/heads/<head_ref>`), and only when the
+PR's `head.repo` names the base repo — never a fork's, and never when GitHub
+reports no head repo at all (a deleted fork), because a blank head repo read as
+"ours" would delete whatever base branch shares the head ref's name. A failed
+delete does not fail the
+merge: the answer is still `200`, with `"branchDeleted": false` and
+`"branchError": "…"`. A ref that is already gone (the repo's own
+`delete_branch_on_merge` got there first) counts as deleted.
+
+| Status | Meaning |
+|---|---|
+| 400 | Invalid JSON, `repo` not `owner/name`, `number`/`pr` not positive, or `headSha` not a full 40-hex SHA |
+| 401 | Missing or wrong bearer token |
+| 403 | Origin missing or not allowed — or GitHub refused with 403, with its message as the reason |
+| 405 | Wrong method (`Allow: POST`) |
+| 409 | Not mergeable, with the reason: `not on the inbox`, `head moved`, `PR is not open`, or any card reason above — also GitHub's own 405/409/422 refusal, with its message (e.g. a required status check branch protection wants) |
+| 422 | `no token for this owner`, or `merge is not supported for this forge` (everything but GitHub) |
+| 502 | The forge call failed; the detail is in the server log, never in the body |
+| 503 | `BRIDGE_API_TOKEN` is not set (writes fail closed) |
+
+After a successful merge the repo is re-collected in the background, so the card
+leaves the inbox on the next `inbox-updated` event rather than at the next
+10-minute tick.
+
+### `GET /api/inbox/diff?repo=owner/name&number=<issue>`
+
+The read-only per-file diff of the PR on an issue's merge card, loaded lazily
+when the operator taps `[diff ▸]`. `number` is the **issue**; the PR is
+whichever one the card shows.
+
+**This is the only token-guarded `GET`.** Every other read is open on the LAN,
+but the diff is the one that serves source code — of private repos included —
+so it needs `BRIDGE_API_TOKEN` as `Authorization: Bearer <token>`
+(`requireTokenConfigured` + `requireBearer`). There is deliberately **no**
+Origin check, unlike the writes: browsers send no `Origin` on a same-origin
+`GET`, and a bearer header is never attached cross-site, so the read is not
+CSRF-able and an Origin requirement would only break legitimate clients.
+
+The issue must be a `merge` card of the current snapshot; otherwise the answer
+is `409 not on the inbox` and **no forge call is made**. There is no way to ask
+for an arbitrary PR's code.
+
+The patch served is always the code the card describes. GitHub's file listing
+answers for the PR's *current* head, so a read that is not served from the cache
+checks the PR's head before and after the file listing and refuses with
+`409 head moved` when either is no longer the card's — the diff of a commit the
+shown review verdict never covered is never served, nor cached under the old
+SHA. The next collection brings the
+card, and with it the diff, to the new commit.
+
+```json
+{"pr": 9, "headSha": "40-hex", "truncated": false,
+ "files": [{"path": "a.go", "status": "modified", "additions": 3, "deletions": 1,
+            "patch": "@@ -1,3 +1,4 @@\n…", "patchMissing": false}]}
+```
+
+`patchMissing` is true when the forge reported no patch at all — a binary file,
+or one too large for it to diff — which an empty `patch` alone cannot be told
+apart from an empty file. `status` is GitHub's own (`added`, `modified`,
+`removed`, `renamed`, …). The first 100 files are served, like the card;
+`truncated` repeats the card's `filesTruncated`. Empty `files` is `[]`, never
+`null`.
+
+Answers are cached in memory keyed `(repo, pr, headSha)`, LRU of 32 entries: a
+card reopened at the same head costs no forge call, a push changes the head SHA
+and therefore the key, and a failed or refused read is never cached. This single
+lazy per-click read is the one exception to the collector's "no per-request
+forge fan-out" rule.
+
+| Status | Meaning |
+|---|---|
+| 400 | `repo` not `owner/name`, or `number` not a positive integer |
+| 401 | Missing or wrong bearer token |
+| 405 | Wrong method (`Allow: GET`) |
+| 409 | `not on the inbox` — the issue is not a `merge` card of the current snapshot, or its repo is no longer wired; or `head moved` — the PR has been pushed since the card was collected |
+| 422 | `no token for this owner`, or `merge is not supported for this forge` — the same refusals the merge endpoint gives, because the diff resolves the same repo and client |
+| 502 | `forge call failed` (the forge detail is in the server log, never in the body) |
+| 503 | `BRIDGE_API_TOKEN` is not set (the diff fails closed, like the writes) |
+
 ### SSE
 
 `GET /api/events` emits `pipeline-updated` whenever the board changes and
@@ -5198,9 +6022,18 @@ rejected for any other agent.
 ## Auth
 
 - Writes need `BRIDGE_API_TOKEN` as `Authorization: Bearer <token>`. If it is unset, the write endpoints answer `503` and do nothing.
+- `GET /api/inbox/diff` needs the same token (but no `Origin`): it is the one read that serves source code. See its section above.
 - The `Origin` header must be `localhost:<port>`, `127.0.0.1:<port>`, or an entry in `BRIDGE_COCKPIT_ORIGINS` (comma-separated `host[:port]`). The allowlist is explicit and never derived from the request's `Host`, which defends against DNS rebinding.
 - `bridge-serve.service` binds `0.0.0.0:7777` because FlowHub needs `/api/capture` over the LAN. Reads are therefore LAN-open, as they were before; writes still need token and origin.
 - The page stores the token in the browser after you enter it once with the 🔑 button.
+- `BRIDGE_PIPELINE_BOTS` (comma-separated GitHub logins, default
+  `github-actions[bot]`) are the identities the merge card trusts for PR
+  authorship **and** for the review verdict. A repo whose pipeline runs under
+  its own App (`PIPELINE_APP_ID`) posts re-reviews as that App's bot, so list
+  that login here too — otherwise its re-review never counts and the card says
+  `review on older commit`. Logins are matched case-insensitively, the way
+  GitHub treats them. A verdict comment by anyone else is ignored, which
+  is what stops an approval anyone could post from enabling Merge.
 
 ## Known limits
 
@@ -5221,8 +6054,14 @@ rejected for any other agent.
 - Issues whose last run predates agent-workflow v2.2.0 carry no marker and read
   "no run marker" (urgency group 4). There is no fallback parser for the visible
   report: a pre-marker report carries neither class nor decision.
-- The Inbox is read-only. Retry, Retry with another agent/model and Park are a
-  follow-up (#374), as are blocked interactive sessions (#375).
+- The Inbox's only write is Merge. Retry, Retry with another agent/model and
+  Park are a follow-up (#374), as are blocked interactive sessions (#375), and
+  the PR diff in the merge card is #383.
+- A merge card's verdict comes from the PR's comment thread, which is paged
+  with the same cap as an issue's. On a thread longer than that the latest
+  verdict can fall past the cap, and the card then says `no review yet` or
+  `review on older commit` — it fails safe, so no merge happens on a verdict
+  bridge could not read.
 
 ## Rollout (operator steps)
 
@@ -5780,7 +6619,7 @@ journalctl --user -u bridge-dispatch -n 20
 
 Dry-run changes nothing in the forge, so there is no risk. The first real dispatch run is a deliberate choice after validation.
 
-# FILE: bridge/docs/mcp-cheatsheet.md (@7281578)
+# FILE: bridge/docs/mcp-cheatsheet.md (@6106854)
 
 # Bridge MCP — cheat sheet
 
@@ -5810,7 +6649,7 @@ cross-forge tools below over GitHub + Forgejo (a subset of them in
 | `list_milestones` | List a repo's milestones: number, title, state, due date, open/closed issue counts | Read-only. `state` is `open` (default), `closed` or `all`. `number` is the value the issues API takes (GitHub milestone number, Forgejo milestone id) |
 | `get_issue` | One issue's body and comment thread (author, body, created, in order) | Read-only. Comments are capped at the newest 20; `comments_truncated` and `total_comments` signal when there are more |
 | `list_prs` | List a repo's pull requests (author, head/base branch, head SHA, draft, state, url) | **GitHub-only, read-only** — a Forgejo target returns a warning, not an empty list. `state` is `open` (default), `closed` or `all`; one page of the 100 most recently updated, with `truncated: true` when that page is full (set before the `closes` filter, so it survives filtering down to an empty result). `closes: N` keeps PRs whose body closes issue N, using the same rule dispatch uses to decide an issue already has a PR |
-| `get_pr` | One PR's body, merged, mergeable_state, head SHA, changed files, and the checks on its head SHA | **GitHub-only, read-only.** Checks are check-runs (name, status, conclusion, app) plus commit statuses. Files are capped at 100 with `files_truncated`. A failed files/check-runs/statuses fetch lands in `warnings` without failing the call |
+| `get_pr` | One PR's body, merged, mergeable_state, head SHA, changed files, and the checks on its head SHA | **GitHub-only, read-only.** Checks are check-runs (name, status, conclusion, app) plus commit statuses. Files are capped at 100 with `files_truncated` and carry path, status and line counts but **no patch** — the diff of 100 files is not something a tool result drops into an agent's context unasked. A failed files/check-runs/statuses fetch lands in `warnings` without failing the call |
 | `list_runs` | List a repo's GitHub Actions runs with `actor` and `triggering_actor` | **GitHub-only, read-only.** Optional `branch` / `head_sha` filters; `limit` defaults to 20, max 100 |
 | `list_git_forges` | List the configured `(forge, owner)` targets, whether each is configured, and which tools it supports | Read-only, no network requests — resolution is cached per process |
 | `create_issue` | Create an issue, optionally in a `milestone` (title, or number as a string) | **Draft by default** — nothing is created unless called with `confirm: true`; the draft shows the resolved milestone. Not registered at all when `--read-only` |

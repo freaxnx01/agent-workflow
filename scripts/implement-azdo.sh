@@ -72,12 +72,18 @@ source "$HERE/lib/detect-forge.sh"
 source "$HERE/lib/forge.sh"
 # shellcheck source=scripts/lib/azdo.sh
 source "$HERE/lib/azdo.sh"
+# shellcheck source=scripts/lib/azdo-plan-pointer.sh
+source "$HERE/lib/azdo-plan-pointer.sh"
 # shellcheck source=scripts/lib/ci-host.sh
 source "$HERE/lib/ci-host.sh"
 # shellcheck source=scripts/lib/pipeline-file-guard.sh
 source "$HERE/lib/pipeline-file-guard.sh"
 # shellcheck source=scripts/lib/retry-policy.sh
 source "$HERE/lib/retry-policy.sh"
+# shellcheck source=scripts/lib/agent-boundary.sh
+source "$HERE/lib/agent-boundary.sh"
+# shellcheck source=scripts/lib/private-feed-restore.sh
+source "$HERE/lib/private-feed-restore.sh"
 
 # Run state. Initialised here so the file can be sourced under `set -u`.
 DRY_RUN="${DRY_RUN:-0}"
@@ -98,6 +104,7 @@ ATTEMPT_SECONDS=''
 ATTEMPT_ERROR=''     # why a PR step failed, one line
 AGENT_NAME=''
 TURNS_BUDGET=''
+PLAN_FALLBACK_REASON='' # why the budget could not be sized from a plan file
 WORK_DIR=''
 REVIEW_VERDICT=''
 REVIEW_NOTE=''
@@ -107,7 +114,18 @@ SELF_FIX_ITERATIONS=''
 SELF_FIX_STOP=''
 PROMPT_FILE=''
 RESULT_FILE=''
+AGENT_WORKSPACE=''   # the agent's own workspace in pipeline mode; empty locally
+EVIDENCE_ERROR=''    # why this attempt's evidence cannot be trusted, one line
+BOUNDARY_REFUSAL=''  # why preflight refuses to start an agent in pipeline mode
+REFUSAL_SECTION=''   # the setup-doc section that refusal points to; empty = §13
+FEED_CACHE_CHECKED=0 # 1 once preflight_cache accepted the package cache
+RESULT_MAX_BYTES=65536   # 64 KiB, as the GitHub gate caps it (#571)
 declare -A RUN_PUSHED=()   # branch -> tip a failed attempt of THIS run left on the server
+
+# Pipeline mode is where the user boundary applies: the agent runs as
+# `awf-agent`, never as this driver (#591, ADR-024). A local run is a human at a
+# terminal in a repo they chose, and keeps today's behaviour.
+pipeline_mode() { [[ "$(ci_host)" == "pipelines" ]]; }
 
 # --- phases ------------------------------------------------------------------
 
@@ -157,8 +175,114 @@ preflight() {
 
   # Where this run happens, for the banner and the work-item report.
   RUN_CONTEXT=local
-  [[ "$(ci_host)" == "pipelines" ]] && RUN_CONTEXT=pipeline
+  pipeline_mode && RUN_CONTEXT=pipeline
+  # A dry run starts no agent, so it needs no boundary to put one behind.
+  [[ "$RUN_CONTEXT" != pipeline || "$DRY_RUN" == 1 ]] || preflight_boundary
+  [[ "$RUN_CONTEXT" != pipeline || "$DRY_RUN" == 1 ]] || preflight_cache
+  [[ "$RUN_CONTEXT" != pipeline || "$DRY_RUN" == 1 ]] || preflight_restore
   return 0
+}
+
+# Both checks fail the whole run closed before any agent starts: in pipeline
+# mode there is no fallback to running the agent as the driver, which is the
+# weakness #591 closes. The refusal is recorded here and reported by
+# refuse_without_boundary, once the work item is read.
+preflight_boundary() {
+  if checkout_has_credentials; then
+    BOUNDARY_REFUSAL='the checkout carries a credential (persistCredentials must be false); refusing to run the agent'
+    return 0
+  fi
+  local cause
+  if ! cause="$(boundary_check 2>&1)"; then
+    BOUNDARY_REFUSAL="the agent user boundary is not available: $(printf '%s' "$cause" | head -n1)"
+    return 0
+  fi
+  # The container outlives the job: a crashed earlier run can have left an
+  # agent process behind, and nothing authenticated runs while one exists.
+  boundary_reap >/dev/null 2>&1 ||
+    BOUNDARY_REFUSAL='an agent process from an earlier run survived the reap'
+  return 0
+}
+
+# The package cache the driver empties and fills (#641) is fixed in a pipeline.
+# The check itself is feed_cache_path_check in the library, shared with the PR
+# validation restore (#699), so both paths refuse the same values with the same
+# words. It runs in this shell: it sets AWF_NUGET_CACHE, and only after it
+# accepted may the EXIT trap empty that folder. Its stderr is dropped because
+# the refusal travels on the work item, not in the log.
+preflight_cache() {
+  if ! feed_cache_path_check 2>/dev/null; then
+    [[ -n "$BOUNDARY_REFUSAL" ]] || {
+      BOUNDARY_REFUSAL="private feed setup: $FEED_CACHE_CAUSE"
+      REFUSAL_SECTION='§14'
+    }
+    return 0
+  fi
+  FEED_CACHE_CHECKED=1
+  return 0
+}
+
+# The cheap half of the private-feed pre-restore (#641): `dotnet` is present,
+# every feed URL is an Azure DevOps one, so the token is never written for any
+# other host, and every AWF_NUGET_RESTORE entry is a relative solution or
+# project path (#682). It runs before WORK_DIR and the seed worktree exist, so
+# the targets are checked for syntax only, and like preflight_boundary it only
+# records the refusal. An earlier refusal is kept: it is the first thing to fix.
+preflight_restore() {
+  feed_restore_enabled || return 0
+  [[ -z "$BOUNDARY_REFUSAL" ]] || return 0
+  local cause
+  if ! cause="$(feed_restore_config_check 2>&1)" ||
+     ! cause="$(feed_restore_targets_syntax_check 2>&1)"; then
+    BOUNDARY_REFUSAL="private feed setup: $(printf '%s' "$cause" | head -n1)"
+    REFUSAL_SECTION='§14'
+  fi
+  return 0
+}
+
+# The credentialed restore into the agent's read-only package folder, on a
+# detached worktree of the commit the agent is seeded from. It holds the
+# driver's token, so it runs before any agent exists, and a failure refuses the
+# run: an agent that cannot restore would only burn an attempt.
+# Without feeds the cache is still emptied: an earlier job on this agent may
+# have left its private packages there.
+restore_private_feeds() {
+  pipeline_mode || return 0
+  if ! feed_restore_enabled; then
+    feed_cache_clear && return 0
+    BOUNDARY_REFUSAL="private feed setup: could not empty the package cache $AWF_NUGET_CACHE"
+    refuse_without_boundary '§14'
+  fi
+  # The cause goes to a file rather than into a command substitution: the job
+  # log must keep `dotnet restore`'s own error, which §14.6 sends the operator
+  # to read. Only the first line becomes the refusal.
+  local cause_file="$WORK_DIR/feed-restore.err" rc=0
+  feed_pre_restore "origin/$DEFAULT_BRANCH" "$WORK_DIR" 2>"$cause_file" || rc=$?
+  if [[ -s "$cause_file" ]]; then cat "$cause_file" >&2; fi
+  [[ "$rc" -ne 0 ]] || return 0
+  if [[ "$rc" -eq 2 ]]; then
+    # Nothing to restore (#682): the restore never ran, so the Feed Reader role
+    # is not the cause and naming it would send the operator the wrong way.
+    BOUNDARY_REFUSAL="private feed restore: $(head -n1 "$cause_file")"
+  else
+    BOUNDARY_REFUSAL="private feed restore failed (${FEED_URLS[0]}): check that the build service has the Feed Reader role on the feed"
+  fi
+  refuse_without_boundary '§14'
+}
+
+# Exits 1 with a run report on the work item when preflight refused the run.
+# No agent ran, so the report states 0 turns and $0.00: check-attempt-cap.sh
+# counts that as a non-start (#393), and a misconfigured image does not use up
+# the work item's attempts. [section] is the setup-doc section the `next:` line
+# points to: REFUSAL_SECTION when preflight set one, else §13.
+refuse_without_boundary() {
+  [[ -n "$BOUNDARY_REFUSAL" ]] || return 0
+  local section="${1:-${REFUSAL_SECTION:-§13}}"
+  printf 'error: %s\n' "$BOUNDARY_REFUSAL" >&2
+  RESULT_FILE="$WORK_DIR/no-agent-ran.json"
+  printf '{"num_turns":0,"total_cost_usd":0}\n' > "$RESULT_FILE"
+  post_report "failed: $BOUNDARY_REFUSAL" "next: stopping, no agent ran (see AZDO-PIPELINE-SETUP.md $section)"
+  exit 1
 }
 
 print_banner() {
@@ -183,19 +307,67 @@ read_work_item() {
   printf 'title : %s\n' "$(printf '%s' "$ISSUE_JSON" | python3 -c 'import sys,json; print(json.load(sys.stdin)["title"])')"
 }
 
+# plan_body_for_classify — print the body classify-turns.sh should size this
+# work item from: the pointed-to plan file under an `## Implementation Plan`
+# heading, which is the exact shape /enrich inlines into a GitHub issue.
+#
+# ADR-017 keeps the plan out of `System.Description` because that field is HTML,
+# so the work item body alone NEVER carries a plan section and classify-turns.sh
+# scored every ADO run as un-enriched: 120 turns for a one-task item, 120 for a
+# twelve-task one (#651). The pointer is the only thing the body does carry.
+#
+# The plan is read from HEAD, never from the working tree: on a retry the agent
+# has already edited the checkout, and its own edits must not resize its budget.
+#
+# Returns 1 and sets PLAN_FALLBACK_REASON when there is nothing to size from.
+# Call it with stdout redirected to a file, NOT in a command substitution: a
+# subshell would throw the reason away.
+plan_body_for_classify() {
+  local path
+  PLAN_FALLBACK_REASON=''
+  path="$(azdo_plan_pointer "$ISSUE_BODY")" || {
+    PLAN_FALLBACK_REASON='no plan pointer'
+    return 1
+  }
+  # The group's status is `git show`'s, so a pointer to a path that is not in
+  # this checkout -- a plan committed to another branch, or never committed --
+  # falls back instead of sizing from an empty body.
+  { printf '%s\n## Implementation Plan\n' "${ISSUE_BODY%%$'\n'*}"
+    git show "HEAD:$path"; } 2>/dev/null || {
+    PLAN_FALLBACK_REASON="$path not in checkout"
+    return 1
+  }
+}
+
 # These scripts are untouched. They take their injected path because
 # forge_export_issue filled the variables they already prefer.
 classify_issue() {
-  local out agent turns
+  local out agent turns plan_body suffix=''
+  local -a sizing_env=()
   out="$WORK_DIR/classify.out"
+  plan_body="$WORK_DIR/classify-plan-body.txt"
   export ATTEMPT="$RUN_ATTEMPT"
   GITHUB_OUTPUT="$out" bash "$HERE/classify-agent.sh" >/dev/null 2>&1 || true
-  GITHUB_OUTPUT="$out" bash "$HERE/classify-turns.sh" >/dev/null 2>&1 || true
+
+  # The plan body is injected into THIS call only. The agent's prompt reads
+  # ISSUE_JSON and classify-agent.sh reads the tags; both keep the work item's
+  # own content, and the global ISSUE_BODY is left exactly as it was read.
+  if plan_body_for_classify > "$plan_body"; then
+    sizing_env=(ISSUE_BODY="$(< "$plan_body")")
+  elif grep -qi '^## Implementation Plan' <<<"$ISSUE_BODY"; then
+    # A Markdown work item carries the plan inline (ADR-025): size it as it
+    # stands, with the inherited ISSUE_BODY and no fallback suffix.
+    :
+  else
+    suffix=" (unplanned default: $PLAN_FALLBACK_REASON)"
+  fi
+  env GITHUB_OUTPUT="$out" "${sizing_env[@]}" bash "$HERE/classify-turns.sh" >/dev/null 2>&1 || true
+
   agent="$(sed -n 's/^agent=//p' "$out" | tail -1)"
   turns="$(sed -n 's/^turns=//p' "$out" | tail -1)"
   AGENT_NAME="${agent:-claude}"
   TURNS_BUDGET="${turns:-80}"
-  printf 'agent : %s\nturns : %s\n\n' "$AGENT_NAME" "${turns:-?}"
+  printf 'agent : %s\nturns : %s%s\n\n' "$AGENT_NAME" "${turns:-?}" "$suffix"
 }
 
 # `|| true` is load-bearing. origin/HEAD is only set by `git clone`, not by
@@ -214,26 +386,128 @@ resolve_default_branch() {
 # permissions. Pointed at an implement prompt it reads the task, cannot write a
 # file, and exits 0 having done nothing -- observed on the first real run here.
 run_attempt() {
+  EVIDENCE_ERROR=''
+  AGENT_WORKSPACE=''
   PROMPT_FILE="$WORK_DIR/prompt.md"
   RESULT_FILE="$WORK_DIR/result.json"
   : > "$RESULT_FILE"
+  if pipeline_mode; then
+    run_attempt_boundary
+  else
+    run_attempt_local
+  fi
+  ATTEMPT_CLASS="$(classify_attempt "$AGENT_RC" "$RESULT_FILE")"
+  # Evidence that cannot be trusted is not a verdict about the work: the run
+  # reports `bug`, which lib/retry-policy.sh does not retry.
+  [[ -z "$EVIDENCE_ERROR" ]] || ATTEMPT_CLASS=bug
+  printf '\noutcome: %s (agent rc=%s)\n' "$ATTEMPT_CLASS" "$AGENT_RC"
+}
+
+# The agent works in the driver's own checkout and the driver reads the result
+# straight out of it. That is the trust model of a human at a terminal.
+run_attempt_local() {
   # build-agent-prompt takes its injected ISSUE_JSON path, so it reads the work
   # item's description and comments without ever calling gh.
   PROMPT_FILE="$PROMPT_FILE" PROMPT_FORGE=azdo bash "$HERE/build-agent-prompt.sh" >/dev/null
-
-  printf 'running the agent (max %s turns)...\n\n' "$TURNS_BUDGET"
-  AGENT_RC=0
-  SECONDS=0
-  MODEL="$MODEL" MAX_TURNS="$TURNS_BUDGET" \
-    timeout --kill-after=30s "${IMPLEMENT_TIMEOUT_MIN:-45}m" \
-    bash "$HERE/lib/agent-cmd-claude-implement.sh" "$PROMPT_FILE" "$RESULT_FILE" || AGENT_RC=$?
-  ATTEMPT_SECONDS="$SECONDS"
-
+  invoke_agent "$RESULT_FILE"
   # Empty on a detached HEAD, which is how Azure Pipelines checks out: there is
   # no branch called HEAD to push, report or delete.
   HEAD_BRANCH="$(git symbolic-ref --quiet --short HEAD || true)"
-  ATTEMPT_CLASS="$(classify_attempt "$AGENT_RC" "$RESULT_FILE")"
-  printf '\noutcome: %s (agent rc=%s)\n' "$ATTEMPT_CLASS" "$AGENT_RC"
+}
+
+# The agent works as `awf-agent` in a workspace of its own, seeded from a bundle
+# of this checkout, and everything that comes back is treated as hostile data.
+run_attempt_boundary() {
+  HEAD_BRANCH=''
+  AGENT_WORKSPACE="$(boundary_new_workspace "$RUN_ATTEMPT")"
+  if ! boundary_seed "$AGENT_WORKSPACE" "$WORK_DIR/handoff" "origin/$DEFAULT_BRANCH"; then
+    note_evidence_error 'the agent workspace could not be prepared'
+    AGENT_RC=1
+    ATTEMPT_SECONDS=0
+    return 0
+  fi
+  PROMPT_FILE="$PROMPT_FILE" PROMPT_FORGE=azdo PROMPT_PUSH=0 \
+    bash "$HERE/build-agent-prompt.sh" >/dev/null
+  invoke_agent "$WORK_DIR/raw-result.json"
+  # Nothing the agent left is read while a process of its own can still run.
+  if ! boundary_reap; then
+    note_evidence_error 'an agent process survived the attempt'
+    return 0
+  fi
+  import_agent_result || return 0
+  collect_agent_commits || return 0
+}
+
+# Records the first thing that made this attempt's evidence untrustworthy; the
+# report names it on one line.
+note_evidence_error() {
+  [[ -z "$EVIDENCE_ERROR" ]] || return 0
+  EVIDENCE_ERROR="$1"
+}
+
+# Same wrapper, same timeout, same arguments as a local run. AGENT_WORKSPACE —
+# empty locally — is what sends the call through the boundary.
+invoke_agent() {
+  local result="$1"
+  printf 'running the agent (max %s turns)...\n\n' "$TURNS_BUDGET"
+  AGENT_RC=0
+  SECONDS=0
+  MODEL="$MODEL" MAX_TURNS="$TURNS_BUDGET" AGENT_WORKSPACE="$AGENT_WORKSPACE" \
+    timeout --kill-after=30s "${IMPLEMENT_TIMEOUT_MIN:-45}m" \
+    bash "$HERE/lib/agent-cmd-claude-implement.sh" "$PROMPT_FILE" "$result" || AGENT_RC=$?
+  ATTEMPT_SECONDS="$SECONDS"
+}
+
+# The agent's result JSON never reaches a consumer as it was written: it is
+# size-capped here and rebuilt field by field, with strict types, by
+# import-result-output.sh — the same gate the GitHub path uses (#571).
+import_agent_result() {
+  local raw="$WORK_DIR/raw-result.json" out="$WORK_DIR/import" valid
+  mkdir -p "$out"
+  : > "$out/outputs"
+  if ! cap_file_bytes "$raw" "$RESULT_MAX_BYTES"; then
+    printf 'warning: the agent result is missing or over %s bytes; treating it as empty\n' \
+      "$RESULT_MAX_BYTES" >&2
+    : > "$raw"
+  fi
+  RESULT_JSON_FILE="$raw" OUT_DIR="$out" GITHUB_OUTPUT="$out/outputs" \
+    bash "$HERE/import-result-output.sh" >/dev/null 2>&1 || true
+  RESULT_FILE="$(_output_value result-file "$out/outputs")"
+  valid="$(_output_value valid "$out/outputs")"
+  if [[ -z "$RESULT_FILE" || ! -r "$RESULT_FILE" || "$valid" != true ]]; then
+    [[ -n "$RESULT_FILE" && -r "$RESULT_FILE" ]] || RESULT_FILE="$WORK_DIR/result.json"
+    note_evidence_error 'the agent handed over no valid result evidence'
+    return 1
+  fi
+  return 0
+}
+
+# The agent's commits come back only as a verified bundle, on a branch name the
+# driver has validated. Sets HEAD_BRANCH and puts the commits on that branch in
+# this checkout, which the agent cannot write.
+collect_agent_commits() {
+  local branch rc=0
+  branch="$(boundary_collect "$AGENT_WORKSPACE" "$(git rev-parse "origin/$DEFAULT_BRANCH")" \
+    "$WORK_DIR/handoff")" || rc=$?
+  case "$rc" in
+    0) ;;
+    3) # The agent committed nothing, which is a run outcome and not bad
+       # evidence: open_draft_pr reports that there is nothing to PR.
+       printf 'error: the agent committed nothing in its workspace; nothing to PR.\n' >&2
+       return 0 ;;
+    4) note_evidence_error 'the agent named an unusable branch'; return 1 ;;
+    *) note_evidence_error 'the agent commits could not be verified'; return 1 ;;
+  esac
+  if ! valid_branch_name "$branch"; then
+    note_evidence_error 'the agent named an unusable branch'
+    return 1
+  fi
+  if ! git checkout -B "$branch" refs/awf/collected >/dev/null 2>&1; then
+    note_evidence_error 'the agent commits could not be put on their branch'
+    return 1
+  fi
+  HEAD_BRANCH="$branch"
+  return 0
 }
 
 # classify-failure.sh is the one pipeline script that was already forge-agnostic.
@@ -256,19 +530,15 @@ classify_attempt() {
 
 # `ls-remote` against an https origin needs the same Basic auth as the push, or
 # it fails on the server and the "branch left on the server" line never appears.
-_azdo_auth_header() {
-  printf 'Authorization: Basic %s' "$(printf ':%s' "$AZURE_DEVOPS_EXT_PAT" | base64 -w0)"
-}
-
+# azdo_git (lib/agent-boundary.sh) carries that header in the environment, not
+# in argv: /proc/<pid>/cmdline is world readable and the agent user can read it.
 remote_branch_exists() {
-  git -c http.extraheader="$(_azdo_auth_header)" \
-    ls-remote --exit-code --heads origin "refs/heads/$1" >/dev/null 2>&1
+  azdo_git ls-remote --exit-code --heads origin "refs/heads/$1" >/dev/null 2>&1
 }
 
 # Prints the branch's SHA on the server, or nothing when it is absent.
 remote_branch_sha() {
-  git -c http.extraheader="$(_azdo_auth_header)" \
-    ls-remote --heads origin "refs/heads/$1" 2>/dev/null | awk 'NR == 1 {print $1}'
+  azdo_git ls-remote --heads origin "refs/heads/$1" 2>/dev/null | awk 'NR == 1 {print $1}'
 }
 
 # push_branch <branch> [<expected-remote-sha>]: with a SHA, overwrite only that
@@ -276,7 +546,7 @@ remote_branch_sha() {
 push_branch() {
   local lease=()
   [[ -z "${2:-}" ]] || lease=("--force-with-lease=refs/heads/$1:$2")
-  git -c http.extraheader="$(_azdo_auth_header)" push -q -u "${lease[@]}" origin "$1"
+  azdo_git push -q -u "${lease[@]}" origin "$1"
 }
 
 # Remembers the tip a failed attempt left on the server, so a later attempt of
@@ -407,6 +677,7 @@ render_report() {
   printf '## ai-implement run (%s, Azure DevOps) — attempt %s\n\n' "$RUN_CONTEXT" "$RUN_ATTEMPT"
   printf '**Outcome:** %s\n' "$outcome"
   report_metrics_line "$RESULT_FILE"
+  [[ -z "$EVIDENCE_ERROR" ]] || printf -- '- evidence: %s\n' "$EVIDENCE_ERROR"
   printf -- '- agent: %s, model: %s\n' "$AGENT_NAME" "$MODEL"
   printf -- '- cap: attempt %s of %s\n' "${CAP_ATTEMPT:-?}" "${MAX_ATTEMPTS:-2}"
   [[ -z "$PR_ID" ]] || printf -- '- draft PR: !%s\n' "$PR_ID"
@@ -501,10 +772,13 @@ decide_retry() {
 # run keeps ignored files (.envrc); a pipeline checkout is disposable.
 reset_workspace() {
   local clean_flags=-ffd
-  [[ "$(ci_host)" != "pipelines" ]] || clean_flags=-ffdx
+  ! pipeline_mode || clean_flags=-ffdx
   git checkout --force "$DEFAULT_BRANCH" || return 1
   git reset --hard "origin/$DEFAULT_BRANCH" || return 1
   git clean "$clean_flags" || return 1
+  # The next attempt collects into this ref again, and gets a workspace of its
+  # own: nothing of the last agent's is inherited.
+  git update-ref -d refs/awf/collected 2>/dev/null || true
   if [[ -n "$HEAD_BRANCH" && "$HEAD_BRANCH" != "$DEFAULT_BRANCH" ]]; then
     git branch -D "$HEAD_BRANCH" || return 1
   fi
@@ -613,6 +887,11 @@ review_draft_pr() {
   if [[ "${SELF_FIX:-0}" == 1 && "$REVIEW_VERDICT" == request_changes \
         && "$SELF_FIX_MAX_ITERATIONS" -gt 0 ]]; then
     run_self_fix
+    # The fix agent's own stop paths reap, but a timeout or a crash of the
+    # self-fix script does not reach them; the verdict posts with the token.
+    if pipeline_mode && ! boundary_reap >/dev/null 2>&1; then
+      SELF_FIX_STOP="${SELF_FIX_STOP:+$SELF_FIX_STOP; }an agent process survived the self-fix"
+    fi
   fi
   report_file="$(mktemp -p "$WORK_DIR")"
   render_review_report > "$report_file"
@@ -669,14 +948,27 @@ attempt_loop() {
   done
 }
 
+# The EXIT trap: the work dir always goes; the package cache is emptied again
+# only once preflight_cache accepted it, so a refused path is never touched.
+cleanup_on_exit() {
+  [[ -z "$WORK_DIR" ]] || rm -rf "$WORK_DIR"
+  [[ "$FEED_CACHE_CHECKED" != 1 ]] || feed_cache_clear >/dev/null 2>&1 || true
+}
+
 main() {
   preflight
   print_banner
   read_work_item
+  umask 077
   WORK_DIR="$(mktemp -d)"
-  trap '[[ -z "$WORK_DIR" ]] || rm -rf "$WORK_DIR"' EXIT
+  trap cleanup_on_exit EXIT
+  # 0711, so the agent user can reach the one file it is given
+  # (handoff/seed.bundle, mode 0644) and can neither list nor read the prompt,
+  # the result or anything else the driver keeps here.
+  ! pipeline_mode || chmod 0711 "$WORK_DIR"
   RUN_ATTEMPT=1
   classify_issue
+  refuse_without_boundary
 
   if [[ "$DRY_RUN" == "1" ]]; then
     print_cap_preview
@@ -685,6 +977,7 @@ main() {
   fi
 
   DEFAULT_BRANCH="$(resolve_default_branch)"
+  restore_private_feeds
   attempt_loop
 }
 
