@@ -192,6 +192,8 @@ guard_checkout_not_tampered() {
   if [[ -f "$git_dir/config" ]]; then
     while read -r key; do
       [[ "${key,,}" =~ $TAMPER_KEYS ]] || continue
+      # The checkout task's own extension; its file is checked below (#719).
+      [[ "${key,,}" == extensions.worktreeconfig && -f "$git_dir/config.worktree" ]] && continue
       refuse "the checkout's .git/config sets $key"
     done < <(bgit config --file "$git_dir/config" --list --name-only 2>/dev/null || true)
   fi
@@ -211,8 +213,26 @@ guard_object_redirects() {
   for path in info/grafts objects/info/alternates; do
     [[ ! -e "$git_dir/$path" ]] || refuse "the checkout has .git/$path"
   done
-  path="$(find "$git_dir" -maxdepth 3 -name config.worktree -print -quit 2>/dev/null || true)"
+  guard_worktree_config "$git_dir"
+}
+
+# The Azure Pipelines checkout task runs `git sparse-checkout disable` on every
+# checkout, which sets extensions.worktreeConfig and writes .git/config.worktree
+# with sparse checkout switched off (#719). That file is accepted when it says
+# exactly that and nothing else; a linked worktree's config.worktree never is.
+SPARSE_OFF_ENTRIES='^(core\.sparsecheckout|core\.sparsecheckoutcone|index\.sparse)=false$'
+
+guard_worktree_config() {
+  local git_dir="$1" path entries entry
+  path="$(find "$git_dir" -mindepth 2 -maxdepth 3 -name config.worktree -print -quit 2>/dev/null || true)"
   [[ -z "$path" ]] || refuse "the checkout has $path (config.worktree)"
+  [[ -f "$git_dir/config.worktree" ]] || return 0
+  entries="$(bgit config --file "$git_dir/config.worktree" --list 2>/dev/null)" ||
+    refuse "the checkout's .git/config.worktree cannot be read"
+  while read -r entry; do
+    [[ -z "$entry" || "${entry,,}" =~ $SPARSE_OFF_ENTRIES ]] && continue
+    refuse "the checkout's .git/config.worktree sets ${entry%%=*}"
+  done <<<"$entries"
 }
 
 # A PR build checks out refs/pull/<n>/merge, so HEAD has exactly two parents.
