@@ -862,6 +862,8 @@ additions are the optional `NTFY_TOKEN` secret and the
 
 ### Fixed
 
+- **azdo:** The PR-validation feed restore no longer fails every `dotnet restore` with `Problem starting the plugin` (#723). `NUGET_PLUGIN_PATHS` named an empty file, which NuGet starts as a plugin; it now names a path in the fresh home that is never created, so plugin discovery still finds nothing.
+- **azdo:** The PR-validation feed restore no longer refuses every real Azure Pipelines checkout (#719). The checkout task runs `git sparse-checkout disable`, which sets `extensions.worktreeConfig` and writes a `.git/config.worktree` that only switches sparse checkout off; that exact file is now accepted, and any other entry in it, or a linked worktree's `config.worktree`, is still refused.
 - **azdo:** The driver sizes the turn budget from a plan inlined in a Markdown work item and prints no "unplanned default" suffix for it (#683). A plan pointer still wins.
 - **azdo:** Restore the named solution when the repo root holds none, through the new `AWF_NUGET_RESTORE` pipeline variable (#682)
 - **azdo:** Refuse a private-feed run that has nothing to restore by naming `AWF_NUGET_RESTORE` instead of the Feed Reader role, which pointed at the wrong cause. A root holding a project but no solution keeps restoring as before, so no consumer has to set the new variable to stay working (#682)
