@@ -367,12 +367,12 @@ for kind in workflow clean; do
   { printf 'Original description.\n\n## Implementation Plan\n\n'; cat "$WORK/plan-$kind.md"; } > "$WORK/body-$kind.md"
 done
 
-for kind in default optin; do
+for kind in default opted-in; do
   printf '%s\n' 'name: Claude' 'jobs:' '  claude:' \
     '    uses: freaxnx01/agent-workflow/.github/workflows/agent-implement.yml@v2' \
     '    with:' '      issue-number: 664' > "$WORK/stub-$kind.yml"
 done
-printf '      app-token-workflows-write: true\n' >> "$WORK/stub-optin.yml"
+printf '      app-token-workflows-write: true\n' >> "$WORK/stub-opted-in.yml"
 
 out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml")"
 assert_has "a workflow plan with the default stub stops" 'STOP: not labelling' "$out"
@@ -382,7 +382,7 @@ assert_has "the stop names the re-plan option" 'manual post-merge step' "$out"
 assert_has "the stop links PIPELINE-APP-SETUP" 'docs/PIPELINE-APP-SETUP.md' "$out"
 assert_lacks "the guard itself never labels" 'issue edit' "$(cat "$WORK/gh.log")"
 
-out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-optin.yml")"
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-opted-in.yml")"
 assert_lacks "a stub that opted in does not stop" 'STOP' "$out"
 assert_has "the opted-in pass still reminds about the App permission" 'Workflows permission' "$out"
 
@@ -391,17 +391,17 @@ assert_eq "a clean plan passes silently" "" "$out"
 
 # The local checkout is the preferred stub read — but only when it is the repo
 # being dispatched.
-out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-optin.yml" "o/r")"
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-opted-in.yml" "o/r")"
 assert_lacks "the cwd's stub is read when the cwd is the target repo" 'STOP' "$out"
 assert_has "the opted-in cwd stub still reminds about the App permission" 'Workflows permission' "$out"
 assert_lacks "reading the cwd's stub skips the contents API" 'contents/.github/workflows/agent.yml' "$(cat "$WORK/gh.log")"
 
 CWD_INSTEAD_OF='git@example.com:'
-out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-optin.yml" "o/r")"
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-opted-in.yml" "o/r")"
 assert_lacks "an insteadOf rewrite does not hide that the cwd is the target repo" 'STOP' "$out"
 CWD_INSTEAD_OF=''
 
-out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-optin.yml" "other/repo")"
+out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-default.yml" "$WORK/stub-opted-in.yml" "other/repo")"
 assert_has "an opted-in stub in a foreign checkout does not silence the stop" 'STOP: not labelling' "$out"
 assert_has "the target repo's stub is read through the contents API instead" 'contents/.github/workflows/agent.yml' "$(cat "$WORK/gh.log")"
 
