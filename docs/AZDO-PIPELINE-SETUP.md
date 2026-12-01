@@ -427,6 +427,11 @@ The agent advertises its environment variables as capabilities, so the
 `dotnet` image (which sets `AWF_TOOLCHAIN=dotnet`) matches this demand and the
 default image does not. There are two ways to run the variant.
 
+The dotnet image also ships PowerShell, so `pwsh` is on `PATH` for builds that
+check or run PowerShell scripts. Its version is pinned and its tarball is
+SHA-256 verified at build time, exactly like the SDK, and per 10.3 it is never
+installed while a job runs.
+
 The validation agent (9.7, *Run validation on its own pool*) needs the dotnet
 image too when the repo's validation builds .NET — it is a separate agent in a
 separate pool, so routing within `<pool>` does not reach it.

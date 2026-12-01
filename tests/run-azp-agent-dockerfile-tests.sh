@@ -5,6 +5,8 @@
 # contract: stages `base`, `dotnet`, `default`, where `default` is the last stage,
 # is FROM base and adds nothing — so a bare `docker build` stays today's image —
 # and the `dotnet` stage installs a SHA-512-verified SDK and ends as USER 1000.
+# The `dotnet` stage also installs a SHA-256-verified `pwsh`, which `base` and
+# `default` must not have.
 # Each guard also has a negative case: a mutated copy of the Dockerfile must fail.
 #
 # Env:
@@ -142,6 +144,7 @@ run_checks() {
   check_install_run "$dotnet"
   check_toolchain_env "$norm" "$dotnet"
   check_dotnet_env_and_user "$dotnet"
+  check_pwsh "$norm" "$dotnet"
   check_boundary "$norm"
 }
 
@@ -277,6 +280,54 @@ check_dotnet_env_and_user() { # check_dotnet_env_and_user <dotnet-stage>
     "$([[ "$last_user" == "USER 1000" ]] && echo ok || echo bad)" "last USER: $last_user"
 }
 
+# check_pwsh <norm> <dotnet-stage> — PowerShell of #733: pinned, its tarball
+# hash-verified before extraction, and present in the dotnet stage only, so the
+# default image does not grow a toolchain it never uses.
+check_pwsh() {
+  local norm="$1" dotnet="$2" sha version run before_tar url outside env_lines rc
+
+  sha="$(sed -n 's/^ARG PWSH_SHA256=//p' <<<"$dotnet")"
+  rc=1; [[ "$sha" =~ ^[0-9a-f]{64}$ ]] && rc=0
+  check dockerfile_pwsh_sha256_arg_is_64_hex "$(verdict "$rc")" "PWSH_SHA256=$sha"
+
+  version="$(sed -n 's/^ARG PWSH_VERSION=//p' <<<"$dotnet")"
+  rc=1; [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && rc=0
+  check dockerfile_pwsh_version_arg_set "$(verdict "$rc")" "PWSH_VERSION=$version"
+
+  run="$(grep -E '^RUN .*tar .*/opt/microsoft/powershell' <<<"$dotnet" | head -n1 || true)"
+
+  # Same gate as the SDK: verified first, same RUN, `&&`-chained, not swallowed
+  # by `|| true` and not the tail of a pipe.
+  rc=0
+  [[ "$run" =~ sha256sum\ -c\ [^\&\|\;]+\&\& ]] || rc=1
+  before_tar="${run%%tar *}"
+  [[ "$before_tar" == *"sha256sum -c"* ]] || rc=1
+  [[ "$run" != *"|| true"* ]] || rc=1
+  [[ "$run" != *"| sha256sum"* ]] || rc=1
+  check dockerfile_pwsh_sha256_check_precedes_extract "$(verdict "$rc")" \
+    "install RUN: $run"
+
+  # shellcheck disable=SC2016 # a literal Dockerfile ${...}, not a shell expansion
+  local version_ref='${PWSH_VERSION}'
+  url="$(grep -oE 'https://[^ "]+' <<<"$run" | head -n1 || true)"
+  rc=0
+  [[ "$url" == https://github.com/PowerShell/PowerShell/releases/download/* ]] || rc=1
+  [[ "$url" == *"$version_ref"* ]] || rc=1
+  check dockerfile_pwsh_download_uses_version_arg "$(verdict "$rc")" "url: $url"
+
+  outside="$(stage_lines "$norm" base; stage_lines "$norm" default)"
+  rc=0
+  grep -qiE 'pwsh|powershell' <<<"$outside" && rc=1
+  check dockerfile_pwsh_only_in_dotnet "$(verdict "$rc")" \
+    "base and default must mention neither pwsh nor powershell"
+
+  env_lines="$(grep '^ENV ' <<<"$dotnet" || true)"
+  rc=0
+  [[ "$env_lines" =~ (^|\ )POWERSHELL_TELEMETRY_OPTOUT=1(\ |$) ]] || rc=1
+  [[ "$env_lines" =~ (^|\ )POWERSHELL_UPDATECHECK=Off(\ |$) ]] || rc=1
+  check dockerfile_pwsh_env_set "$(verdict "$rc")" "ENV: $env_lines"
+}
+
 # --- mutations: write a broken copy of the Dockerfile to $2 ------------------
 
 # raw_stage <file> <name> — the raw lines of one stage (FROM to the next FROM).
@@ -328,6 +379,12 @@ mutate_open_azp_home() {
 mutate_drop_nuget_cache_dir() {
   grep -v -F "$NUGET_CACHE_DIR" "$1" > "$2"
 }
+mutate_shorten_pwsh_sha() {
+  sed -E 's/(PWSH_SHA256=[0-9a-f]{63})[0-9a-f]/\1/' "$1" > "$2"
+}
+mutate_pwsh_into_base() {
+  awk 'BEGIN { done = 0 } { print } /^FROM / && !done { print "RUN ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh"; done = 1 }' "$1" > "$2"
+}
 
 # negative <case-name> <mutator> <check-that-must-fail>
 negative() {
@@ -366,6 +423,10 @@ negative negative_readable_azp_home_is_caught mutate_open_azp_home \
   dockerfile_azp_home_is_private
 negative negative_no_nuget_cache_dir_is_caught mutate_drop_nuget_cache_dir \
   dockerfile_creates_nuget_cache_dir
+negative negative_short_pwsh_sha_is_caught mutate_shorten_pwsh_sha \
+  dockerfile_pwsh_sha256_arg_is_64_hex
+negative negative_pwsh_in_base_is_caught mutate_pwsh_into_base \
+  dockerfile_pwsh_only_in_dotnet
 
 # --- the sudoers drop-in ------------------------------------------------------
 

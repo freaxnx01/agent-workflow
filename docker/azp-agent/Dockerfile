@@ -1,6 +1,7 @@
 # Self-hosted Azure Pipelines agent image. Build context is the repo root:
 #   docker build -f docker/azp-agent/Dockerfile -t azp-agent:poc .
-# Targets: `base` (shared layers), `dotnet` (base + a pinned .NET SDK, advertises
+# Targets: `base` (shared layers), `dotnet` (base + a pinned .NET SDK and a
+# pinned PowerShell, advertises
 # AWF_TOOLCHAIN=dotnet) and `default` (= base, the last stage, so a build with no
 # --target is the plain image). Build the variant with `--target dotnet`.
 # Bump DOTNET_SDK_VERSION and DOTNET_SDK_SHA512 together.
@@ -90,9 +91,26 @@ RUN curl -fsSL -o /tmp/dotnet-sdk.tar.gz "https://builds.dotnet.microsoft.com/do
  && tar -xzf /tmp/dotnet-sdk.tar.gz -C /usr/share/dotnet \
  && ln -s /usr/share/dotnet/dotnet /usr/local/bin/dotnet \
  && rm -f /tmp/dotnet-sdk.tar.gz /tmp/dotnet-sdk.sha512
+# PowerShell, for builds that check or run PowerShell scripts (#733). The
+# SHA-256 is the release's `hashes.sha256` entry for
+# powershell-7.7.0-linux-x64.tar.gz, read 2026-12-01, and matched a fresh
+# download. Bump PWSH_VERSION and PWSH_SHA256 together. Its runtime
+# dependencies (libicu76, libssl3t64, zlib1g) are already in `base`.
+ARG PWSH_VERSION=7.7.0
+ARG PWSH_SHA256=c89d9c682d2c403dfe726f3df948e359675235a5bd6fab535776de69729ca0cb
+RUN curl -fsSL -o /tmp/pwsh.tar.gz "https://github.com/PowerShell/PowerShell/releases/download/v${PWSH_VERSION}/powershell-${PWSH_VERSION}-linux-x64.tar.gz" \
+ && printf '%s  %s\n' "${PWSH_SHA256}" /tmp/pwsh.tar.gz > /tmp/pwsh.sha256 \
+ && sha256sum -c /tmp/pwsh.sha256 \
+ && mkdir -p /opt/microsoft/powershell/7 \
+ && tar -xzf /tmp/pwsh.tar.gz -C /opt/microsoft/powershell/7 \
+ && chmod +x /opt/microsoft/powershell/7/pwsh \
+ && ln -s /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh \
+ && rm -f /tmp/pwsh.tar.gz /tmp/pwsh.sha256
 ENV DOTNET_ROOT=/usr/share/dotnet \
     DOTNET_CLI_TELEMETRY_OPTOUT=1 \
     DOTNET_NOLOGO=1 \
+    POWERSHELL_TELEMETRY_OPTOUT=1 \
+    POWERSHELL_UPDATECHECK=Off \
     AWF_TOOLCHAIN=dotnet
 USER 1000
 
