@@ -786,6 +786,65 @@ assert_eq "the issue edit before the SIGPIPE really landed" "1" \
 # and the process just died by the raw signal instead of the trap's `exit 1`.
 assert_eq "SIGPIPE after a write exits exactly 1" "1" "$rc"
 
+section "enrich-only repos (#737)"
+
+printf 'max_per_run=1\nenrich=o/r\n' > "$TMPDIR_T/ap-enrich.conf"
+
+# --- the merge gates are skipped, not passed: this map would FAIL every one of
+#     them (agent.yml without ai-review-ai-merge, no protection key at all), so
+#     reaching the enrich stub alone does not prove much — the mock log must
+#     also show no gate query was ever made. ---
+{
+  printf 'contents/.github/workflows/agent.yml\t%s\n' "$FIX/agent-yml-no-merge.yml"
+  printf 'issue list\t%s\n' "$FIX/issues-mixed.json"
+  printf 'issue view\t%s\n' "$TMPDIR_T/labels-clean.json"
+  printf 'repos/o/r\t%s\n' "$FIX/repo-meta.json"
+} > "$TMPDIR_T/gh-enrich-nogates.map"
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-enrich-nogates.map" \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" 2>&1)"
+assert_eq "an enrich-only repo still reaches the enrich stub" "41" "$(cat "$ENRICH_STUB_LOG")"
+gate_calls="$(grep -E 'agent\.yml|actions/workflows|protection' "$GH_MOCK_LOG" || true)"
+assert_eq "an enrich-only repo makes no merge-gate query" "" "$gate_calls"
+
+# --- a clean enrich: no dispatch write at all ---
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" 2>&1)"
+assert_eq "a clean enrich-only run writes no issue labels" "0" "$(grep -c 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$out" in
+  *"o/r#41 enriched (enrich-only, not dispatched)"*) pass "a clean enrich-only run logs 'not dispatched'" ;;
+  *) fail "a clean enrich-only run logs 'not dispatched'" "output was: $out" ;;
+esac
+
+# --- the dry run says what it would and would not do ---
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" --dry-run 2>&1)"
+case "$out" in
+  *"would: enrich headless (enrich-only)"*) pass "the dry run names enrich-only" ;;
+  *) fail "the dry run names enrich-only" "output was: $out" ;;
+esac
+case "$out" in
+  *"then dispatch"*) fail "the dry run does not promise a dispatch" "output was: $out" ;;
+  *) pass "the dry run does not promise a dispatch" ;;
+esac
+
+# --- parity: the escalation path is shared code ---
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC=7 \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" 2>&1)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+assert_eq "a failed enrich-only session escalates in one call" "1" "$(grep -c 'issue edit' <<< "$edits" || true)"
+case "$edits" in
+  *"--add-label needs-human"*) pass "a failed enrich-only session gets needs-human" ;;
+  *) fail "a failed enrich-only session gets needs-human" "edits were: $edits" ;;
+esac
+
+# --- a repo listed both ways is a config error ---
+printf 'repo=o/r:ci.yml\nenrich=o/r\n' > "$TMPDIR_T/ap-both.conf"
+rc=0; "$DRIVER" --config "$TMPDIR_T/ap-both.conf" --dry-run >/dev/null 2>&1 || rc=$?
+assert_eq "a repo listed as both repo= and enrich= exits 4" "4" "$rc"
+
 section "the unit loads GH_TOKEN through direnv (#509)"
 
 UNIT="$ROOT/setup/agent-autopilot.service"

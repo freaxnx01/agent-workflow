@@ -164,6 +164,60 @@ case "$err" in
   *) fail "a traversal-shaped accept_low is refused with file:line" "stderr was: $err" ;;
 esac
 
+section "enrich-only repos (#737)"
+
+assert_eq "an unloaded enrich-only set reads as empty" "" "${AUTOPILOT_ENRICH_ONLY[o/b]:-}"
+
+printf 'repo=o/a:ci.yml\nenrich=o/b\n' > "$TMPDIR_T/enrich.conf"
+rc=0; load_autopilot_config "$TMPDIR_T/enrich.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "repo= plus enrich= returns 0" "0" "$rc"
+assert_eq "both repos join the allowlist in file order" "o/a o/b" "$(IFS=' '; printf '%s' "${AUTOPILOT_REPOS[*]}")"
+assert_eq "the enrich= repo is flagged enrich-only" "1" "${AUTOPILOT_ENRICH_ONLY[o/b]:-}"
+assert_eq "the repo= repo is not flagged enrich-only" "" "${AUTOPILOT_ENRICH_ONLY[o/a]:-}"
+if [[ -v 'AUTOPILOT_GATES[o/b]' ]]; then
+  fail "an enrich= repo has no test gate" "gate was: ${AUTOPILOT_GATES[o/b]}"
+else
+  pass "an enrich= repo has no test gate"
+fi
+
+printf 'enrich=o/b\nenrich=o/c\n' > "$TMPDIR_T/enrich-only.conf"
+rc=0; load_autopilot_config "$TMPDIR_T/enrich-only.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "a config with only enrich= lines returns 0" "0" "$rc"
+assert_eq "both enrich= repos are allowlisted" "2" "${#AUTOPILOT_REPOS[@]}"
+
+printf 'repo=o/a:ci.yml\nenrich=not-a-repo\n' > "$TMPDIR_T/enrich-bad.conf"
+rc=0; err="$(load_autopilot_config "$TMPDIR_T/enrich-bad.conf" 2>&1 >/dev/null)" || rc=$?
+assert_eq "a malformed enrich= returns 1" "1" "$rc"
+case "$err" in
+  *"$TMPDIR_T/enrich-bad.conf:2: enrich must be owner/name: not-a-repo"*) pass "a malformed enrich= names file, line and value" ;;
+  *) fail "a malformed enrich= names file, line and value" "stderr was: $err" ;;
+esac
+
+printf 'repo=o/r:ci.yml\nenrich=o/r\n' > "$TMPDIR_T/enrich-both.conf"
+rc=0; err="$(load_autopilot_config "$TMPDIR_T/enrich-both.conf" 2>&1 >/dev/null)" || rc=$?
+assert_eq "a repo listed as repo= then enrich= returns 1" "1" "$rc"
+case "$err" in
+  *"$TMPDIR_T/enrich-both.conf:2:"*"both repo= and enrich="*) pass "the cross-listing names the second line" ;;
+  *) fail "the cross-listing names the second line" "stderr was: $err" ;;
+esac
+
+printf 'enrich=o/r\nrepo=o/r:ci.yml\n' > "$TMPDIR_T/enrich-both-rev.conf"
+rc=0; err="$(load_autopilot_config "$TMPDIR_T/enrich-both-rev.conf" 2>&1 >/dev/null)" || rc=$?
+assert_eq "a repo listed as enrich= then repo= returns 1" "1" "$rc"
+case "$err" in
+  *"$TMPDIR_T/enrich-both-rev.conf:2:"*"both repo= and enrich="*) pass "the reverse cross-listing names the second line" ;;
+  *) fail "the reverse cross-listing names the second line" "stderr was: $err" ;;
+esac
+
+printf 'enrich=o/b\naccept_low=o/b\n' > "$TMPDIR_T/enrich-low.conf"
+rc=0; load_autopilot_config "$TMPDIR_T/enrich-low.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "accept_low on an enrich= repo returns 0" "0" "$rc"
+assert_eq "the enrich= repo accepts low" "1" "${AUTOPILOT_ACCEPT_LOW[o/b]:-}"
+
+rc=0; load_autopilot_config "$TMPDIR_T/minimal.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "a reload without enrich= returns 0" "0" "$rc"
+assert_eq "a reload without enrich= resets the enrich-only set" "0" "${#AUTOPILOT_ENRICH_ONLY[@]}"
+
 section "AUTOPILOT_CONFIG env default"
 
 rc=0

@@ -7,6 +7,10 @@
 # clean with ai-implement + ai-review-ai-merge. Anything it cannot decide gets
 # needs-human and a human.
 #
+# An enrich= repo (#737) is enriched the same way but never dispatched: no
+# merge gates are checked and no dispatch labels are written — a human merges
+# its PRs, so dispatching stays with them.
+#
 # A systemd timer runs a process, not a slash command, which is why the driver
 # is a shell script and /autopilot is only a thin wrapper over its --dry-run.
 #
@@ -89,7 +93,7 @@ ENRICH_CMD="${ENRICH_CMD:-$ROOT/scripts/lib/agent-cmd-enrich.sh}"
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
 
-usage() { sed -n '3,46p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,50p' "$0" | sed 's/^# \{0,1\}//'; }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -206,17 +210,40 @@ escalate_issue() {
   log_issue "$repo" "$n" "$reason"
 }
 
+# Prints the eligibility verdict for $1 and returns repo_eligible's status.
+# An enrich-only repo skips repo_eligible outright: its gates (agent.yml's
+# ai-review-ai-merge, the test gate) only protect an unattended merge, which
+# never happens there. Branching before the expansion also matters: an
+# enrich= repo has no AUTOPILOT_GATES entry, and expanding it under `set -u`
+# aborts the run.
+check_repo_eligible() {
+  local repo="$1"
+  if [[ -n "${AUTOPILOT_ENRICH_ONLY[$repo]:-}" ]]; then
+    printf 'eligible (enrich-only: merge gates not checked)\n'
+    return 0
+  fi
+  repo_eligible "$repo" "${AUTOPILOT_GATES[$repo]}"
+}
+
 process_issue() {
-  local repo="$1" n="$2" dir rc accept_low=0 mode='headless'
+  local repo="$1" n="$2" dir rc accept_low=0 mode='headless' enrich_only=''
   dir="$(autopilot_clone_dir "$repo")"
   # The operator's per-repo [low] policy (#550), from the host config only.
   if [[ -n "${AUTOPILOT_ACCEPT_LOW[$repo]:-}" ]]; then
     accept_low=1
     mode='headless --accept-low'
   fi
+  # An enrich= repo (#737): enriched, never dispatched.
+  if [[ -n "${AUTOPILOT_ENRICH_ONLY[$repo]:-}" ]]; then
+    enrich_only=' (enrich-only)'
+  fi
 
   if (( DRY_RUN )); then
-    log_issue "$repo" "$n" "would: enrich $mode, then dispatch (clone $dir)"
+    if [[ -n "$enrich_only" ]]; then
+      log_issue "$repo" "$n" "would: enrich $mode$enrich_only (clone $dir)"
+    else
+      log_issue "$repo" "$n" "would: enrich $mode, then dispatch (clone $dir)"
+    fi
     return 0
   fi
 
@@ -293,6 +320,14 @@ process_issue() {
     *) log_issue "$repo" "$n" "skipped (could not read labels — not dispatching)"; return 0 ;;
   esac
 
+  # Past every re-read, so an enrich-only issue gets the same needs-human,
+  # incomplete-enrich and parked handling as any other — only the dispatch
+  # write below is withheld. A human dispatches it (#737).
+  if [[ -n "$enrich_only" ]]; then
+    log_issue "$repo" "$n" "enriched (enrich-only, not dispatched)"
+    return 0
+  fi
+
   # Both labels in ONE call. Two calls spawn two workflow runs that race and can
   # cancel each other's review job (#365). Retried via gh-retry.sh for the same
   # reason as the crash escalation above: a transient blip on this exact call
@@ -350,7 +385,7 @@ main() {
     (( remaining > 0 )) || break
 
     reason=''
-    if ! reason="$(repo_eligible "$repo" "${AUTOPILOT_GATES[$repo]}")"; then
+    if ! reason="$(check_repo_eligible "$repo")"; then
       log_repo "$repo" "skipped ($reason)"
       continue
     fi
