@@ -23,7 +23,7 @@
 #   enrich=<owner/name>
 # The lane enriches its issues but never dispatches them, so the merge gates
 # (agent.yml's ai-review-ai-merge, the test gate) guard nothing there and are
-# not asked for — no gate file. Dispatch stays with the human (#737). A repo
+# not asked for — no gate file. Dispatch stays with `bridge dispatch` (#737). A repo
 # may not be both repo= and enrich=: the two modes disagree on whether the lane
 # dispatches, and guessing which one the operator meant is the silent default
 # this file refuses everywhere else.

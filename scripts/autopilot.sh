@@ -9,7 +9,7 @@
 #
 # An enrich= repo (#737) is enriched the same way but never dispatched: no
 # merge gates are checked and no dispatch labels are written — a human merges
-# its PRs, so dispatching stays with them.
+# its PRs, and dispatching stays with `bridge dispatch`.
 #
 # A systemd timer runs a process, not a slash command, which is why the driver
 # is a shell script and /autopilot is only a thin wrapper over its --dry-run.
@@ -322,7 +322,7 @@ process_issue() {
 
   # Past every re-read, so an enrich-only issue gets the same needs-human,
   # incomplete-enrich and parked handling as any other — only the dispatch
-  # write below is withheld. A human dispatches it (#737).
+  # write below is withheld. `bridge dispatch` picks it up from here (#737).
   if [[ -n "$enrich_only" ]]; then
     log_issue "$repo" "$n" "enriched (enrich-only, not dispatched)"
     return 0
