@@ -3091,7 +3091,7 @@ agent's.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@e6286d4)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@940182a)
 
 # The unattended enrich lane
 
@@ -3127,7 +3127,9 @@ A run already in flight is stopped with
 
 ## What it takes for a repo to be touched
 
-Three gates, all required. Failing any one is logged with its reason:
+Three gates, all required for a `repo=` line. Failing any one is logged with
+its reason. An `enrich=` repo needs only the first (see "Enrich-only repos"
+below):
 
 1. **The allowlist, with its gate.** The repo has a
    `repo=<owner/name>:<test-gate workflow file>` line in
@@ -3137,8 +3139,9 @@ Three gates, all required. Failing any one is logged with its reason:
    reusable workflow does not declare that input, and `workflow_call`
    hard-fails on an undeclared one.
 2. **`ai-review-ai-merge: true`** in the consumer's
-   `.github/workflows/agent.yml`.
-3. **The named test gate demonstrably gates.** Three things must hold:
+   `.github/workflows/agent.yml`. `repo=` only.
+3. **The named test gate demonstrably gates** (`repo=` only). Three things
+   must hold:
 
    - the gate workflow has completed a run on the default branch;
    - it has completed a run for a **pull request** — proof it runs on PRs at
@@ -3196,8 +3199,38 @@ under a line saying the policy was on, and the issue is dispatched.
 loosens `[low]` and nothing else (#550).
 
 It lives in the host config, next to the allowlist, so a consumer repo cannot
-loosen its own gate. A policy for a repo without a `repo=` line is a config
-error. `--dry-run` shows `enrich headless --accept-low` for such a repo.
+loosen its own gate. A policy for a repo without a `repo=` or `enrich=` line
+is a config error. `--dry-run` shows `enrich headless --accept-low` for such a repo.
+
+## Enrich-only repos
+
+Some repos should be enriched unattended but dispatched by something else —
+`bridge dispatch`, which picks issues that carry an `## Implementation Plan`
+and applies its own caps, budget and hitl/auto lane. List those with
+`enrich=` instead of `repo=`:
+
+```ini
+enrich=freaxnx01/bridge
+accept_low=freaxnx01/bridge
+```
+
+Such a repo gets the same nested `/enrich <n> --quick --headless` session
+(ADR-015), the same caps (`max_per_run` is shared with the `repo=` repos,
+`enrich_timeout` applies per issue), the same `enrichment-ongoing` lock and the
+same `needs-human` escalation. What it does **not** get is a dispatch: after a
+clean enrich the driver applies neither `ai-implement` nor
+`ai-review-ai-merge`, and logs `enriched (enrich-only, not dispatched)`. Since
+the lane never dispatches these issues and `bridge dispatch` is the only thing
+that does, the two cannot double-dispatch one.
+
+Only the allowlist line is required. Gates 2 and 3 above exist to keep
+auto-merge away from an ungated repo; this lane merges nothing, so neither is
+checked and the line carries no gate workflow. `accept_low=` works the same as
+for a `repo=` repo. A repo listed as both `repo=` and `enrich=` is a config
+error (exit `4`, naming the file and line).
+
+Adding an `enrich=` line is an operator step, like any allowlist change.
+`--dry-run` shows `enrich headless (enrich-only)` for such a repo.
 
 ## Setup
 
@@ -3278,7 +3311,9 @@ script:
 | `failed (dispatch labels not applied); escalated to needs-human` | The enrich session came out clean, but applying `ai-implement`/`ai-review-ai-merge` failed even after retry; escalated to a human instead of silently dropping the issue |
 | `failed (dispatch labels not applied); ESCALATION FAILED: needs-human not applied` | The dispatch write failed, AND the escalation write also failed — the issue is now enriched with no dispatch labels and no `needs-human`; fix by hand |
 | `enriched` | Spec, plan and issue body written; `ai-implement` + `ai-review-ai-merge` applied |
+| `enriched (enrich-only, not dispatched)` | An `enrich=` repo: spec, plan and issue body written; no dispatch labels applied — `bridge dispatch` picks it up from there |
 | `would: enrich headless[ --accept-low], then dispatch (clone <dir>)` | `--dry-run` only — what a real run would attempt next; `--accept-low` appears for an `accept_low=` repo |
+| `would: enrich headless[ --accept-low] (enrich-only) (clone <dir>)` | `--dry-run` only, for an `enrich=` repo — enrich, no dispatch |
 
 A `failed` line for a specific issue points at
 `~/.cache/agent-workflow/autopilot/logs/enrich-<n>.log` for the nested
