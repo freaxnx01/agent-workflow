@@ -16,7 +16,7 @@ enrich_timeout=1800
 
 # Allowlisted repos, one line each: repo=<owner/name>:<test-gate workflow
 # file>. This is the outer gate: a repo not listed here is never touched, no
-# matter what its own agent.yml says. A repo also needs
+# matter what its own agent.yml says. A repo= repo also needs
 # `ai-review-ai-merge: true` in its agent.yml, and the named gate workflow
 # needs an actual completed run — see docs/AUTOPILOT.md.
 #
@@ -29,10 +29,17 @@ enrich_timeout=1800
 # Start with the sandbox. Add a real repo only after an end-to-end run.
 repo=freaxnx01/agent-action-sandbox:ci.yml
 
+# Optional: enrich-only repos, one line each: enrich=<owner/name>. Enriched
+# headless like a repo= repo (same caps, lock and needs-human escalation), but
+# never dispatched — no ai-implement / ai-review-ai-merge. Dispatch is left to
+# `bridge dispatch`. Nothing is merged, so no agent.yml flag and no gate
+# workflow are needed. A repo may not be listed as both repo= and enrich=.
+#enrich=freaxnx01/bridge
+
 # Optional, per repo: let headless enrich proceed on [low]-confidence
 # assumptions instead of handing every one to a human (#550). The [low] items
 # are still written to the issue's Assumptions block; one-way doors
 # (credentials, money, public interfaces) and ⛔ Blocked items still go to
-# needs-human. The repo must also have a repo= line above. Meant for repos that
+# needs-human. The repo must also have a repo= or enrich= line above. Meant for repos that
 # are not mission-critical (the game-* fleet), never for factory repos.
 #accept_low=freaxnx01/game-rhyflitzer

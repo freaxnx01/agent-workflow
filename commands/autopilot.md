@@ -35,7 +35,9 @@ Only when `$ARGUMENTS` contains `--run`, drop `--dry-run`:
 
 Before doing so, state what it is about to do and confirm: a real run spends a
 nested Claude session per issue and applies `ai-implement` +
-`ai-review-ai-merge`, which starts the implement pipeline. Pass `--max <n>` and
+`ai-review-ai-merge`, which starts the implement pipeline. Repos listed as
+`enrich=` in `autopilot.conf` are enriched but not dispatched — `bridge
+dispatch` takes them from there. Pass `--max <n>` and
 `--config <path>` straight through if given.
 
 ## Exit codes

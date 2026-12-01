@@ -6,8 +6,11 @@
 # Reads the autopilot config and sets:
 #   AUTOPILOT_MAX_PER_RUN     global cap on issues enriched per run (default 3)
 #   AUTOPILOT_ENRICH_TIMEOUT  per-issue timeout in seconds (default 1800)
-#   AUTOPILOT_REPOS           array of allowlisted owner/name repos
+#   AUTOPILOT_REPOS           array of allowlisted owner/name repos (repo= and
+#                             enrich= alike, in file order)
 #   AUTOPILOT_GATES           assoc array, owner/name -> its test-gate workflow file
+#                             (repo= repos only)
+#   AUTOPILOT_ENRICH_ONLY     assoc array, owner/name -> 1 for enrich= repos (#737)
 #   AUTOPILOT_ACCEPT_LOW      assoc array, owner/name -> 1 for repos whose headless
 #                             enrich may proceed on [low] assumptions (#550)
 #
@@ -16,11 +19,20 @@
 # e.g.
 #   repo=freaxnx01/agent-action-sandbox:ci.yml
 #
+# A repo whose PRs a human merges is declared instead as:
+#   enrich=<owner/name>
+# The lane enriches its issues but never dispatches them, so the merge gates
+# (agent.yml's ai-review-ai-merge, the test gate) guard nothing there and are
+# not asked for — no gate file. Dispatch stays with `bridge dispatch` (#737). A repo
+# may not be both repo= and enrich=: the two modes disagree on whether the lane
+# dispatches, and guessing which one the operator meant is the silent default
+# this file refuses everywhere else.
+#
 # A repo may additionally be declared, by the operator only, as:
 #   accept_low=<owner/name>
 # Headless enrich on that repo then records [low] assumptions and continues;
 # one-way doors and ⛔ items still go to needs-human. The repo must also have a
-# repo= line (anywhere in the file). It lives here, host-side, for the same
+# repo= or enrich= line (anywhere in the file). It lives here, host-side, for the same
 # reason the allowlist does: a consumer repo must not be able to loosen its own
 # gate.
 #
@@ -51,6 +63,7 @@ IFS=$'\n\t'
 # undeclared name, ${AUTOPILOT_ACCEPT_LOW[o/r]:-} would be an indexed subscript
 # evaluated arithmetically — `o / r`, a division by zero.
 declare -gA AUTOPILOT_ACCEPT_LOW=()
+declare -gA AUTOPILOT_ENRICH_ONLY=()
 
 load_autopilot_config() {
   local file="${1:-${AUTOPILOT_CONFIG:-$HOME/.config/agent-workflow/autopilot.conf}}"
@@ -67,7 +80,11 @@ load_autopilot_config() {
   declare -gA AUTOPILOT_GATES
   AUTOPILOT_GATES=()
   AUTOPILOT_ACCEPT_LOW=()
+  AUTOPILOT_ENRICH_ONLY=()
   local -a low_repos=() low_lines=()
+  # The line each repo was declared on, per key — so a repo named by both
+  # repo= and enrich= is reported at whichever line comes second, in either order.
+  local -A repo_line=() enrich_line=()
 
   if [[ ! -r "$file" ]]; then
     printf 'error: config not readable: %s\n' "$file" >&2
@@ -126,9 +143,32 @@ load_autopilot_config() {
           printf 'error: %s:%d: gate must be a bare workflow filename: %s\n' "$file" "$lineno" "$gate" >&2
           return 1
         fi
+        if [[ -n "${enrich_line[$repo_name]:-}" ]]; then
+          printf 'error: %s:%d: %s is listed as both repo= and enrich= (line %d)\n' \
+            "$file" "$lineno" "$repo_name" "${enrich_line[$repo_name]}" >&2
+          return 1
+        fi
         AUTOPILOT_REPOS+=("$repo_name")
         # shellcheck disable=SC2034  # consumed by the caller after sourcing, not in this file
         AUTOPILOT_GATES["$repo_name"]="$gate"
+        repo_line["$repo_name"]="$lineno"
+        ;;
+      enrich)
+        if ! [[ "$value" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
+          printf 'error: %s:%d: enrich must be owner/name: %s\n' "$file" "$lineno" "$value" >&2
+          return 1
+        fi
+        if [[ -n "${repo_line[$value]:-}" ]]; then
+          printf 'error: %s:%d: %s is listed as both repo= and enrich= (line %d)\n' \
+            "$file" "$lineno" "$value" "${repo_line[$value]}" >&2
+          return 1
+        fi
+        # Joins AUTOPILOT_REPOS so file order, the global cap and the accept_low
+        # allowlist check treat it like any other allowlisted repo.
+        AUTOPILOT_REPOS+=("$value")
+        # shellcheck disable=SC2034  # consumed by the caller after sourcing, not in this file
+        AUTOPILOT_ENRICH_ONLY["$value"]=1
+        enrich_line["$value"]="$lineno"
         ;;
       accept_low)
         if ! [[ "$value" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
@@ -147,7 +187,7 @@ load_autopilot_config() {
   done < "$file"
 
   if (( ${#AUTOPILOT_REPOS[@]} == 0 )); then
-    printf 'error: %s: no repo= lines — an empty allowlist would do nothing\n' "$file" >&2
+    printf 'error: %s: no repo= or enrich= lines — an empty allowlist would do nothing\n' "$file" >&2
     return 1
   fi
 
