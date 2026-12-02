@@ -2,7 +2,7 @@
 
 ## Session 2026-12-02 (#737 enrich-only autopilot) — shipped (PR #740), lane configured but not running
 
-#737 merged as `940182a`. The issue covers the feature; below is only the host
+Issue #737 merged as `940182a`. The issue covers the feature; below is only the host
 state and what the first dry run showed.
 
 - [ ] **Autopilot lane on srvdmsk8s01: config only, no real run, no timer.**
