@@ -1,5 +1,32 @@
 # TODO
 
+## Session 2026-12-02 (#737 enrich-only autopilot) — shipped (PR #740), lane configured but not running
+
+Issue #737 merged as `940182a`. The issue covers the feature; below is only the host
+state and what the first dry run showed.
+
+- [ ] **Autopilot lane on srvdmsk8s01: config only, no real run, no timer.**
+      `~/.config/agent-workflow/autopilot.conf` (0600) holds
+      `enrich=freaxnx01/bridge` and `enrich=freaxnx01/agent-workflow`, and the
+      dry run exits 0. Still missing: `~/.config/agent-workflow/autopilot.env`
+      with `CLAUDE_CODE_OAUTH_TOKEN` (docs/AUTOPILOT.md "Setup" step 2), then
+      one real run (`direnv exec ~/repos/github/freaxnx01 env -u
+      ANTHROPIC_API_KEY scripts/autopilot.sh --max 1` from the main checkout),
+      then a separate decision on installing `setup/agent-autopilot.{service,timer}`.
+
+- [ ] **The lane picks the oldest `needs-enrichment` issues, not the AutoDispatch
+      milestone.** The 2026-12-02 dry run would enrich bridge #179, #180 and #192;
+      the issues #737 was written for (bridge #370 and up, agent-workflow #684 and
+      #694) are not next. Also, bridge comes first in the file and uses up
+      `max_per_run=3`, so agent-workflow never gets a turn. Fixing either means
+      ordering or filtering in `scripts/lib/autopilot-candidates.sh` (e.g. by
+      milestone, or a per-repo cap). Open an issue if it matters.
+
+- [ ] **Duplicate `repo=` / `enrich=` lines are not rejected** in
+      `scripts/lib/autopilot-config.sh`. A repo listed twice is processed twice
+      per run. This was already true for `repo=` before #737, and it was left out
+      of #737's scope.
+
 ## Session 2026-11-17 (#591 enrichment) — parked
 
 - [ ] **Older `docs/superpowers/` plans and specs contain leak-list terms.** The
