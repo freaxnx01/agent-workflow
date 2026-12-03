@@ -5576,7 +5576,7 @@ Tab completion: run `bridge.exe init --shell powershell` and paste the printed l
 - GitHub API `per_page=100`: owners with 100+ repos in a single visibility will be truncated.
 - Forgejo owner is hardcoded to `freax` in path-inference.
 
-# FILE: bridge/docs/cockpit.md (@6106854)
+# FILE: bridge/docs/cockpit.md (@3098266)
 
 # Cockpit (WebUI), the Inbox and the Pipeline board
 
@@ -5591,6 +5591,26 @@ shows what the dispatch timer picked, or would have picked, and why (see
 [`docs/superpowers/specs/2026-10-24-bridge-cockpit-design.md`](superpowers/specs/2026-10-24-bridge-cockpit-design.md)
 and [`2026-11-11-issue-inbox-design.md`](superpowers/specs/2026-11-11-issue-inbox-design.md),
 wireframes and flows: [`docs/design/cockpit/`](design/cockpit/).
+
+## URLs
+
+Every area is addressable by the URL hash, so a link from a report, a
+notification or a Telegram message opens the place that needs attention —
+on a phone as well as on a PC. Back and Forward work.
+
+| Hash | View |
+|---|---|
+| `#inbox`, `''`, `#`, anything unknown | Inbox |
+| `#pipeline` | Pipeline board |
+| `#dispatcher` | Dispatcher |
+| `#arch` | Architecture |
+| `#inbox/<owner>/<repo>/<n>` (`n` a positive integer) | Inbox with that issue's detail open |
+
+- An unknown hash shows the Inbox.
+- The detail route shows "Not in the inbox." when the issue is not an inbox
+  candidate (the endpoint answers 404), and makes no extra forge call.
+- The repo filter's query string combines with any hash, e.g.
+  `/?repo=github:o/r#pipeline`.
 
 ## Inbox
 
@@ -5634,7 +5654,8 @@ A card shows `repo#n`, the title, the reason, and — when the issue has a marke
 marker's `posted`, or the issue's `updated` when there is none. Tapping a card or
 a waiting line opens the issue detail: every trusted marker on the issue, newest
 first, read live unless the collector already read that thread in the last
-minute. Esc or ← closes it.
+minute. Esc or ← returns to `#inbox`; that pushes a history entry, so Back after
+a close re-opens the detail.
 
 ### Merge cards
 
