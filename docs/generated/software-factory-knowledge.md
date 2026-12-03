@@ -5576,7 +5576,7 @@ Tab completion: run `bridge.exe init --shell powershell` and paste the printed l
 - GitHub API `per_page=100`: owners with 100+ repos in a single visibility will be truncated.
 - Forgejo owner is hardcoded to `freax` in path-inference.
 
-# FILE: bridge/docs/cockpit.md (@3098266)
+# FILE: bridge/docs/cockpit.md (@53ef9c5)
 
 # Cockpit (WebUI), the Inbox and the Pipeline board
 
@@ -5634,13 +5634,22 @@ and Azure DevOps have no run marker and never appear.
 |---|---|
 | `ActionHuman`, reason `parked` | **Parked**, a folded group |
 | `ActionHuman`, any other reason | **Cards**, kind `human` (●) |
+| `ActionRetry`, attempts at `limits.max_attempts` | **Parked**, reason `attempt cap N/M` |
 | `ActionRetry` | **Cards**, kind `retry` (↻) |
 | `ActionWait` | **Running & waiting**, one line each |
 | `ActionNone` + `ai:done` + merge evidence | **Cards**, kind `merge` (✓), see below |
 | `ActionNone` | not shown |
 
-The reasons are `Action.Reason` verbatim; the row-by-row mapping that produces
-them is in [`dispatch.md`](dispatch.md) ("When a run fails").
+The reasons are `Action.Reason` verbatim, with one exception: a retry whose
+prior attempts reached the dispatcher's `limits.max_attempts` shows under
+**Parked** with reason `attempt cap N/M`. The dispatcher refuses such a retry
+before the label swap, so the pipeline never runs and never applies the
+`parked` label — bridge derives the card from the thread it already read and
+writes nothing (see [`dispatch.md`](dispatch.md), "Attempt cap"). The cap is
+re-read from the dispatch config on every rebuild; a config load error, or a
+cap of `0`, leaves the issue as an ordinary `retry` card. The row-by-row
+mapping that produces the other reasons is in [`dispatch.md`](dispatch.md)
+("When a run fails").
 
 Cards sort by urgency group, oldest first within a group:
 
@@ -6100,7 +6109,11 @@ rejected for any other agent.
   that login here too — otherwise its re-review never counts and the card says
   `review on older commit`. Logins are matched case-insensitively, the way
   GitHub treats them. A verdict comment by anyone else is ignored, which
-  is what stops an approval anyone could post from enabling Merge.
+  is what stops an approval anyone could post from enabling Merge. The same
+  list decides which `## ai-implement run` reports count towards the
+  dispatcher's attempt cap — for the tick, the retry pass and the inbox's
+  parked cards alike (see [`dispatch.md`](dispatch.md), "Attempt cap"), so a
+  fleet that does not list its App bot never sees the cap fire.
 
 ## Known limits
 
@@ -6139,7 +6152,7 @@ rejected for any other agent.
 5. Open the page and enter the token once with the 🔑 button.
 6. Click Enrich on one GitHub issue and check that a session card appears under Running.
 
-# FILE: bridge/docs/dispatch.md (@43f639c)
+# FILE: bridge/docs/dispatch.md (@53ef9c5)
 
 # bridge dispatch
 
@@ -6217,6 +6230,18 @@ An issue is eligible for dispatch if it passes these checks in order (this is th
 8. **Milestone membership** — If the repo has an open milestone with a due date, the issue must belong to that milestone. Undated milestones are treated as inactive (setting a due date is how the operator marks a milestone active for dispatch).
 
 The first failure reason is returned; dry-run uses this to explain every skip.
+
+### Attempt cap
+
+An issue that passes every eligibility check can still be certain to be parked: the pipeline's own `check-attempt-cap.sh` parks an issue once its prior attempts reach `MAX_ATTEMPTS`. Dispatching it spends a tick slot and a label/comment round trip on a run that stops the same minute, so bridge counts the attempts itself and skips first.
+
+Bridge counts them exactly as the pipeline does: comments headed `## ai-implement run`, minus non-starts (a report stating **both** 0 turns and $0.00 — the run never reached the agent). A `## ai-implement paused` report never counts, and a report missing either field counts as an attempt, so the cap fails closed the same way the pipeline's does. Only comments authored by a trusted pipeline identity count — the logins in `BRIDGE_PIPELINE_BOTS` (comma-separated; unset means `github-actions[bot]` alone), the same list the cockpit's merge cards trust. A fleet whose pipeline posts under its own App or a PAT sets that variable, or the cap never fires. Logins are matched case-insensitively, the way GitHub treats them. A forged report can make bridge undercount, costing one wasted tick, but never overcount, which would silently stall an issue (ADR-021's trust rule).
+
+A candidate at the cap — fresh or from the retry pass — is skipped with reason `attempt cap N/M` (e.g. `attempt cap 2/2`) and consumes no `per_repo`, night or lane slot. If a fresh candidate's thread cannot be read, it is skipped for that tick with reason `comments unreadable`, rather than guessed to be under the cap. For wired repos the cockpit's preview reads the same threads, so its Ready column cannot show "dispatch" for an issue the tick skips. An unwired GitHub repo is previewed without its PRs, milestones and threads, so its badge can differ from the tick. The preview's `comments unreadable` is the only place the cockpit reports such a read failure for an issue with no inbox card; with the cap disabled (`0`) the thread feeds no decision, so the failure is not reported at all.
+
+The cap value is `limits.max_attempts` (default `2`, matching agent-workflow's default), overridden by the `BRIDGE_DISPATCH_MAX_ATTEMPTS` environment variable — set that to the pipeline's `MAX_ATTEMPTS` when a repo raises it. `0` disables the check entirely; a value that is set but not a non-negative integer is a config load error naming the variable.
+
+**What the operator gives up.** A capped *retry* candidate is refused before the label swap, so the pipeline never runs and never parks it: the issue keeps `ai-implement` + `ai:failed` and is re-evaluated (and re-skipped) every tick. No label records that, and a capped issue is not a gate candidate either, so it gets no Ready-column badge. What it does get is a card: the cockpit's inbox shows it under **Parked** with reason `attempt cap N/M`, derived from the thread the inbox already reads against the same `limits.max_attempts` (see [`cockpit.md`](cockpit.md)) — bridge still writes no `parked` label. Unparking by hand means clearing `ai-implement`/`ai:failed` or raising `MAX_ATTEMPTS` on both sides.
 
 ## Priority
 
@@ -6318,10 +6343,22 @@ The agent-workflow pipeline is the single source of truth for how a run ended.
 It classifies the failure (`scripts/classify-failure.sh`), decides whether to
 retry, counts attempts against its own cap (`check-attempt-cap.sh`) and labels
 the issue `parked` when the cap is reached. Bridge reads that verdict and only
-decides whether a re-dispatch or a person is needed; it keeps no counter of its
-own. (Until #367 this document described `failed:*` and `attempt:N` labels and a
-2-attempt budget of bridge's own. Nothing ever wrote those labels, and a second
-counter could only disagree with the pipeline's cap, so both are gone.)
+decides whether a re-dispatch or a person is needed; it owns no verdict and no
+budget of its own. (Until #367 this document described `failed:*` and `attempt:N`
+labels and a 2-attempt budget of bridge's own. Nothing ever wrote those labels,
+and a budget of bridge's own could only disagree with the pipeline's cap, so
+both are gone.)
+
+Since #400 bridge does count attempts — but as a **pre-flight mirror** of
+`check-attempt-cap.sh`, not as a second budget. It ports the cap's counting rule
+verbatim (see "Attempt cap" above) and uses it for one thing only: declining to
+spend a tick slot on a run the pipeline would park the same minute. It never
+labels, never parks, and never overrides the pipeline's verdict — parking stays
+the pipeline's job, and `parked` stays the label bridge reads (row 1) and never
+writes. The two counts cannot disagree about anything that matters, because the
+mirror decides only whether to dispatch, and the only direction it can be wrong
+in is undercounting (ADR-021's trust rule), which costs the wasted tick the cap
+was there to avoid.
 
 ### The run marker
 
@@ -6540,6 +6577,7 @@ Rates in `budget.pricing` are USD per million tokens; `pricing` overrides the bu
 | `limits.global_open_prs` | int | 3 | Max open agent PRs across all repos before dispatch is blocked |
 | `limits.per_repo` | int | 1 | Default max open agent PRs per repo (applies to all repos unless overridden) |
 | `limits.max_dispatches_per_night` | int | 5 | Max dispatches per night window to bound unattended spend |
+| `limits.max_attempts` | int | 2 | Skip an issue whose prior pipeline attempts reached this many (`attempt cap N/M`), counted as agent-workflow's `check-attempt-cap.sh` counts them. `0` disables. Overridden by `BRIDGE_DISPATCH_MAX_ATTEMPTS` |
 | `limits.overrides` | object | {} | Per-repo overrides (key = bare repo name, value = per-repo WIP cap) |
 | `repo_priority` | array of strings | [] (rung skipped) | Ordered list of repo-name patterns (`path.Match` glob syntax); a repo's dispatch priority is the index of the first pattern it matches, scanned in order. Unmatched repos rank after every entry. Empty/absent disables this rung entirely |
 | `lanes` | array of objects | [] (implicit default lane) | Per-repo autonomy lanes — see "Autonomy lanes" above for the full field table |
