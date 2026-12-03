@@ -2,10 +2,16 @@
 # setup/bootstrap.sh — one-shot setup of every Claude surface this repo owns.
 #
 # Clones (or pulls) agent-workflow, then runs all four link steps in order:
-#   link-partials  → @-imports into ~/.claude/CLAUDE.md
 #   link-commands  → slash commands into ~/.claude/commands/
 #   link-hooks     → handoff-resume SessionStart(clear) hook + settings.json wiring
 #   link-skills    → personal agent skills into ~/.claude/skills/
+#   link-partials  → @-imports into ~/.claude/CLAUDE.md
+#
+# link-partials runs LAST on purpose. It is the one step that hard-fails on
+# user-owned state: an unknown name in ~/.claude/agent-workflow-partials.conf
+# exits 1, and this repo can invalidate that file unilaterally by renaming or
+# dropping a partial. Running it first meant one stale line also blocked the
+# commands, hooks and skills refresh on an otherwise healthy machine.
 #
 # No other repo is cloned at any point: this repo owns all Claude content AND its
 # provisioning (ADR-007).
@@ -44,10 +50,10 @@ if [ "$sync" = 1 ]; then
   fi
 fi
 
-bash "$REPO_DIR/setup/link-partials.sh" --no-sync "$@"
 bash "$REPO_DIR/setup/link-commands.sh" --no-sync "$@"
 bash "$REPO_DIR/setup/link-hooks.sh"    --no-sync "$@"
 bash "$REPO_DIR/setup/link-skills.sh"   --no-sync "$@"
+bash "$REPO_DIR/setup/link-partials.sh" --no-sync "$@"
 
 echo
 echo "✓ bootstrap complete — start a new Claude Code session, then run /commands and /memory to verify."
