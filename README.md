@@ -175,7 +175,9 @@ fragments, installed by [`setup/link-partials.sh`](setup/link-partials.sh) into
 are installed everywhere; the **Opt-in** ones load only on machines that name them
 in `~/.claude/agent-workflow-partials.conf` (see
 [Opting in](partials/README.md#opting-in)). A new `*.md` dropped into `partials/`
-is opt-in until it is listed in `defaults.txt`.
+is opt-in until it is listed in `defaults.txt`. A machine that predates the conf
+file gets it seeded, once, from the partials it already imports, so an upgrade
+never drops a partial it was using.
 
 | File | Group | Good for |
 |---|---|---|

@@ -53,6 +53,11 @@ being skipped silently. There is no way to opt **out** of a default.
 Hand-written `@`-lines are not a second route in — the installer sweeps them into
 its managed block on every run, so the conf file is the only durable selection.
 
+On a machine that already imported the opt-in partials before this file existed,
+the first run writes the conf for you, from the partials its managed block
+already lists, and prints what it kept. So an upgrade keeps the set you had.
+Edit the file afterwards like any other. An existing conf is never overwritten.
+
 ## Setup in a new environment
 
 ### Recommended — one command
