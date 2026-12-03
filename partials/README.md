@@ -4,27 +4,54 @@ Importable fragments for your **user-level** `CLAUDE.md` (the global one, not a
 project's). Keeping them here means every machine version-controls the same rules
 and picks up changes with a `git pull`.
 
-| File | What it does |
-|------|--------------|
-| [`task-checklist.md`](task-checklist.md) | Makes Claude present action items it hands back to you as bare `[ ]` (no dash) numbered Markdown checkboxes. |
-| [`skill-authoring.md`](skill-authoring.md) | When creating or editing a skill, makes it **self-improving** — appends a "fix blockers and update yourself" instruction to the skill body (plus the don't-be-prescriptive / mention-tools rules). |
-| [`subagent-driven-default.md`](subagent-driven-default.md) | Makes Claude execute approved implementation plans with `superpowers:subagent-driven-development` **by default** (unless told otherwise) — except issue-based plans in agent-workflow-enabled repos, which dispatch via the issue body + `ai-implement` label (`/gh:implement`) instead. Pairs with the [`/subagent-driven`](https://github.com/freaxnx01/agent-workflow/blob/main/commands/subagent-driven.md) command for explicit re-assertion. |
-| [`scope-boundary.md`](scope-boundary.md) | Keeps sessions from drifting: state scope up front, treat incidental findings as discoveries to capture (not auto-tasks), ask before expanding scope, and cap open threads at two. |
-| [`response-formatting.md`](response-formatting.md) | Layout rules for answers: bold key terms, open with a `TL;DR:` line past two sentences and repeat it as the closing line once the answer is long enough to scroll, turn comma-separated runs into one-per-line bullets, and blank-line-separate list items. |
-| [`german-correspondence.md`](german-correspondence.md) | German writing conventions: capitalize the address pronouns (`Du`/`Dir`/`Dein…`, `Ihr`/`Euch`/`Euer…`) except in quoted foreign text, and always write real umlauts (`ä ö ü`) rather than `ae oe ue`. Explains why a companion "named HTML entities for Outlook" rule is the same rule encoded for Word, not an exception. |
-| [`email-style.md`](email-style.md) | Mail drafts open with a `TL;DR:` block carrying the actual conclusion, then stay short — the mail holds the conclusion and the asks, not the derivation; detail is held back (no offer line), not pasted in. |
-| [`temp-files.md`](temp-files.md) | Throwaway files go in the session scratchpad or the OS temp dir, not a hand-picked fixed folder like `C:\Temp`; a shared folder only when another identity (app pool, service, elevated process) must read it, in a per-task subfolder; clean up before finishing. |
-| [`decision-interview.md`](decision-interview.md) | Decisions Claude needs from you are asked as a structured interview (`AskUserQuestion`) with concrete options and the recommendation marked — never left as open questions buried in the answer. Action items stay with `task-checklist.md`. |
+| File | Group | What it does |
+|------|-------|--------------|
+| [`task-checklist.md`](task-checklist.md) | Opt-in | Makes Claude present action items it hands back to you as bare `[ ]` (no dash) numbered Markdown checkboxes. |
+| [`skill-authoring.md`](skill-authoring.md) | Default | When creating or editing a skill, makes it **self-improving** — appends a "fix blockers and update yourself" instruction to the skill body (plus the don't-be-prescriptive / mention-tools rules). |
+| [`subagent-driven-default.md`](subagent-driven-default.md) | Default | Makes Claude execute approved implementation plans with `superpowers:subagent-driven-development` **by default** (unless told otherwise) — except issue-based plans in agent-workflow-enabled repos, which dispatch via the issue body + `ai-implement` label (`/gh:implement`) instead. Pairs with the [`/subagent-driven`](https://github.com/freaxnx01/agent-workflow/blob/main/commands/subagent-driven.md) command for explicit re-assertion. |
+| [`scope-boundary.md`](scope-boundary.md) | Default | Keeps sessions from drifting: state scope up front, treat incidental findings as discoveries to capture (not auto-tasks), ask before expanding scope, and cap open threads at two. |
+| [`response-formatting.md`](response-formatting.md) | Opt-in | Layout rules for answers: bold key terms, open with a `TL;DR:` line past two sentences and repeat it as the closing line once the answer is long enough to scroll, turn comma-separated runs into one-per-line bullets, and blank-line-separate list items. |
+| [`german-correspondence.md`](german-correspondence.md) | Opt-in | German writing conventions: capitalize the address pronouns (`Du`/`Dir`/`Dein…`, `Ihr`/`Euch`/`Euer…`) except in quoted foreign text, and always write real umlauts (`ä ö ü`) rather than `ae oe ue`. Explains why a companion "named HTML entities for Outlook" rule is the same rule encoded for Word, not an exception. |
+| [`email-style.md`](email-style.md) | Opt-in | Mail drafts open with a `TL;DR:` block carrying the actual conclusion, then stay short — the mail holds the conclusion and the asks, not the derivation; detail is held back (no offer line), not pasted in. |
+| [`temp-files.md`](temp-files.md) | Default | Throwaway files go in the session scratchpad or the OS temp dir, not a hand-picked fixed folder like `C:\Temp`; a shared folder only when another identity (app pool, service, elevated process) must read it, in a per-task subfolder; clean up before finishing. |
+| [`decision-interview.md`](decision-interview.md) | Default | Decisions Claude needs from you are asked as a structured interview (`AskUserQuestion`) with concrete options and the recommendation marked — never left as open questions buried in the answer. Action items stay with `task-checklist.md`. |
 
-> `README.md` (this file) is **not** `@`-imported — the installer skips it. Any
-> other `*.md` dropped into this directory **is** imported automatically the
-> next time the installer runs, no code change required.
+> `README.md` (this file) is **not** `@`-imported — the installer skips it. A new
+> `*.md` dropped into this directory is **opt-in** until it is listed in
+> [`defaults.txt`](defaults.txt).
 >
 > Looking for **slash commands** (`/loose-ends`, `/clear-check`, `/handoff`,
 > `/pickup`, `/subagent-driven`)? As of 2026-07-21 every command lives in
 > [agent-workflow](https://github.com/freaxnx01/agent-workflow)`/commands/`,
 > installed as copies by this repo's bootstrap — not `@`-imported. The
 > `handoff-resume` hook moved with them.
+
+## Opting in
+
+The **Default** partials above are listed in [`defaults.txt`](defaults.txt) and are
+installed on every machine. The **Opt-in** ones are personal preferences, so they
+load only where you ask for them — name them in
+
+```text
+~/.claude/agent-workflow-partials.conf
+```
+
+one per line. The `.md` suffix is optional, `#` starts a comment, and blank lines
+and surrounding whitespace are ignored:
+
+```text
+# ~/.claude/agent-workflow-partials.conf
+german-correspondence
+email-style
+```
+
+The installer reads that file on every run, so `bootstrap.sh` and
+`/update-commands` keep your selection without any flags. No file means defaults
+only; a name that isn't a partial fails the install and is printed, rather than
+being skipped silently. There is no way to opt **out** of a default.
+
+Hand-written `@`-lines are not a second route in — the installer sweeps them into
+its managed block on every run, so the conf file is the only durable selection.
 
 ## Setup in a new environment
 

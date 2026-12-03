@@ -4444,24 +4444,27 @@ section "setup/link-partials.sh"
 
 LINK_PARTIALS="$ROOT/setup/link-partials.sh"
 
-# Fresh machine: empty HOME -> block created, all three partials imported.
+# shellcheck disable=SC2088  # literal ~ — these are the @-import paths as written
+#                              into CLAUDE.md, not a path the test resolves.
+LP_P="@~/repos/github/freaxnx01/public/agent-workflow/partials"
+
+# Fresh machine: empty HOME -> the five factory defaults only, no conf written.
 lp_home1="$(mktemp -d)"
 env HOME="$lp_home1" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
 lp_md1="$(cat "$lp_home1/.claude/CLAUDE.md")"
 assert_contains "$lp_md1" \
   "<!-- BEGIN provisioned:claude-partials (managed by setup/link-partials.sh) -->" \
   "fresh HOME -> managed block created"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
-  "fresh HOME -> task-checklist imported"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/skill-authoring.md" \
-  "fresh HOME -> skill-authoring imported"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/subagent-driven-default.md" \
-  "fresh HOME -> subagent-driven-default imported"
+for d in decision-interview scope-boundary skill-authoring subagent-driven-default temp-files; do
+  assert_contains "$lp_md1" "$LP_P/$d.md" "fresh HOME -> default $d imported"
+done
+for o in email-style german-correspondence response-formatting task-checklist; do
+  assert_not_contains "$lp_md1" "$LP_P/$o.md" "fresh HOME -> opt-in $o NOT imported"
+done
 assert_not_contains "$lp_md1" "partials/README.md" \
   "fresh HOME -> README.md is not imported"
+assert_equals "$([ -e "$lp_home1/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "fresh HOME -> no conf file written"
 
 # Idempotency: two consecutive runs leave CLAUDE.md byte-identical.
 cp "$lp_home1/.claude/CLAUDE.md" "$lp_home1/snapshot"
@@ -4503,7 +4506,7 @@ assert_not_contains "$lp_md2" "00-claude-partials.sh" \
 assert_equals "$(grep -c 'BEGIN provisioned:claude-partials' "$lp_home2/.claude/CLAUDE.md")" "1" \
   "migration -> exactly one managed block"
 assert_contains "$lp_md2" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
+  "@~/repos/github/freaxnx01/public/agent-workflow/partials/skill-authoring.md" \
   "migration -> new paths present"
 
 # Non-destructive: unrelated user content survives, order preserved.
@@ -4523,6 +4526,54 @@ cp "$LINK_PARTIALS" "$lp_scratch/setup/link-partials.sh"
 lp_home3="$(mktemp -d)"
 lp_ec="$(run_capture_ec env HOME="$lp_home3" bash "$lp_scratch/setup/link-partials.sh" --no-sync)"
 assert_equals "$lp_ec" "1" "empty partials/ -> hard fail, not silent success"
+
+# Opt-in via the conf file. One file exercises every tolerated bit of the format:
+# a comment, a blank line, CRLF endings (edited on Windows), a name with the .md
+# suffix and surrounding whitespace, a duplicate, and a default listed again.
+lp_home4="$(mktemp -d)"; mkdir -p "$lp_home4/.claude"
+printf '# my picks\r\n\r\ngerman-correspondence\r\n  email-style.md  \r\ngerman-correspondence\r\nscope-boundary\r\n' \
+  > "$lp_home4/.claude/agent-workflow-partials.conf"
+env HOME="$lp_home4" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+lp_md4="$(cat "$lp_home4/.claude/CLAUDE.md")"
+assert_contains "$lp_md4" "$LP_P/german-correspondence.md" "conf -> opt-in added (CRLF tolerated)"
+assert_contains "$lp_md4" "$LP_P/email-style.md" "conf -> name with .md + whitespace accepted"
+assert_not_contains "$lp_md4" "$LP_P/task-checklist.md" "conf -> unlisted opt-in stays out"
+assert_equals "$(grep -c 'partials/german-correspondence.md' "$lp_home4/.claude/CLAUDE.md")" "1" \
+  "conf -> duplicate entry imported once"
+assert_equals "$(grep -c 'partials/scope-boundary.md' "$lp_home4/.claude/CLAUDE.md")" "1" \
+  "conf -> default listed in conf imported once"
+
+# A name that isn't a partial is a typo, not something to skip quietly. README is
+# documentation, so it counts as unknown too. Fail before CLAUDE.md is written.
+for bad in no-such-partial README; do
+  lp_home5="$(mktemp -d)"; mkdir -p "$lp_home5/.claude"
+  printf 'keep me\n' > "$lp_home5/.claude/CLAUDE.md"
+  printf '%s\n' "$bad" > "$lp_home5/.claude/agent-workflow-partials.conf"
+  lp_err="$(env HOME="$lp_home5" bash "$LINK_PARTIALS" --no-sync 2>&1 >/dev/null || true)"
+  lp_ec5="$(run_capture_ec env HOME="$lp_home5" bash "$LINK_PARTIALS" --no-sync)"
+  assert_equals "$lp_ec5" "1" "conf names '$bad' -> exit 1"
+  assert_contains "$lp_err" "unknown partial in" "conf names '$bad' -> error says unknown partial"
+  assert_contains "$lp_err" "$bad" "conf names '$bad' -> error names it"
+  assert_equals "$(cat "$lp_home5/.claude/CLAUDE.md")" "keep me" "conf names '$bad' -> CLAUDE.md untouched"
+done
+
+# Idempotency with a conf present.
+cp "$lp_home4/.claude/CLAUDE.md" "$lp_home4/snapshot"
+env HOME="$lp_home4" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+assert_equals "$(diff -q "$lp_home4/snapshot" "$lp_home4/.claude/CLAUDE.md" >/dev/null && echo same || echo diff)" \
+  "same" "re-run with conf is byte-idempotent"
+
+# Manifest guards, against a scratch repo copy: defaults.txt missing entirely, and
+# one naming a partial that isn't there.
+lp_s2="$(mktemp -d)"; mkdir -p "$lp_s2/setup" "$lp_s2/partials"
+cp "$LINK_PARTIALS" "$lp_s2/setup/link-partials.sh"
+printf 'x\n' > "$lp_s2/partials/scope-boundary.md"
+assert_equals "$(run_capture_ec env HOME="$(mktemp -d)" bash "$lp_s2/setup/link-partials.sh" --no-sync)" "1" \
+  "defaults.txt missing -> exit 1"
+printf 'scope-boundary\nghost\n' > "$lp_s2/partials/defaults.txt"
+lp_err2="$(env HOME="$(mktemp -d)" bash "$lp_s2/setup/link-partials.sh" --no-sync 2>&1 >/dev/null || true)"
+assert_contains "$lp_err2" "defaults.txt names a missing partial: ghost" \
+  "defaults.txt names missing file -> named"
 
 # --- setup/link-commands.sh --------------------------------------------------
 
@@ -4610,7 +4661,7 @@ assert_contains "$bs_out" "normalizing" "bootstrap -> link-partials step ran"
 assert_contains "$bs_out" "installing hooks" "bootstrap -> link-hooks step ran"
 assert_contains "$bs_out" "installing agent-workflow skills" "bootstrap -> link-skills step ran"
 assert_contains "$(cat "$bs_home/.claude/CLAUDE.md")" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
+  "@~/repos/github/freaxnx01/public/agent-workflow/partials/subagent-driven-default.md" \
   "bootstrap -> partials landed in CLAUDE.md"
 
 # Argument passthrough: --link must survive bootstrap -> link-commands.sh and

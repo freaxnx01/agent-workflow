@@ -4,6 +4,13 @@
 # Install agent-workflow's CLAUDE.md partials by @-importing them into the
 # user-level ~/.claude/CLAUDE.md.
 #
+# Two groups. The factory defaults, listed in partials/defaults.txt, are
+# installed on every machine. Every other partials/*.md is opt-in: it loads only
+# where ~/.claude/agent-workflow-partials.conf names it, so a partial added to
+# the repo later stays off until it is deliberately made a default. The conf file
+# is read on every run, which is what lets bootstrap.sh and /update-commands keep
+# a machine's selection without carrying flags.
+#
 # Idempotent: re-running rewrites the marker block in place, byte-for-byte.
 # All unrelated user content is preserved verbatim and in order.
 #
@@ -26,6 +33,7 @@ set -euo pipefail
 REPO_URL="https://github.com/freaxnx01/agent-workflow.git"
 REPO_DIR="$HOME/repos/github/freaxnx01/public/agent-workflow"
 CLAUDE_MD="$HOME/.claude/CLAUDE.md"
+CONF_FILE="$HOME/.claude/agent-workflow-partials.conf"
 
 # Emitted with a literal ~ so Claude resolves it on whatever machine you're on
 # (WSL2/Linux and Windows both expand ~ to the home dir). Never $HOME-expanded.
@@ -68,18 +76,64 @@ else
   SRC_DIR="$REPO_DIR/partials"
 fi
 
-# 3) Enumerate the partials to import. README.md documents the surface and is not
-#    an instruction fragment, so it is excluded -- same convention as
-#    link-commands.sh. Sorted for a deterministic, byte-idempotent block.
-mapfile -t partial_files < <(find "$SRC_DIR" -maxdepth 1 -type f -name '*.md' ! -name 'README.md' | sort)
-if [ ${#partial_files[@]} -eq 0 ]; then
-  echo "✗ no partials found in $SRC_DIR" >&2
+# Shared list-file format for defaults.txt and the user's conf: one name per line,
+# the .md suffix optional, "#" starts a comment, blank lines and surrounding
+# whitespace ignored. CR is stripped because the conf may be edited on Windows --
+# a trailing CR would otherwise make every name unknown.
+read_name_list() {
+  awk '{
+    gsub(/\r/, "")
+    sub(/#.*/, "")
+    gsub(/^[ \t]+|[ \t]+$/, "")
+    if ($0 == "") next
+    sub(/\.md$/, "")
+    print
+  }' "$1"
+}
+
+# README.md documents the surface and is not an instruction fragment, so it is
+# never importable -- same convention as link-commands.sh.
+is_partial() {
+  [ "$1" != "README" ] && [ -f "$SRC_DIR/$1.md" ]
+}
+
+# 3) Resolve which partials to import -- the factory defaults from the in-repo
+#    manifest, plus whatever this machine opted into -- BEFORE touching CLAUDE.md,
+#    so a typo in either list leaves the file exactly as it was.
+if [ ! -f "$SRC_DIR/defaults.txt" ]; then
+  echo "✗ missing or empty $SRC_DIR/defaults.txt" >&2
   exit 1
 fi
+mapfile -t DEFAULTS < <(read_name_list "$SRC_DIR/defaults.txt")
+if [ ${#DEFAULTS[@]} -eq 0 ]; then
+  echo "✗ missing or empty $SRC_DIR/defaults.txt" >&2
+  exit 1
+fi
+for name in "${DEFAULTS[@]}"; do
+  if ! is_partial "$name"; then
+    echo "✗ defaults.txt names a missing partial: $name" >&2
+    exit 1
+  fi
+done
+
+conf_names=()
+if [ -f "$CONF_FILE" ]; then
+  mapfile -t conf_names < <(read_name_list "$CONF_FILE")
+  for name in "${conf_names[@]}"; do
+    if ! is_partial "$name"; then
+      echo "✗ unknown partial in $CONF_FILE: $name" >&2
+      exit 1
+    fi
+  done
+fi
+
+# sort -u: a name listed twice, or a default also listed in the conf, yields
+# exactly one @-line. Sorted for a deterministic, byte-idempotent block.
+mapfile -t SELECTED < <(printf '%s\n' "${DEFAULTS[@]}" "${conf_names[@]}" | sort -u)
 
 PARTIALS=()
-for f in "${partial_files[@]}"; do
-  PARTIALS+=("$CANON/$(basename "$f")")
+for name in "${SELECTED[@]}"; do
+  PARTIALS+=("$CANON/$name.md")
 done
 
 # 4) Make sure ~/.claude/CLAUDE.md exists.
