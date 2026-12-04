@@ -30,6 +30,7 @@ function fakeQuery(messages, { throwAt } = {}) {
 
 function harness(messages, opts = {}, env = ENV) {
   const writes = {};
+  const emitted = [];
   const query = fakeQuery(messages, opts);
   const deps = {
     query,
@@ -38,8 +39,9 @@ function harness(messages, opts = {}, env = ENV) {
     writeFile: async (p, data) => { writes[p] = data; },
     readPrompt: async () => "do the thing",
     log: () => {},
+    emit: (line) => { emitted.push(line); },
   };
-  return { deps, query, writes };
+  return { deps, query, writes, emitted };
 }
 
 test("query options mirror the env", async () => {
@@ -69,6 +71,14 @@ test("all messages land in OUTPUT_FILE as one JSON array", async () => {
   const { deps, writes } = harness([init, asst, SUCCESS]);
   assert.equal(await run(deps), 0);
   assert.deepEqual(JSON.parse(writes["/t/out.json"]), [init, asst, SUCCESS]);
+});
+
+test("every message is emitted in order as one JSON line", async () => {
+  const init = { type: "system", subtype: "init" };
+  const asst = { type: "assistant", message: { content: [] } };
+  const { deps, emitted } = harness([init, asst, SUCCESS]);
+  await run(deps);
+  assert.deepEqual(emitted, [init, asst, SUCCESS].map((m) => JSON.stringify(m) + "\n"));
 });
 
 test("exit 1 on is_error: true", async () => {

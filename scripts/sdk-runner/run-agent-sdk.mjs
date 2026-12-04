@@ -8,6 +8,9 @@
 // log shape (one JSON array of every message), so the adapt step, artifact
 // upload, gate and cost report work unchanged.
 //
+// Every message is also streamed live to stdout as one JSON line, so the
+// step log shows progress while the agent runs.
+//
 // Env: PROMPT_FILE MODEL MAX_TURNS ALLOWED_TOOLS OUTPUT_FILE. The SDK reads
 // ANTHROPIC_API_KEY itself. Runs in the current directory.
 //
@@ -25,6 +28,7 @@ export async function run({
   cwd = process.cwd(),
   writeFile = fsWriteFile,
   readPrompt = (p) => readFile(p, "utf8"),
+  emit = (line) => process.stdout.write(line),
   log = (msg) => console.error(`run-agent-sdk: ${msg}`),
 }) {
   const messages = [];
@@ -67,7 +71,10 @@ export async function run({
         systemPrompt: { type: "preset", preset: "claude_code" },
       },
     });
-    for await (const message of stream) messages.push(message);
+    for await (const message of stream) {
+      messages.push(message);
+      emit(JSON.stringify(message) + "\n");
+    }
   } catch (err) {
     log(`query failed: ${err?.message ?? err}`);
   } finally {
