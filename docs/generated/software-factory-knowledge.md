@@ -5302,7 +5302,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@3aeaa62)
+# FILE: bridge/README.md (@84f117f)
 
 # bridge
 
@@ -5509,7 +5509,7 @@ bridge doctor       # verify
 
 - The shim source line so `bridge` becomes a shell function (needed for `open`/`sessions attach` to actually `cd`/`exec`).
 - `source <(bridge completion bash)` for tab-completion.
-- The meta-augmenter source line so `bridge nextgen<TAB>` expands to `ArchiveRestApiNextGen` (basename substring, plus description/topic keywords from `repo-meta.json`). Cobra's primary completion can't do this — its `compgen` filter drops non-prefix-matching suggestions.
+- The meta-augmenter source line so `bridge nextgen<TAB>` expands to `ArchiveServiceNextGen` (basename substring, plus description/topic keywords from `repo-meta.json`). Cobra's primary completion can't do this — its `compgen` filter drops non-prefix-matching suggestions.
 - With `--agent`: `export BRIDGE_DEFAULT_AGENT=<name>` so `bridge <repo>` auto-launches the agent in tmux.
 - With `--agent-args`: `export BRIDGE_DEFAULT_AGENT_ARGS="..."` — flags appended to the agent's argv at launch.
 - With `--alias=br,brg`: a `complete -F __start_bridge <name>` line per alias (guarded by `declare -F`), so `br <repo><TAB>` inherits bridge's completion. Cobra registers completion under `bridge` only, so wrappers/aliases need this explicit binding.
