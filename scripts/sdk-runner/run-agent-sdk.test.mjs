@@ -1,0 +1,139 @@
+// Unit tests for run-agent-sdk.mjs (#752). A fake query() stands in for the
+// SDK, so these run without node_modules and without network.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { run } from "./run-agent-sdk.mjs";
+
+const ENV = {
+  PROMPT_FILE: "/w/prompt.md",
+  MODEL: "claude-opus-5-5",
+  MAX_TURNS: "40",
+  ALLOWED_TOOLS: "Edit,Write,Read,Glob,Grep,MultiEdit,TodoWrite,Bash",
+  OUTPUT_FILE: "/t/out.json",
+};
+const SUCCESS = { type: "result", subtype: "success", is_error: false, total_cost_usd: 0.02 };
+
+function fakeQuery(messages, { throwAt } = {}) {
+  const calls = [];
+  const query = (args) => {
+    calls.push(args);
+    return (async function* () {
+      for (let i = 0; i <= messages.length; i++) {
+        if (i === throwAt) throw new Error("boom");
+        if (i < messages.length) yield messages[i];
+      }
+    })();
+  };
+  query.calls = calls;
+  return query;
+}
+
+function harness(messages, opts = {}, env = ENV) {
+  const writes = {};
+  const query = fakeQuery(messages, opts);
+  const deps = {
+    query,
+    env,
+    cwd: "/w",
+    writeFile: async (p, data) => { writes[p] = data; },
+    readPrompt: async () => "do the thing",
+    log: () => {},
+  };
+  return { deps, query, writes };
+}
+
+test("query options mirror the env", async () => {
+  const { deps, query } = harness([SUCCESS]);
+  await run(deps);
+  assert.equal(query.calls.length, 1);
+  const { prompt, options } = query.calls[0];
+  assert.equal(prompt, "do the thing");
+  assert.equal(options.model, "claude-opus-5-5");
+  assert.equal(options.maxTurns, 40);
+  assert.deepEqual(options.allowedTools,
+    ["Edit", "Write", "Read", "Glob", "Grep", "MultiEdit", "TodoWrite", "Bash"]);
+  assert.equal(options.cwd, "/w");
+  assert.deepEqual(options.settingSources, ["project"]);
+  assert.deepEqual(options.systemPrompt, { type: "preset", preset: "claude_code" });
+});
+
+test("allowedTools split drops spaces and empty entries", async () => {
+  const { deps, query } = harness([SUCCESS], {}, { ...ENV, ALLOWED_TOOLS: "Edit, Read," });
+  await run(deps);
+  assert.deepEqual(query.calls[0].options.allowedTools, ["Edit", "Read"]);
+});
+
+test("all messages land in OUTPUT_FILE as one JSON array", async () => {
+  const init = { type: "system", subtype: "init", apiKeySource: "ANTHROPIC_API_KEY" };
+  const asst = { type: "assistant", message: { content: [] } };
+  const { deps, writes } = harness([init, asst, SUCCESS]);
+  assert.equal(await run(deps), 0);
+  assert.deepEqual(JSON.parse(writes["/t/out.json"]), [init, asst, SUCCESS]);
+});
+
+test("exit 1 on is_error: true", async () => {
+  const { deps } = harness([{ ...SUCCESS, is_error: true }]);
+  assert.equal(await run(deps), 1);
+});
+
+test("exit 1 on a non-success subtype", async () => {
+  const { deps } = harness([{ type: "result", subtype: "error_max_turns", is_error: false }]);
+  assert.equal(await run(deps), 1);
+});
+
+test("exit 1 when no result message arrives", async () => {
+  const { deps } = harness([{ type: "assistant", message: { content: [] } }]);
+  assert.equal(await run(deps), 1);
+});
+
+test("last result wins", async () => {
+  const { deps } = harness([SUCCESS, { type: "result", subtype: "error_during_execution", is_error: true }]);
+  assert.equal(await run(deps), 1);
+});
+
+test("log is written when query throws mid-stream", async () => {
+  const init = { type: "system", subtype: "init" };
+  const { deps, writes } = harness([init, SUCCESS], { throwAt: 1 });
+  assert.equal(await run(deps), 1);
+  assert.deepEqual(JSON.parse(writes["/t/out.json"]), [init]);
+});
+
+test("throws before first message: [] is written, exit 1", async () => {
+  const { deps, writes } = harness([SUCCESS], { throwAt: 0 });
+  assert.equal(await run(deps), 1);
+  assert.deepEqual(JSON.parse(writes["/t/out.json"]), []);
+});
+
+for (const key of ["PROMPT_FILE", "MODEL", "MAX_TURNS", "ALLOWED_TOOLS"]) {
+  test(`exit 2 when ${key} is missing, query never called`, async () => {
+    const env = { ...ENV };
+    delete env[key];
+    const { deps, query, writes } = harness([SUCCESS], {}, env);
+    assert.equal(await run(deps), 2);
+    assert.equal(query.calls.length, 0);
+    assert.deepEqual(JSON.parse(writes["/t/out.json"]), []);
+  });
+}
+
+test("exit 2 when OUTPUT_FILE is missing", async () => {
+  const env = { ...ENV };
+  delete env.OUTPUT_FILE;
+  const { deps, query } = harness([SUCCESS], {}, env);
+  assert.equal(await run(deps), 2);
+  assert.equal(query.calls.length, 0);
+});
+
+for (const bad of ["abc", "0", "-3", ""]) {
+  test(`MAX_TURNS invalid (${JSON.stringify(bad)}): exit 2`, async () => {
+    const { deps, query } = harness([SUCCESS], {}, { ...ENV, MAX_TURNS: bad });
+    assert.equal(await run(deps), 2);
+    assert.equal(query.calls.length, 0);
+  });
+}
+
+test("exit 2 when the prompt file cannot be read", async () => {
+  const { deps, query } = harness([SUCCESS]);
+  deps.readPrompt = async () => { throw new Error("ENOENT"); };
+  assert.equal(await run(deps), 2);
+  assert.equal(query.calls.length, 0);
+});

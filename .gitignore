@@ -13,6 +13,9 @@ docs/private/
 __pycache__/
 *.pyc
 
+# Agent SDK runner dependencies, installed by `npm ci` in the implement job (#752)
+scripts/sdk-runner/node_modules/
+
 # .NET build/metrics/mutation artifacts from the gate-test fixtures.
 # (Fixtures under gate-tests/ are compiled only by gate-selftest.yml.)
 gate-tests/**/bin/
