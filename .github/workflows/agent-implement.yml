@@ -325,9 +325,10 @@ on:
         description: |
           Anthropic API key from the Console organization linked to the Max
           subscription (#540). Optional. When set, the Claude implement step
-          authenticates with it instead of CLAUDE_CODE_OAUTH_TOKEN, so the run
-          is billed to the organization's API credit, not the subscription
-          limit. Review and self-fix stay on CLAUDE_CODE_OAUTH_TOKEN.
+          runs through the Claude Agent SDK, which the Max plan's monthly API
+          credit covers (Claude Code is not), instead of
+          claude-code-base-action (#540, #752). Review and self-fix stay on
+          CLAUDE_CODE_OAUTH_TOKEN.
         required: false
       OPENROUTER_API_KEY:
         description: |
@@ -908,6 +909,7 @@ jobs:
           node-version: '22'
 
       - name: Install Agent SDK
+        timeout-minutes: 5
         # Separate from the run step on purpose: install scripts never see
         # ANTHROPIC_API_KEY or GH_TOKEN. Versions come from the committed
         # lockfile only.
