@@ -8,8 +8,10 @@
 // log shape (one JSON array of every message), so the adapt step, artifact
 // upload, gate and cost report work unchanged.
 //
-// Every message is also streamed live to stdout as one JSON line, so the
-// step log shows progress while the agent runs.
+// stdout gets only a sanitized summary, like the base action without
+// show_full_output: one line for init and one for the result, nothing for
+// other messages. Tool inputs/outputs would otherwise leak file contents into
+// the public Actions step log. The full log lives only in OUTPUT_FILE.
 //
 // Env: PROMPT_FILE MODEL MAX_TURNS ALLOWED_TOOLS OUTPUT_FILE. The SDK reads
 // ANTHROPIC_API_KEY itself. Runs in the current directory.
@@ -21,6 +23,31 @@ import { readFile, writeFile as fsWriteFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 
 const REQUIRED = ["PROMPT_FILE", "MODEL", "MAX_TURNS", "ALLOWED_TOOLS", "OUTPUT_FILE"];
+
+// Sanitized log line for a message, or null to print nothing. Mirrors
+// claude-code-base-action's sanitizeSdkOutput without show_full_output.
+export function summarizeForLog(message) {
+  if (message?.type === "system" && message.subtype === "init") {
+    return {
+      type: "system",
+      subtype: "init",
+      message: "Claude Code initialized",
+      model: message.model ?? "unknown",
+    };
+  }
+  if (message?.type === "result") {
+    return {
+      type: "result",
+      subtype: message.subtype,
+      is_error: message.is_error,
+      duration_ms: message.duration_ms,
+      num_turns: message.num_turns,
+      total_cost_usd: message.total_cost_usd,
+      permission_denials_count: message.permission_denials?.length ?? 0,
+    };
+  }
+  return null;
+}
 
 export async function run({
   query,
@@ -73,7 +100,8 @@ export async function run({
     });
     for await (const message of stream) {
       messages.push(message);
-      emit(JSON.stringify(message) + "\n");
+      const summary = summarizeForLog(message);
+      if (summary) emit(JSON.stringify(summary) + "\n");
     }
   } catch (err) {
     log(`query failed: ${err?.message ?? err}`);
