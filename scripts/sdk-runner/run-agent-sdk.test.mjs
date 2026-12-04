@@ -2,7 +2,7 @@
 // SDK, so these run without node_modules and without network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { run } from "./run-agent-sdk.mjs";
+import { run, summarizeForLog } from "./run-agent-sdk.mjs";
 
 const ENV = {
   PROMPT_FILE: "/w/prompt.md",
@@ -73,12 +73,57 @@ test("all messages land in OUTPUT_FILE as one JSON array", async () => {
   assert.deepEqual(JSON.parse(writes["/t/out.json"]), [init, asst, SUCCESS]);
 });
 
-test("every message is emitted in order as one JSON line", async () => {
-  const init = { type: "system", subtype: "init" };
-  const asst = { type: "assistant", message: { content: [] } };
-  const { deps, emitted } = harness([init, asst, SUCCESS]);
+test("assistant, user and tool messages emit nothing", async () => {
+  const msgs = [
+    { type: "assistant", message: { content: [{ type: "tool_use", input: { command: "cat secret" } }] } },
+    { type: "user", message: { content: [{ type: "tool_result", content: "SECRET FILE BODY" }] } },
+    { type: "tool_progress", tool_name: "Bash" },
+  ];
+  const { deps, emitted } = harness(msgs);
   await run(deps);
-  assert.deepEqual(emitted, [init, asst, SUCCESS].map((m) => JSON.stringify(m) + "\n"));
+  assert.deepEqual(emitted, []);
+});
+
+test("init emits only the sanitized summary with the model", async () => {
+  const init = { type: "system", subtype: "init", model: "claude-opus-5-5", cwd: "/w", tools: ["Bash"] };
+  const { deps, emitted } = harness([init]);
+  await run(deps);
+  assert.deepEqual(emitted, [JSON.stringify(
+    { type: "system", subtype: "init", message: "Claude Code initialized", model: "claude-opus-5-5" }) + "\n"]);
+});
+
+test("init without a model reports unknown", () => {
+  assert.equal(summarizeForLog({ type: "system", subtype: "init" }).model, "unknown");
+});
+
+test("result emits the summary fields and no result text", async () => {
+  const res = {
+    type: "result", subtype: "success", is_error: false, duration_ms: 1234, num_turns: 7,
+    total_cost_usd: 0.02, result: "LEAKY FINAL TEXT", permission_denials: [{}, {}],
+    modelUsage: { x: 1 },
+  };
+  const { deps, emitted } = harness([res]);
+  await run(deps);
+  assert.equal(emitted.length, 1);
+  const out = JSON.parse(emitted[0]);
+  assert.deepEqual(out, {
+    type: "result", subtype: "success", is_error: false, duration_ms: 1234, num_turns: 7,
+    total_cost_usd: 0.02, permission_denials_count: 2,
+  });
+  assert.ok(!("result" in out));
+  assert.ok(!emitted[0].includes("LEAKY"));
+});
+
+test("result without permission_denials counts 0", () => {
+  assert.equal(summarizeForLog(SUCCESS).permission_denials_count, 0);
+});
+
+test("OUTPUT_FILE still holds the full messages despite the sanitized log", async () => {
+  const asst = { type: "assistant", message: { content: [{ type: "text", text: "full" }] } };
+  const res = { ...SUCCESS, result: "full text" };
+  const { deps, writes } = harness([asst, res]);
+  await run(deps);
+  assert.deepEqual(JSON.parse(writes["/t/out.json"]), [asst, res]);
 });
 
 test("exit 1 on is_error: true", async () => {
