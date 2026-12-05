@@ -2,7 +2,7 @@
 // SDK, so these run without node_modules and without network.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { run, summarizeForLog } from "./run-agent-sdk.mjs";
+import { run, summarizeForLog, parseSettingSources, isBillingRefusal } from "./run-agent-sdk.mjs";
 
 const ENV = {
   PROMPT_FILE: "/w/prompt.md",
@@ -191,4 +191,67 @@ test("exit 2 when the prompt file cannot be read", async () => {
   deps.readPrompt = async () => { throw new Error("ENOENT"); };
   assert.equal(await run(deps), 2);
   assert.equal(query.calls.length, 0);
+});
+
+test("SETTING_SOURCES unset keeps the implement default", async () => {
+  const { deps, query } = harness([SUCCESS]);
+  await run(deps);
+  assert.deepEqual(query.calls[0].options.settingSources, ["project"]);
+});
+
+test("SETTING_SOURCES selects the listed sources", async () => {
+  const { deps, query } = harness([SUCCESS], {}, { ...ENV, SETTING_SOURCES: "user,project,local" });
+  assert.equal(await run(deps), 0);
+  assert.deepEqual(query.calls[0].options.settingSources, ["user", "project", "local"]);
+});
+
+test("an unknown SETTING_SOURCES token is bad configuration", async () => {
+  const { deps, query, writes } = harness([SUCCESS], {}, { ...ENV, SETTING_SOURCES: "user,bogus" });
+  assert.equal(await run(deps), 2);
+  assert.equal(query.calls.length, 0);
+  assert.equal(writes["/t/out.json"], "[]");
+});
+
+test("parseSettingSources", () => {
+  assert.deepEqual(parseSettingSources(undefined), ["project"]);
+  assert.deepEqual(parseSettingSources(""), ["project"]);
+  assert.deepEqual(parseSettingSources(" user , local "), ["user", "local"]);
+  assert.equal(parseSettingSources("project,cloud"), null);
+});
+
+test("a billing_error assistant message exits 75", async () => {
+  const msgs = [
+    { type: "assistant", error: "billing_error", message: { content: [] } },
+    { type: "result", subtype: "success", is_error: true, result: "API Error: 400" },
+  ];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 75);
+});
+
+test("a usage-limit error result exits 75", async () => {
+  const msgs = [{ type: "result", subtype: "success", is_error: true,
+    result: "API Error: 400 You have reached your specified API usage limits." }];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 75);
+});
+
+test("a low credit balance error result exits 75", async () => {
+  const msgs = [{ type: "result", subtype: "success", is_error: true,
+    result: "Credit balance is too low" }];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 75);
+});
+
+test("a successful result mentioning usage limits is still success", async () => {
+  const msgs = [{ type: "result", subtype: "success", is_error: false,
+    result: "Documented the API usage limits behaviour." }];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 0);
+  assert.equal(isBillingRefusal(msgs), false);
+});
+
+test("an ordinary error result still exits 1", async () => {
+  const msgs = [{ type: "result", subtype: "error_during_execution", is_error: true, result: "boom" }];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 1);
 });
