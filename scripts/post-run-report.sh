@@ -409,8 +409,8 @@ if [[ -n "$MODEL" || -n "$AGENT" ]]; then
     false) MODEL_AGENT_LINE+=" · **Plan:** none" ;;
   esac
   case "$AGENT:$HAS_API_KEY" in
-    claude:true)         MODEL_AGENT_LINE+=" · **Billing:** API key" ;;
-    claude:false)        MODEL_AGENT_LINE+=" · **Billing:** subscription" ;;
+    claude:true)                      MODEL_AGENT_LINE+=" · **Billing:** API key" ;;
+    claude:false)                     MODEL_AGENT_LINE+=" · **Billing:** subscription" ;;
     opencode:true|opencode:false) MODEL_AGENT_LINE+=" · **Billing:** OpenRouter" ;;
   esac
 fi
