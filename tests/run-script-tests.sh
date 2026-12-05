@@ -4171,6 +4171,7 @@ assert_not_contains "$out" '**Billing:**' "opencode, HAS_API_KEY unset → no Bi
 # implement job's trusted outputs, above the post-agent "Evidence" group.
 WF751="$ROOT/.github/workflows/agent-implement.yml"
 out751="$(awk '/^      has-plan: /{p=1} /# Evidence: produced after the agent ran/{p=0} p' "$WF751")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
 assert_contains "$out751" 'has-api-key:         ${{ steps.api_key.outputs.has-api-key }}' \
   "has-api-key is a trusted implement-job output (#751)"
 
