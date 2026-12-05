@@ -6,6 +6,7 @@
 # Reads the autopilot config and sets:
 #   AUTOPILOT_MAX_PER_RUN     global cap on issues enriched per run (default 3)
 #   AUTOPILOT_ENRICH_TIMEOUT  per-issue timeout in seconds (default 1800)
+#   AUTOPILOT_ENRICH_RUNTIME  cli (default, claude --print) or sdk (the Agent SDK, #758)
 #   AUTOPILOT_REPOS           array of allowlisted owner/name repos (repo= and
 #                             enrich= alike, in file order)
 #   AUTOPILOT_GATES           assoc array, owner/name -> its test-gate workflow file
@@ -71,6 +72,8 @@ load_autopilot_config() {
 
   AUTOPILOT_MAX_PER_RUN=3
   AUTOPILOT_ENRICH_TIMEOUT=1800
+  # shellcheck disable=SC2034  # consumed by the caller after sourcing, not in this file
+  AUTOPILOT_ENRICH_RUNTIME=cli
   AUTOPILOT_REPOS=()
   # A bare `declare -A` here would be local to this function and vanish the
   # moment it returns — `-g` is what makes it survive back to the caller that
@@ -124,6 +127,14 @@ load_autopilot_config() {
         fi
         # shellcheck disable=SC2034  # consumed by the caller after sourcing, not in this file
         AUTOPILOT_ENRICH_TIMEOUT="$value"
+        ;;
+      enrich_runtime)
+        if [[ "$value" != cli && "$value" != sdk ]]; then
+          printf 'error: %s:%d: enrich_runtime must be cli or sdk: %s\n' "$file" "$lineno" "$value" >&2
+          return 1
+        fi
+        # shellcheck disable=SC2034  # consumed by the caller after sourcing, not in this file
+        AUTOPILOT_ENRICH_RUNTIME="$value"
         ;;
       repo)
         if [[ "$value" != *:* ]]; then
