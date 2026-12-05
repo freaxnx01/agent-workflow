@@ -470,6 +470,7 @@ jobs:
       # Trusted: every step above finished before the first agent step (#535).
       max-turns:           ${{ steps.triage_turns.outputs.turns }}
       has-plan:            ${{ steps.issue.outputs.has-plan }}
+      has-api-key:         ${{ steps.api_key.outputs.has-api-key }}
       attempt:             ${{ steps.attempt_cap.outputs.attempt }}
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
       # Evidence: produced after the agent ran, re-validated by implement_gate.
@@ -1599,6 +1600,8 @@ jobs:
           CHECKS_RUNNABLE: ${{ steps.pr_checks.outputs.checks-runnable }}
           CHECKS_BLOCKED_REASON: ${{ steps.pr_checks.outputs.checks-blocked-reason }}
           HAS_PLAN: ${{ needs.implement.outputs.has-plan }}
+          # #751: trusted pre-agent output; names the billing source in the report.
+          HAS_API_KEY: ${{ needs.implement.outputs.has-api-key }}
           PLAN_COVERAGE: ${{ steps.plan_coverage.outputs.coverage }}
           MISSING_TASKS: ${{ steps.plan_coverage.outputs.missing-tasks }}
           PLAN_COVERAGE_REASON: ${{ steps.plan_coverage.outputs.reason }}

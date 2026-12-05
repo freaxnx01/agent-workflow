@@ -4144,6 +4144,37 @@ out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
         bash "$ROOT/scripts/post-run-report.sh")"
 assert_not_contains "$out" '**Plan:**' "HAS_PLAN unset → no Plan field (older runs stay parseable)"
 
+# #751: the meta line names who paid for the run. HAS_API_KEY is the trusted
+# has-api-key output of the implement job's "Detect API key" step.
+billing_report() {
+  RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
+    WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+    MODEL=claude-sonnet-5 HAS_PLAN=true "$@" \
+    bash "$ROOT/scripts/post-run-report.sh"
+}
+out="$(billing_report env AGENT=claude HAS_API_KEY=true)"
+assert_contains "$out" '**Plan:** enriched · **Billing:** API key' "claude + key → Billing: API key"
+out="$(billing_report env AGENT=claude HAS_API_KEY=false)"
+assert_contains "$out" '**Plan:** enriched · **Billing:** subscription' "claude without key → Billing: subscription"
+out="$(billing_report env AGENT=opencode HAS_API_KEY=true)"
+assert_contains "$out" '**Billing:** OpenRouter' "opencode → Billing: OpenRouter, even with the key set"
+out="$(billing_report env AGENT=opencode HAS_API_KEY=false)"
+assert_contains "$out" '**Billing:** OpenRouter' "opencode without key → Billing: OpenRouter"
+out="$(billing_report env AGENT=claude)"
+assert_not_contains "$out" '**Billing:**' "HAS_API_KEY unset → no Billing field"
+out="$(billing_report env AGENT=claude HAS_API_KEY=yes)"
+assert_not_contains "$out" '**Billing:**' "HAS_API_KEY not true/false → no Billing field"
+out="$(billing_report env AGENT=opencode)"
+assert_not_contains "$out" '**Billing:**' "opencode, HAS_API_KEY unset → no Billing field"
+
+# #751: has-api-key is captured before any agent step, so it belongs to the
+# implement job's trusted outputs, above the post-agent "Evidence" group.
+WF751="$ROOT/.github/workflows/agent-implement.yml"
+out751="$(awk '/^      has-plan: /{p=1} /# Evidence: produced after the agent ran/{p=0} p' "$WF751")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$out751" 'has-api-key:         ${{ steps.api_key.outputs.has-api-key }}' \
+  "has-api-key is a trusted implement-job output (#751)"
+
 # A salvaged PR is reported as such, not as an ordinary success — otherwise the
 # /ai-stats ship rate counts salvage as if the agent had done it cleanly.
 out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
