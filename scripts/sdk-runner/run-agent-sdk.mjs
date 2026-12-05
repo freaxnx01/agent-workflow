@@ -40,10 +40,14 @@ export function parseSettingSources(value) {
 
 // True when the API refused for billing: the org spend limit or an empty
 // credit balance. Not an agent failure, so the caller must not escalate it.
+// Gated on the final result, not just on a billing_error message appearing
+// anywhere in the stream: a mid-session refusal that the session recovered
+// from is not a refusal the caller should act on.
 export function isBillingRefusal(messages) {
-  if (messages.some((m) => m?.type === "assistant" && m.error === "billing_error")) return true;
   const result = messages.filter((m) => m?.type === "result").at(-1);
-  return result?.is_error === true && typeof result.result === "string" && BILLING_TEXT.test(result.result);
+  if (result && result.is_error !== true) return false;
+  if (messages.some((m) => m?.type === "assistant" && m.error === "billing_error")) return true;
+  return typeof result?.result === "string" && BILLING_TEXT.test(result.result);
 }
 
 // Sanitized log line for a message, or null to print nothing. Mirrors

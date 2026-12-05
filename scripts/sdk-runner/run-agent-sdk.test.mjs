@@ -228,6 +228,16 @@ test("a billing_error assistant message exits 75", async () => {
   assert.equal(await run(deps), 75);
 });
 
+test("a billing_error message that the session recovered from is still success", async () => {
+  const msgs = [
+    { type: "assistant", error: "billing_error", message: { content: [] } },
+    SUCCESS,
+  ];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 0);
+  assert.equal(isBillingRefusal(msgs), false);
+});
+
 test("a usage-limit error result exits 75", async () => {
   const msgs = [{ type: "result", subtype: "success", is_error: true,
     result: "API Error: 400 You have reached your specified API usage limits." }];
