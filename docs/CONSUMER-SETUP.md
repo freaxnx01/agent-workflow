@@ -98,10 +98,13 @@ gh secret set ANTHROPIC_API_KEY -R <owner>/<repo>   # paste, then Ctrl-D
 - Review and self-fix always stay on `CLAUDE_CODE_OAUTH_TOKEN`, so that secret
   is still required.
 - With the secret set, `cost-usd` in the run report is actual spend; track it in the Console.
-- Verify after the first run: download the `claude-raw-output` artifact and
-  check that the `init` object reports `apiKeySource: ANTHROPIC_API_KEY`. In
-  the Console, the "API credit (Max)" balance goes down while purchased credit
-  stays the same.
+- Verify after the first run: the run report on the issue shows
+  `**Billing:** API key` (without the key it shows `subscription`; OpenCode
+  runs show `OpenRouter`). For the deeper proof, download the
+  `claude-raw-output` artifact and check that the `init` object reports
+  `apiKeySource: ANTHROPIC_API_KEY`. The report names the credential, not the
+  credit pool: in the Console, the "API credit (Max)" balance goes down while
+  purchased credit stays the same.
 - Self-hosted runners need network access to the npm registry (`npm ci` from a
   pinned lockfile) and to the Node.js download source, since `actions/setup-node`
   fetches Node 22 when it is not in the runner's tool cache. On this path the

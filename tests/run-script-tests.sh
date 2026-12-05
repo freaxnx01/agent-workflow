@@ -4165,6 +4165,13 @@ assert_not_contains "$out" '**Billing:**' "HAS_API_KEY not true/false → no Bil
 out="$(billing_report env AGENT=opencode)"
 assert_not_contains "$out" '**Billing:**' "opencode, HAS_API_KEY unset → no Billing field"
 
+# #751: has-api-key is captured before any agent step, so it belongs to the
+# implement job's trusted outputs, above the post-agent "Evidence" group.
+WF751="$ROOT/.github/workflows/agent-implement.yml"
+out751="$(awk '/^      has-plan: /{p=1} /# Evidence: produced after the agent ran/{p=0} p' "$WF751")"
+assert_contains "$out751" 'has-api-key:         ${{ steps.api_key.outputs.has-api-key }}' \
+  "has-api-key is a trusted implement-job output (#751)"
+
 # A salvaged PR is reported as such, not as an ordinary success — otherwise the
 # /ai-stats ship rate counts salvage as if the agent had done it cleanly.
 out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
