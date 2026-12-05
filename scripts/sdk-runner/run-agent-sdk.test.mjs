@@ -13,13 +13,13 @@ const ENV = {
 };
 const SUCCESS = { type: "result", subtype: "success", is_error: false, total_cost_usd: 0.02 };
 
-function fakeQuery(messages, { throwAt } = {}) {
+function fakeQuery(messages, { throwAt, throwMessage = "boom" } = {}) {
   const calls = [];
   const query = (args) => {
     calls.push(args);
     return (async function* () {
       for (let i = 0; i <= messages.length; i++) {
-        if (i === throwAt) throw new Error("boom");
+        if (i === throwAt) throw new Error(throwMessage);
         if (i < messages.length) yield messages[i];
       }
     })();
@@ -253,5 +253,15 @@ test("a successful result mentioning usage limits is still success", async () =>
 test("an ordinary error result still exits 1", async () => {
   const msgs = [{ type: "result", subtype: "error_during_execution", is_error: true, result: "boom" }];
   const { deps } = harness(msgs);
+  assert.equal(await run(deps), 1);
+});
+
+test("a thrown error carrying the billing text exits 75, not 1", async () => {
+  const { deps } = harness([], { throwAt: 0, throwMessage: "Credit balance is too low" });
+  assert.equal(await run(deps), 75);
+});
+
+test("a thrown error not carrying the billing text still exits 1", async () => {
+  const { deps } = harness([], { throwAt: 0, throwMessage: "boom" });
   assert.equal(await run(deps), 1);
 });

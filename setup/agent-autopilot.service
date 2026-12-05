@@ -31,6 +31,12 @@ Type=oneshot
 # GH_TOKEN does NOT go in here (#509). GitHub auth is only the PAT that direnv
 # exports from Passbolt; a second copy drifts, outlives a rotation and hides an
 # expiry. ExecStart below runs the driver under `direnv exec`, which loads it.
+#
+# With enrich_runtime=sdk (#758) this file also holds
+#   AUTOPILOT_ANTHROPIC_API_KEY=…
+# under that name on purpose: the `env -u ANTHROPIC_API_KEY` below still
+# strips the plain name, so CLI sessions never see a key, and the SDK wrapper
+# hands it to the Agent SDK process alone.
 EnvironmentFile=%h/.config/agent-workflow/autopilot.env
 
 # Absolute path to this clone of agent-workflow. Edit after copying.

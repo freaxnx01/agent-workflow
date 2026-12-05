@@ -14,6 +14,13 @@ max_per_run=3
 # Per-issue timeout for the nested enrich session, in seconds.
 enrich_timeout=1800
 
+# Optional: the enrich runtime. cli (default) runs each enrichment in
+# `claude --print` and bills the Max subscription. sdk runs it through the
+# Claude Agent SDK and bills the Max plan's monthly API credit (#758). sdk
+# needs AUTOPILOT_ANTHROPIC_API_KEY in autopilot.env and `npm ci` in
+# scripts/sdk-runner — see docs/AUTOPILOT.md.
+#enrich_runtime=sdk
+
 # Allowlisted repos, one line each: repo=<owner/name>:<test-gate workflow
 # file>. This is the outer gate: a repo not listed here is never touched, no
 # matter what its own agent.yml says. A repo= repo also needs

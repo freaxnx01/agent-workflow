@@ -97,6 +97,8 @@ assert_eq "default model is Sonnet" "claude-sonnet-5" "$(field model)"
 assert_eq "default turn budget" "300" "$(field turns)"
 assert_eq "tool allowlist matches the CLI wrapper" "Edit,Write,Read,Glob,Grep,MultiEdit,TodoWrite,Bash" "$(field tools)"
 assert_eq "execution log path" "$AUTOPILOT_LOG_DIR/enrich-758.json" "$(field output)"
+assert_eq "the log dir is private (the full execution log holds repo contents)" "700" \
+  "$(stat -c '%a' "$AUTOPILOT_LOG_DIR" 2>/dev/null || stat -f '%OLp' "$AUTOPILOT_LOG_DIR")"
 
 MODEL=claude-opus-5 ENRICH_MAX_TURNS=120 "$WRAPPER" 758
 assert_eq "MODEL overrides the default" "claude-opus-5" "$(field model)"

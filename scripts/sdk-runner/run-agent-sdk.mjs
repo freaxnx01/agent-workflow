@@ -115,6 +115,7 @@ export async function run({
     return 2;
   }
 
+  let queryError;
   try {
     const stream = query({
       prompt,
@@ -133,12 +134,17 @@ export async function run({
       if (summary) emit(JSON.stringify(summary) + "\n");
     }
   } catch (err) {
+    queryError = err;
     log(`query failed: ${err?.message ?? err}`);
   } finally {
     await flush();
   }
 
-  if (isBillingRefusal(messages)) {
+  // The refusal can surface as a thrown error with no result message at all,
+  // not only as a result-shaped message — the SDK's own failure mode, not
+  // documented behaviour. Falling through to "no result message" there would
+  // return 1 and the caller would escalate a billing refusal to needs-human.
+  if (isBillingRefusal(messages) || BILLING_TEXT.test(String(queryError?.message ?? queryError ?? ""))) {
     log("API refused for billing (spend limit or credit balance)");
     return EXIT_API_UNAVAILABLE;
   }

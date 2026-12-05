@@ -266,7 +266,10 @@ process_issue() {
   if [[ -n "${AUTOPILOT_ENRICH_ONLY[$repo]:-}" ]]; then
     enrich_only=' (enrich-only)'
   fi
-  if [[ "${AUTOPILOT_ENRICH_RUNTIME:-cli}" == sdk ]]; then
+  # Derived from the resolved command, not the config key: an explicit
+  # ENRICH_CMD override (tests, operator overrides) wins over
+  # enrich_runtime=sdk, and the log must say what actually ran (#758).
+  if [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
     mode+=' via sdk'
   fi
 
@@ -289,9 +292,23 @@ process_issue() {
 
   # 75: the API refused for billing — org spend limit or credit (#758). Not
   # the issue's fault, so no needs-human; every further issue would hit the
-  # same wall, so the run stops.
-  if (( rc == 75 )); then
-    log_issue "$repo" "$n" "skipped (API unavailable — spend limit or credit; not escalated)"
+  # same wall, so the run stops. Only the resolved SDK wrapper can produce
+  # this status — from the CLI path 75 is an undocumented `claude --print`
+  # exit, not a billing signal, so it falls through to the generic crash
+  # escalation below instead.
+  if (( rc == 75 )) && [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
+    # /enrich takes the enrichment-ongoing lock at Step 2.5, before this
+    # process ever sees a result — a refusal arriving after that leaves the
+    # lock on the issue with no escalation to release it. Name that in the
+    # log line itself so it is visible without reading the spec.
+    local lock_state=0
+    issue_label_state "$repo" "$n" enrichment-ongoing || lock_state=$?
+    if (( lock_state == 0 )); then
+      log_issue "$repo" "$n" \
+        "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)"
+    else
+      log_issue "$repo" "$n" "skipped (API unavailable — spend limit or credit; not escalated)"
+    fi
     AUTOPILOT_STOP=1
     return 0
   fi
