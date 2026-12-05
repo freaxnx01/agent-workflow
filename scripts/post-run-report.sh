@@ -79,7 +79,7 @@
 #                       step. With AGENT it appends a Billing field to the meta
 #                       line: "API key" or "subscription" for claude,
 #                       "OpenRouter" for opencode. Unset or any other value
-#                       adds nothing.
+#                       adds nothing — for both claude and opencode.
 #
 # Exit codes:
 #   0   success
@@ -409,9 +409,9 @@ if [[ -n "$MODEL" || -n "$AGENT" ]]; then
     false) MODEL_AGENT_LINE+=" · **Plan:** none" ;;
   esac
   case "$AGENT:$HAS_API_KEY" in
-    claude:true)  MODEL_AGENT_LINE+=" · **Billing:** API key" ;;
-    claude:false) MODEL_AGENT_LINE+=" · **Billing:** subscription" ;;
-    opencode:*)   MODEL_AGENT_LINE+=" · **Billing:** OpenRouter" ;;
+    claude:true)         MODEL_AGENT_LINE+=" · **Billing:** API key" ;;
+    claude:false)        MODEL_AGENT_LINE+=" · **Billing:** subscription" ;;
+    opencode:true|opencode:false) MODEL_AGENT_LINE+=" · **Billing:** OpenRouter" ;;
   esac
 fi
 

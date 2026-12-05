@@ -4162,6 +4162,8 @@ out="$(billing_report env AGENT=claude)"
 assert_not_contains "$out" '**Billing:**' "HAS_API_KEY unset → no Billing field"
 out="$(billing_report env AGENT=claude HAS_API_KEY=yes)"
 assert_not_contains "$out" '**Billing:**' "HAS_API_KEY not true/false → no Billing field"
+out="$(billing_report env AGENT=opencode)"
+assert_not_contains "$out" '**Billing:**' "opencode, HAS_API_KEY unset → no Billing field"
 
 # A salvaged PR is reported as such, not as an ordinary success — otherwise the
 # /ai-stats ship rate counts salvage as if the agent had done it cleanly.
