@@ -74,6 +74,12 @@
 #                       never in the marker (ADR-021 item 4). With 0 turns and
 #                       $0.00 in RESULT_FILE the run is a non-start, so it
 #                       costs the issue no attempt.
+#   HAS_API_KEY         "true" | "false" from the implement job's has-api-key
+#                       output (#751), set by "Detect API key" before any agent
+#                       step. With AGENT it appends a Billing field to the meta
+#                       line: "API key" or "subscription" for claude,
+#                       "OpenRouter" for opencode. Unset or any other value
+#                       adds nothing.
 #
 # Exit codes:
 #   0   success
@@ -115,6 +121,7 @@ AGENT="${AGENT:-}"   # resolved agent (steps.classify_agent.outputs.agent) — o
 MAX_TURNS="${MAX_TURNS:-}"   # configured turn budget (steps.triage_turns.outputs.turns) — optional
 SALVAGED="${SALVAGED:-}"     # "true" when the PR came from verify-or-recover-pr.sh salvage
 HAS_PLAN="${HAS_PLAN:-}"     # "true"/"false": did the issue body carry an "## Implementation Plan"
+HAS_API_KEY="${HAS_API_KEY:-}"  # "true"/"false": steps.api_key.outputs.has-api-key (#751)
 PLAN_COVERAGE="${PLAN_COVERAGE:-}"                # complete | partial | unverifiable (#457)
 MISSING_TASKS="${MISSING_TASKS:-}"                # comma-separated plan task numbers (partial)
 PLAN_COVERAGE_REASON="${PLAN_COVERAGE_REASON:-}"  # why coverage was unverifiable
@@ -400,6 +407,11 @@ if [[ -n "$MODEL" || -n "$AGENT" ]]; then
   case "$HAS_PLAN" in
     true)  MODEL_AGENT_LINE+=" · **Plan:** enriched" ;;
     false) MODEL_AGENT_LINE+=" · **Plan:** none" ;;
+  esac
+  case "$AGENT:$HAS_API_KEY" in
+    claude:true)  MODEL_AGENT_LINE+=" · **Billing:** API key" ;;
+    claude:false) MODEL_AGENT_LINE+=" · **Billing:** subscription" ;;
+    opencode:*)   MODEL_AGENT_LINE+=" · **Billing:** OpenRouter" ;;
   esac
 fi
 
