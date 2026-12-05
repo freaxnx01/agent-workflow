@@ -120,10 +120,20 @@ section "the log directory"
 mkdir -p "$TMPDIR_T/tmp"
 chmod 755 "$TMPDIR_T/tmp"
 env -u AUTOPILOT_LOG_DIR TMPDIR="$TMPDIR_T/tmp" "$WRAPPER" 758
-assert_eq "without AUTOPILOT_LOG_DIR the output lands in a dedicated subdirectory" \
-  "$TMPDIR_T/tmp/agent-workflow-enrich/enrich-758.json" "$(field output)"
+out_path="$(field output)"
+case "$out_path" in
+  "$TMPDIR_T/tmp/agent-workflow-enrich."??????"/enrich-758.json") pass "without AUTOPILOT_LOG_DIR the output lands in a fresh mktemp dir" ;;
+  *) fail "without AUTOPILOT_LOG_DIR the output lands in a fresh mktemp dir" "was: $out_path" ;;
+esac
 assert_eq "the inherited temp dir keeps its mode" "755" "$(stat -c %a "$TMPDIR_T/tmp")"
-assert_eq "the prompt file is private" "600" "$(stat -c %a "$TMPDIR_T/tmp/agent-workflow-enrich/enrich-758.prompt")"
+assert_eq "the fallback dir is private" "700" "$(stat -c %a "$(dirname "$out_path")")"
+assert_eq "the prompt file is private" "600" "$(stat -c %a "$(dirname "$out_path")/enrich-758.prompt")"
+mkdir -p "$TMPDIR_T/tmp/agent-workflow-enrich"
+env -u AUTOPILOT_LOG_DIR TMPDIR="$TMPDIR_T/tmp" "$WRAPPER" 758
+case "$(field output)" in
+  "$TMPDIR_T/tmp/agent-workflow-enrich/"*) fail "a pre-created predictable dir is never used" "was: $(field output)" ;;
+  *) pass "a pre-created predictable dir is never used" ;;
+esac
 
 section "usage"
 

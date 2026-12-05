@@ -49,10 +49,15 @@ runner="${ENRICH_SDK_RUNNER:-$LIB_DIR/../sdk-runner/run-agent-sdk.mjs}"
 # enrich-<n>.json below is the runner's FULL execution log: every message,
 # including Bash/Read tool inputs and outputs from the target repo. umask 077
 # keeps what this script creates private without chmod'ing a directory it may
-# not own (the fallback is a dedicated subdirectory, never /tmp itself).
+# not own. Without AUTOPILOT_LOG_DIR (autopilot.sh always sets it) the fallback
+# is a fresh mktemp -d, never a predictable path another user could pre-create.
 umask 077
-log_dir="${AUTOPILOT_LOG_DIR:-${TMPDIR:-/tmp}/agent-workflow-enrich}"
-mkdir -p "$log_dir"
+if [[ -n "${AUTOPILOT_LOG_DIR:-}" ]]; then
+  log_dir="$AUTOPILOT_LOG_DIR"
+  mkdir -p "$log_dir"
+else
+  log_dir="$(mktemp -d "${TMPDIR:-/tmp}/agent-workflow-enrich.XXXXXX")"
+fi
 
 prompt="/enrich $issue --quick --headless"
 if [[ "${ENRICH_ACCEPT_LOW:-0}" == "1" ]]; then
