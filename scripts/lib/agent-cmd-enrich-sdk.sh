@@ -45,13 +45,14 @@ fi
 
 model="$(allowed_model_or_fallback "${MODEL:-claude-sonnet-5}")"
 runner="${ENRICH_SDK_RUNNER:-$LIB_DIR/../sdk-runner/run-agent-sdk.mjs}"
-log_dir="${AUTOPILOT_LOG_DIR:-${TMPDIR:-/tmp}}"
-mkdir -p "$log_dir"
 # Unlike the CLI wrapper's enrich-<n>.log (the model's printed text only),
 # enrich-<n>.json below is the runner's FULL execution log: every message,
-# including Bash/Read tool inputs and outputs from the target repo. Keep the
-# directory private on a multi-user host rather than relying on the umask.
-chmod 700 "$log_dir"
+# including Bash/Read tool inputs and outputs from the target repo. umask 077
+# keeps what this script creates private without chmod'ing a directory it may
+# not own (the fallback is a dedicated subdirectory, never /tmp itself).
+umask 077
+log_dir="${AUTOPILOT_LOG_DIR:-${TMPDIR:-/tmp}/agent-workflow-enrich}"
+mkdir -p "$log_dir"
 
 prompt="/enrich $issue --quick --headless"
 if [[ "${ENRICH_ACCEPT_LOW:-0}" == "1" ]]; then

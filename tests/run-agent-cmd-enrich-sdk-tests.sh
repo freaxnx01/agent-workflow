@@ -115,6 +115,16 @@ assert_eq "a billing refusal (75) passes through" "75" "$rc"
 rc=0; STUB_RC=1 "$WRAPPER" 758 || rc=$?
 assert_eq "a runner failure passes through" "1" "$rc"
 
+section "the log directory"
+
+mkdir -p "$TMPDIR_T/tmp"
+chmod 755 "$TMPDIR_T/tmp"
+env -u AUTOPILOT_LOG_DIR TMPDIR="$TMPDIR_T/tmp" "$WRAPPER" 758
+assert_eq "without AUTOPILOT_LOG_DIR the output lands in a dedicated subdirectory" \
+  "$TMPDIR_T/tmp/agent-workflow-enrich/enrich-758.json" "$(field output)"
+assert_eq "the inherited temp dir keeps its mode" "755" "$(stat -c %a "$TMPDIR_T/tmp")"
+assert_eq "the prompt file is private" "600" "$(stat -c %a "$TMPDIR_T/tmp/agent-workflow-enrich/enrich-758.prompt")"
+
 section "usage"
 
 rc=0; "$WRAPPER" >/dev/null 2>&1 || rc=$?

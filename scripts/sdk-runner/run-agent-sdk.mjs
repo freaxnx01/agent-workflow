@@ -26,7 +26,12 @@ import { pathToFileURL } from "node:url";
 
 const REQUIRED = ["PROMPT_FILE", "MODEL", "MAX_TURNS", "ALLOWED_TOOLS", "OUTPUT_FILE"];
 const SETTING_SOURCE_NAMES = ["user", "project", "local"];
+// The billing phrases. A thrown SDK error is the SDK's own text, so the phrase
+// anywhere counts. A result's text is the agent's final output, which can
+// quote these phrases (docs/AUTOPILOT.md does), so there the phrase must open
+// the text as the API error itself, not sit somewhere inside it.
 const BILLING_TEXT = /usage limits|credit balance is too low/i;
+const BILLING_RESULT = /^\s*(?:API Error: \d{3}\b[^\n]*?(?:usage limits|credit balance is too low)|credit balance is too low)/i;
 export const EXIT_API_UNAVAILABLE = 75;
 
 // Setting sources for query(). Unset keeps the implement default (project
@@ -47,7 +52,7 @@ export function isBillingRefusal(messages) {
   const result = messages.filter((m) => m?.type === "result").at(-1);
   if (result && result.is_error !== true) return false;
   if (messages.some((m) => m?.type === "assistant" && m.error === "billing_error")) return true;
-  return typeof result?.result === "string" && BILLING_TEXT.test(result.result);
+  return typeof result?.result === "string" && BILLING_RESULT.test(result.result);
 }
 
 // Sanitized log line for a message, or null to print nothing. Mirrors

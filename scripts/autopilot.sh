@@ -268,7 +268,8 @@ process_issue() {
   fi
   # Derived from the resolved command, not the config key: an explicit
   # ENRICH_CMD override (tests, operator overrides) wins over
-  # enrich_runtime=sdk, and the log must say what actually ran (#758).
+  # enrich_runtime=sdk. Only the dry-run lines carry it; a real run's runtime
+  # is in the wrapper's own log under $AUTOPILOT_LOG_DIR (#758).
   if [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
     mode+=' via sdk'
   fi
@@ -303,12 +304,15 @@ process_issue() {
     # log line itself so it is visible without reading the spec.
     local lock_state=0
     issue_label_state "$repo" "$n" enrichment-ongoing || lock_state=$?
-    if (( lock_state == 0 )); then
-      log_issue "$repo" "$n" \
-        "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)"
-    else
-      log_issue "$repo" "$n" "skipped (API unavailable — spend limit or credit; not escalated)"
-    fi
+    case "$lock_state" in
+      0) log_issue "$repo" "$n" \
+           "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)" ;;
+      1) log_issue "$repo" "$n" "skipped (API unavailable — spend limit or credit; not escalated)" ;;
+      # 2 = could not read the labels: never report it as "no lock" (see
+      # issue_label_state's contract) — a wedged issue must stay visible.
+      *) log_issue "$repo" "$n" \
+           "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing state unknown)" ;;
+    esac
     AUTOPILOT_STOP=1
     return 0
   fi

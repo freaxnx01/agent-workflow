@@ -884,10 +884,13 @@ esac
 # An explicit ENRICH_CMD wins: no key or deps check, the stub runs, and the
 # log must say what actually ran — not what enrich_runtime says (#758).
 rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
-rc=0; out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u AUTOPILOT_ANTHROPIC_API_KEY \
-  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 2>&1)" || rc=$?
+rc=0; GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u AUTOPILOT_ANTHROPIC_API_KEY \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 >/dev/null 2>&1 || rc=$?
 assert_eq "an explicit ENRICH_CMD skips the sdk checks" "0" "$rc"
 assert_eq "an explicit ENRICH_CMD is the command that runs" "41" "$(cat "$ENRICH_STUB_LOG")"
+# The runtime suffix only reaches the dry-run lines, so assert it there.
+rm -rf "$AUTOPILOT_CACHE_DIR"
+out="$(env -u AUTOPILOT_ANTHROPIC_API_KEY "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 --dry-run 2>&1)"
 case "$out" in
   *"via sdk"*) fail "an explicit ENRICH_CMD override is not logged as sdk" "output was: $out" ;;
   *) pass "an explicit ENRICH_CMD override is not logged as sdk" ;;
@@ -950,6 +953,19 @@ case "$out" in
   *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)"*)
     pass "a billing refusal with the lock still held says so" ;;
   *) fail "a billing refusal with the lock still held says so" "output was: $out" ;;
+esac
+
+# Same refusal, and the label read fails: "unknown", never "no lock".
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" GH_MOCK_FAIL_MAP="$TMPDIR_T/gh-fail-view.map" \
+  GH_RETRY_MAX=1 env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing state unknown)"*)
+    pass "a billing refusal with unreadable labels says the lock state is unknown" ;;
+  *) fail "a billing refusal with unreadable labels says the lock state is unknown" "output was: $out" ;;
 esac
 
 # resolve_enrich_cmd, called on the sourced driver.

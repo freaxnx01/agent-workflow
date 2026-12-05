@@ -260,6 +260,13 @@ test("a successful result mentioning usage limits is still success", async () =>
   assert.equal(isBillingRefusal(msgs), false);
 });
 
+test("an error result that only quotes a billing phrase exits 1, not 75", async () => {
+  const msgs = [{ type: "result", subtype: "success", is_error: true,
+    result: "Could not finish: the doc says a run logs 'usage limits' and stops." }];
+  const { deps } = harness(msgs);
+  assert.equal(await run(deps), 1);
+});
+
 test("an ordinary error result still exits 1", async () => {
   const msgs = [{ type: "result", subtype: "error_during_execution", is_error: true, result: "boom" }];
   const { deps } = harness(msgs);
