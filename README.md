@@ -170,15 +170,21 @@ executes, not the file in this repo.
 
 `partials/` follows the same pattern for CLAUDE.md content: `@`-imported
 fragments, installed by [`setup/link-partials.sh`](setup/link-partials.sh) into
-`~/.claude/CLAUDE.md`, so they apply to every project on the machine. New `*.md`
-files dropped into `partials/` are picked up automatically on the next install.
+`~/.claude/CLAUDE.md`, so they apply to every project on the machine. Only the
+**Default** partials — the ones listed in [`partials/defaults.txt`](partials/defaults.txt) —
+are installed everywhere; the **Opt-in** ones load only on machines that name them
+in `~/.claude/agent-workflow-partials.conf` (see
+[Opting in](partials/README.md#opting-in)). A new `*.md` dropped into `partials/`
+is opt-in until it is listed in `defaults.txt`. A machine that predates the conf
+file gets it seeded, once, from the partials it already imports, so an upgrade
+never drops a partial it was using.
 
-| File | Good for |
-|---|---|
-| [`task-checklist.md`](partials/task-checklist.md) | Getting action items back as `- [ ]` Markdown checkboxes instead of prose, so they're easy to tick off and reference by number. |
-| [`skill-authoring.md`](partials/skill-authoring.md) | Making self-authored skills self-improving — each one is told to fix its own blockers and write the fix back into `SKILL.md` for next time. |
-| [`subagent-driven-default.md`](partials/subagent-driven-default.md) | Defaulting implementation-plan execution to `superpowers:subagent-driven-development` instead of inline work, without having to ask for it each time — except issue-based plans in agent-workflow-enabled repos, which dispatch via `/gh:implement` instead. |
-| [`scope-boundary.md`](partials/scope-boundary.md) | Avoiding scope creep — state scope up front, treat incidental findings as discoveries to capture (not auto-tasks), and ask before a fix chain drifts into a different project. |
+| File | Group | Good for |
+|---|---|---|
+| [`task-checklist.md`](partials/task-checklist.md) | Opt-in | Getting action items back as `- [ ]` Markdown checkboxes instead of prose, so they're easy to tick off and reference by number. |
+| [`skill-authoring.md`](partials/skill-authoring.md) | Default | Making self-authored skills self-improving — each one is told to fix its own blockers and write the fix back into `SKILL.md` for next time. |
+| [`subagent-driven-default.md`](partials/subagent-driven-default.md) | Default | Defaulting implementation-plan execution to `superpowers:subagent-driven-development` instead of inline work, without having to ask for it each time — except issue-based plans in agent-workflow-enabled repos, which dispatch via `/gh:implement` instead. |
+| [`scope-boundary.md`](partials/scope-boundary.md) | Default | Avoiding scope creep — state scope up front, treat incidental findings as discoveries to capture (not auto-tasks), and ask before a fix chain drifts into a different project. |
 
 See [`partials/README.md`](partials/README.md) for setup and verification steps —
 that file isn't itself imported, it documents the directory for humans.
