@@ -3091,7 +3091,7 @@ agent's.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@dcdca45)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@4098cd5)
 
 # The unattended enrich lane
 
@@ -3167,7 +3167,15 @@ below):
    window becomes ineligible again until the next one.
 
 And per issue: open, `needs-enrichment`, a non-empty body, and none of
-`parked`, `enrichment-ongoing`, `needs-human`, `ai-implement`.
+`parked`, `enrichment-ongoing`, `needs-human`, `ai-implement`, `roadmap`.
+
+Candidates are taken in milestone order, not age order: the milestone with
+the earliest due date first, then later due dates, then undated milestones and
+issues with no milestone, oldest first within each group. `bridge dispatch`
+only dispatches issues in the earliest-due open milestone, so age order spent
+most of a night enriching issues nothing would implement. A `roadmap` issue is
+deferred on purpose and enters the lane once `/roadmap promote` moves it into a
+milestone.
 
 Issues filed through bridge (flowhub) or `/new` are born with
 `needs-enrichment`. One opened by hand gets it from the consumer's intake stub
