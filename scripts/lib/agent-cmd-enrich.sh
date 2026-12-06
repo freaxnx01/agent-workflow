@@ -36,8 +36,9 @@
 # 5-hour window) is spent, the wrapper exits 76. That refusal is not the
 # issue's fault and every further issue would hit it too, so autopilot.sh
 # stops the run without escalating — the CLI counterpart of the SDK wrapper's
-# 75. Only a failed session is inspected: limit text in a successful one is
-# the model talking.
+# 75. Only a failed session is inspected, and only its last non-empty line,
+# where the CLI prints its refusal: limit text anywhere else is the model or
+# the issue talking, and must not turn a real crash into a silent skip.
 #
 # Exits with the nested session's status; 76 on the usage limit; 2 on usage
 # error.
@@ -70,7 +71,8 @@ USAGE_LIMIT_RE='usage limit reached|hit your (usage )?limit|[0-9]+-hour limit re
 
 rc=0
 claude "${args[@]}" <<< "$prompt" > "$log_dir/enrich-$issue.log" 2>&1 || rc=$?
-if (( rc != 0 )) && grep -qiE "$USAGE_LIMIT_RE" "$log_dir/enrich-$issue.log"; then
+last_line="$(grep -v '^[[:space:]]*$' "$log_dir/enrich-$issue.log" | tail -n 1 || true)"
+if (( rc != 0 )) && grep -qiE "$USAGE_LIMIT_RE" <<< "$last_line"; then
   exit 76
 fi
 exit "$rc"
