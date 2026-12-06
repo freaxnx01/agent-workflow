@@ -241,6 +241,8 @@ safe value, so a consumer on GitHub-hosted runners needs none of them.
 | `allow-shared-gate-runner` | `false` | Only as the explicit way out of the above, e.g. ephemeral self-hosted runners, or GitHub-hosted larger runners, that start clean per job. The run proceeds with a `::warning::`. |
 | `app-token-workflows-write` | `false` | Set it when plans will edit files under `.github/workflows/`. The implement job's App token is minted with an explicit scope (contents, pull requests, issues — never `actions`), so `workflows: write` has to be asked for. It also requires the **App** to hold the Workflows permission: without it the token mint fails, which is why this is opt-in. Off, a push touching a workflow file is rejected by GitHub (`… without 'workflows' permission`). See `PIPELINE-APP-SETUP.md`. |
 
+No consumer stub change is required for the gate jobs.
+
 With a `runner-labels` that may be a persistent machine, an empty
 `gate-runner-labels` and no opt-out, the implement job **refuses before the
 agent starts**:
