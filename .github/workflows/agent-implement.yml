@@ -1773,7 +1773,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
-            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
 
@@ -2089,7 +2089,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
-            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
 
@@ -2360,7 +2360,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
-            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
 
@@ -2584,7 +2584,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
-            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
 

@@ -4927,6 +4927,15 @@ hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{e
 assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
 assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
 
+# The self-test stub PR's head SHA must satisfy the gate binding's hex check, or
+# every Layer-2 approve scenario would fail closed (bound=false).
+stub_shas="$(grep -o '"headRefOid":"[^"]*"' "$ROOT/.github/workflows/agent-implement.yml" | sort -u)"
+assert_equals "$(printf '%s\n' "$stub_shas" | grep -c .)" "1" "every stub PR wiring uses the same headRefOid"
+stub_sha="$(printf '%s' "$stub_shas" | sed 's/.*:"\(.*\)"/\1/')"
+stub_bind="$(REVIEW_PR_NUMBER=9999 GATE_PR_NUMBER=9999 GATE_FOUND=true CLAIMED_HEAD_SHA="$stub_sha" GATE_HEAD_SHA="$stub_sha" \
+  bash "$ROOT/scripts/check-verdict-binding.sh")"
+assert_contains "$stub_bind" "bound=true" "the stub head SHA binds in the gate (hex, #535)"
+
 section "agent-implement.test.yml — caller permissions cover the callee (#435)"
 
 # A reusable workflow's caller must grant at least what the callee's jobs
