@@ -845,6 +845,135 @@ printf 'repo=o/r:ci.yml\nenrich=o/r\n' > "$TMPDIR_T/ap-both.conf"
 rc=0; "$DRIVER" --config "$TMPDIR_T/ap-both.conf" --dry-run >/dev/null 2>&1 || rc=$?
 assert_eq "a repo listed as both repo= and enrich= exits 4" "4" "$rc"
 
+section "the SDK runtime (#758)"
+
+printf 'max_per_run=2\nenrich_runtime=sdk\nrepo=o/r:ci.yml\n' > "$TMPDIR_T/ap-sdk.conf"
+mkdir -p "$TMPDIR_T/sdk-empty" "$TMPDIR_T/sdk-ok/node_modules/@anthropic-ai/claude-agent-sdk"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+rc=0; out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD -u AUTOPILOT_ANTHROPIC_API_KEY \
+  AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" 2>&1)" || rc=$?
+assert_eq "sdk without the key exits 4" "4" "$rc"
+case "$out" in
+  *AUTOPILOT_ANTHROPIC_API_KEY*) pass "the error names the key variable" ;;
+  *) fail "the error names the key variable" "output was: $out" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then fail "no issue write without the key"; else pass "no issue write without the key"; fi
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+rc=0; GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD AUTOPILOT_ANTHROPIC_API_KEY=k \
+  AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-empty" "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "sdk without the runner's node_modules exits 3" "3" "$rc"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"
+rc=0; out="$(env -u ENRICH_CMD -u AUTOPILOT_ANTHROPIC_API_KEY \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --dry-run 2>&1)" || rc=$?
+assert_eq "a dry run with sdk and no key still exits 0" "0" "$rc"
+case "$out" in
+  *"would: enrich headless via sdk, then dispatch"*) pass "the dry run names the sdk runtime" ;;
+  *) fail "the dry run names the sdk runtime" "output was: $out" ;;
+esac
+
+rm -rf "$AUTOPILOT_CACHE_DIR"
+out="$("$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run --max 1 2>&1)"
+case "$out" in
+  *"via sdk"*) fail "a cli dry run does not mention sdk" "output was: $out" ;;
+  *) pass "a cli dry run does not mention sdk" ;;
+esac
+
+# An explicit ENRICH_CMD wins: no key or deps check, the stub runs, and the
+# log must say what actually ran — not what enrich_runtime says (#758).
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+rc=0; GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u AUTOPILOT_ANTHROPIC_API_KEY \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 >/dev/null 2>&1 || rc=$?
+assert_eq "an explicit ENRICH_CMD skips the sdk checks" "0" "$rc"
+assert_eq "an explicit ENRICH_CMD is the command that runs" "41" "$(cat "$ENRICH_STUB_LOG")"
+# The runtime suffix only reaches the dry-run lines, so assert it there.
+rm -rf "$AUTOPILOT_CACHE_DIR"
+out="$(env -u AUTOPILOT_ANTHROPIC_API_KEY "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 --dry-run 2>&1)"
+case "$out" in
+  *"via sdk"*) fail "an explicit ENRICH_CMD override is not logged as sdk" "output was: $out" ;;
+  *) pass "an explicit ENRICH_CMD override is not logged as sdk" ;;
+esac
+
+# cli runtime, exit 75: undocumented for `claude --print`, not a billing
+# signal — must escalate like any other crash, not silently skip (#758).
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC=75 run_driver)"
+case "$out" in
+  *"o/r#41 failed (enrich exited 75)"*) pass "a cli-runtime exit 75 is a generic crash, not a billing refusal" ;;
+  *) fail "a cli-runtime exit 75 is a generic crash, not a billing refusal" "output was: $out" ;;
+esac
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$edits" in
+  *"--add-label needs-human"*"--remove-label enrichment-ongoing"*)
+    pass "a cli-runtime exit 75 escalates to needs-human" ;;
+  *) fail "a cli-runtime exit 75 escalates to needs-human" "edits were: $edits" ;;
+esac
+
+# sdk runtime, a genuine billing refusal through the real wrapper (a stubbed
+# `node` stands in for the SDK runner): logged, not escalated, run stops.
+mkdir -p "$TMPDIR_T/node-bin"
+cat > "$TMPDIR_T/node-bin/node" <<'STUB'
+#!/usr/bin/env bash
+exit "${NODE_STUB_RC:-0}"
+STUB
+chmod +x "$TMPDIR_T/node-bin/node"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 2 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated)"*)
+    pass "a genuine sdk billing refusal logs the skip" ;;
+  *) fail "a genuine sdk billing refusal logs the skip" "output was: $out" ;;
+esac
+case "$out" in
+  *"#49"*) fail "a genuine sdk billing refusal stops before the next issue" "output was: $out" ;;
+  *) pass "a genuine sdk billing refusal stops before the next issue" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "a genuine sdk billing refusal writes no label" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+else
+  pass "a genuine sdk billing refusal writes no label"
+fi
+
+# Same refusal, but THIS session had already taken the enrichment-ongoing
+# lock (/enrich Step 2.5) before the API refused — the skip line must name
+# that explicitly so a wedged issue is visible without reading the spec.
+sed "s#labels-clean.json#labels-held-lock.json#" "$TMPDIR_T/gh-clean.map" > "$TMPDIR_T/gh-sdk-locked.map"
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-sdk-locked.map" env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)"*)
+    pass "a billing refusal with the lock still held says so" ;;
+  *) fail "a billing refusal with the lock still held says so" "output was: $out" ;;
+esac
+
+# Same refusal, and the label read fails: "unknown", never "no lock".
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" GH_MOCK_FAIL_MAP="$TMPDIR_T/gh-fail-view.map" \
+  GH_RETRY_MAX=1 env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing state unknown)"*)
+    pass "a billing refusal with unreadable labels says the lock state is unknown" ;;
+  *) fail "a billing refusal with unreadable labels says the lock state is unknown" "output was: $out" ;;
+esac
+
+# resolve_enrich_cmd, called on the sourced driver.
+resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
+assert_eq "sdk resolves to the SDK wrapper" "$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh" "$resolved"
+resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=cli; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
+assert_eq "cli resolves to the CLI wrapper" "$ROOT/scripts/lib/agent-cmd-enrich.sh" "$resolved"
+
 section "the unit loads GH_TOKEN through direnv (#509)"
 
 UNIT="$ROOT/setup/agent-autopilot.service"

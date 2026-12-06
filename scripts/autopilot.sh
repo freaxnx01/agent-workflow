@@ -28,10 +28,14 @@
 #   AUTOPILOT_CACHE_DIR     clone cache + run lock. Default ~/.cache/agent-workflow/autopilot
 #   AUTOPILOT_DISABLE_FLAG  kill switch. Default ~/.config/agent-workflow/autopilot.disabled
 #   AUTOPILOT_LOG_DIR       nested session logs. Default $AUTOPILOT_CACHE_DIR/logs
-#   ENRICH_CMD              per-issue enrich command. Default scripts/lib/agent-cmd-enrich.sh
+#   ENRICH_CMD              per-issue enrich command. Default by enrich_runtime:
+#                           scripts/lib/agent-cmd-enrich.sh (cli) or
+#                           agent-cmd-enrich-sdk.sh (sdk, #758)
 #                           ENRICH_CMD runs with ENRICH_ACCEPT_LOW=1 for repos
 #                           listed as accept_low= in the config, 0 otherwise (#550)
 #   MODEL                   passed through to the nested session
+#   AUTOPILOT_ANTHROPIC_API_KEY  the API key for enrich_runtime=sdk (autopilot.env)
+#   AUTOPILOT_SDK_RUNNER_DIR     the SDK runner dir. Default scripts/sdk-runner
 #   GH_TOKEN                required. The direnv-exported PAT — run the driver
 #                           under `direnv exec <dir with the .envrc>`; it is
 #                           never read from a file or a stored gh login (#509)
@@ -44,8 +48,8 @@
 #      and returns non-zero without the process ever taking the signal (a
 #      clean, no-write closed stdout still exits 0 either way)
 #   2  usage error
-#   3  missing dependency
-#   4  config invalid or unreadable
+#   3  missing dependency (with enrich_runtime=sdk also node or the runner's node_modules)
+#   4  config invalid or unreadable, or enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY
 #   5  GH_TOKEN is not set (or empty) — launched without direnv, the .envrc is
 #      not allowed, or Passbolt was unreachable (#509)
 set -euo pipefail
@@ -89,11 +93,14 @@ MAX_OVERRIDE=''
 
 CACHE_DIR="${AUTOPILOT_CACHE_DIR:-$HOME/.cache/agent-workflow/autopilot}"
 DISABLE_FLAG="${AUTOPILOT_DISABLE_FLAG:-$HOME/.config/agent-workflow/autopilot.disabled}"
-ENRICH_CMD="${ENRICH_CMD:-$ROOT/scripts/lib/agent-cmd-enrich.sh}"
+ENRICH_CMD="${ENRICH_CMD:-}"
+SDK_RUNNER_DIR="${AUTOPILOT_SDK_RUNNER_DIR:-$ROOT/scripts/sdk-runner}"
+SDK_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh"
+AUTOPILOT_STOP=0
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
 
-usage() { sed -n '3,50p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,54p' "$0" | sed 's/^# \{0,1\}//'; }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -124,6 +131,28 @@ require_tools() {
 require_gh_token() {
   [[ -n "${GH_TOKEN:-}" ]] && return 0
   die 'GH_TOKEN is not set — start the driver under direnv: direnv exec <dir with the .envrc> scripts/autopilot.sh (see docs/AUTOPILOT.md, "Credentials")' 5
+}
+
+# The per-issue enrich command (#758): an explicit ENRICH_CMD wins, else the
+# config's enrich_runtime picks the CLI or the Agent SDK wrapper.
+resolve_enrich_cmd() {
+  [[ -n "$ENRICH_CMD" ]] && return 0
+  if [[ "${AUTOPILOT_ENRICH_RUNTIME:-cli}" == sdk ]]; then
+    ENRICH_CMD="$SDK_ENRICH_CMD"
+  else
+    ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich.sh"
+  fi
+}
+
+# With the SDK wrapper, a missing key or runner would fail every issue and
+# escalate each one to needs-human. Refuse the run before any write instead.
+require_sdk_runtime() {
+  [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]] || return 0
+  [[ -n "${AUTOPILOT_ANTHROPIC_API_KEY:-}" ]] \
+    || die 'enrich_runtime=sdk needs AUTOPILOT_ANTHROPIC_API_KEY in autopilot.env (see docs/AUTOPILOT.md)' 4
+  command -v node >/dev/null 2>&1 || die 'missing dependency: node (enrich_runtime=sdk)' 3
+  [[ -d "$SDK_RUNNER_DIR/node_modules/@anthropic-ai/claude-agent-sdk" ]] \
+    || die "missing dependency: run 'npm ci' in $SDK_RUNNER_DIR (enrich_runtime=sdk)" 3
 }
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -237,6 +266,13 @@ process_issue() {
   if [[ -n "${AUTOPILOT_ENRICH_ONLY[$repo]:-}" ]]; then
     enrich_only=' (enrich-only)'
   fi
+  # Derived from the resolved command, not the config key: an explicit
+  # ENRICH_CMD override (tests, operator overrides) wins over
+  # enrich_runtime=sdk. Only the dry-run lines carry it; a real run's runtime
+  # is in the wrapper's own log under $AUTOPILOT_LOG_DIR (#758).
+  if [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
+    mode+=' via sdk'
+  fi
 
   if (( DRY_RUN )); then
     if [[ -n "$enrich_only" ]]; then
@@ -254,6 +290,32 @@ process_issue() {
 
   rc=0
   ( cd "$dir" && ENRICH_ACCEPT_LOW="$accept_low" timeout "$AUTOPILOT_ENRICH_TIMEOUT" "$ENRICH_CMD" "$n" ) || rc=$?
+
+  # 75: the API refused for billing — org spend limit or credit (#758). Not
+  # the issue's fault, so no needs-human; every further issue would hit the
+  # same wall, so the run stops. Only the resolved SDK wrapper can produce
+  # this status — from the CLI path 75 is an undocumented `claude --print`
+  # exit, not a billing signal, so it falls through to the generic crash
+  # escalation below instead.
+  if (( rc == 75 )) && [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
+    # /enrich takes the enrichment-ongoing lock at Step 2.5, before this
+    # process ever sees a result — a refusal arriving after that leaves the
+    # lock on the issue with no escalation to release it. Name that in the
+    # log line itself so it is visible without reading the spec.
+    local lock_state=0
+    issue_label_state "$repo" "$n" enrichment-ongoing || lock_state=$?
+    case "$lock_state" in
+      0) log_issue "$repo" "$n" \
+           "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)" ;;
+      1) log_issue "$repo" "$n" "skipped (API unavailable — spend limit or credit; not escalated)" ;;
+      # 2 = could not read the labels: never report it as "no lock" (see
+      # issue_label_state's contract) — a wedged issue must stay visible.
+      *) log_issue "$repo" "$n" \
+           "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing state unknown)" ;;
+    esac
+    AUTOPILOT_STOP=1
+    return 0
+  fi
 
   if (( rc != 0 )); then
     # A crash escalates to a human, not just to the log. Without this, an issue
@@ -376,6 +438,9 @@ main() {
   fi
   [[ -n "$MAX_OVERRIDE" ]] && AUTOPILOT_MAX_PER_RUN="$MAX_OVERRIDE"
 
+  resolve_enrich_cmd
+  (( DRY_RUN )) || require_sdk_runtime
+
   export AUTOPILOT_LOG_DIR="${AUTOPILOT_LOG_DIR:-$CACHE_DIR/logs}"
 
   local remaining="$AUTOPILOT_MAX_PER_RUN"
@@ -425,6 +490,10 @@ main() {
       # must not be retried indefinitely within one run; capping attempts is
       # what keeps that deterministic, whether or not a session ever spawned.
       remaining=$((remaining - 1))
+      if (( AUTOPILOT_STOP )); then
+        log "stopping: API unavailable"
+        break 2
+      fi
     done
   done
 }
