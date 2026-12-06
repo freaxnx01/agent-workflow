@@ -11,6 +11,9 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FIX="$ROOT/tests/fixtures"
 EXPORT="$ROOT/scripts/export-result-output.sh"
 IMPORT="$ROOT/scripts/import-result-output.sh"
+BIND="$ROOT/scripts/check-verdict-binding.sh"
+BLOCK="$ROOT/scripts/post-auto-review-block.sh"
+MOCKS="$ROOT/tests/mocks"
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
@@ -338,6 +341,31 @@ if (( ${#rj} > 131072 )); then
 else
   fail "result-json is past the 128 KiB env cap" "${#rj} bytes"
 fi
+
+section "binding"
+# The review job's PR number is trusted (found before any agent ran); its head
+# SHA is evidence. The gate re-derives both and refuses when they disagree.
+bind() { env REVIEW_PR_NUMBER=7 CLAIMED_HEAD_SHA=abc1234567 GATE_FOUND=true GATE_PR_NUMBER=7 GATE_HEAD_SHA=abc1234567 "$@" bash "$BIND"; }
+assert_eq "same PR, same head → bound" "true" "$(field "$(bind)" bound)"
+out="$(bind GATE_HEAD_SHA=def7654321)"
+assert_eq "head moved → not bound" "false" "$(field "$out" bound)"
+assert_eq "head moved → reason names both heads" "PR head moved: reviewed abc1234, now def7654" "$(field "$out" reason)"
+assert_eq "other PR → not bound" "the review job reviewed PR #7, the gate found PR #8" "$(field "$(bind GATE_PR_NUMBER=8)" reason)"
+assert_eq "gate found none → not bound" "the gate found no pipeline PR for the issue" "$(field "$(bind GATE_FOUND=false)" reason)"
+assert_eq "no claimed head → not bound" "the review job reported no head SHA" "$(field "$(bind CLAIMED_HEAD_SHA=)" reason)"
+rc=0; env REVIEW_PR_NUMBER= bash "$BIND" >/dev/null 2>&1 || rc=$?
+assert_eq "missing REVIEW_PR_NUMBER → exit 2" "2" "$rc"
+
+section "block reasons"
+block() { local log="$T/gh.log"; : > "$log"; env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$log" REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=100 FOUND=true VERDICT=approve "$@" bash "$BLOCK" >/dev/null; cat "$log"; }
+calls="$(block BINDING_REASON='PR head moved: reviewed abc1234, now def7654')"
+if [[ "$calls" == *'Auto-merge held: verdict not bound to the PR head — PR head moved: reviewed abc1234, now def7654'* ]]; then pass "binding failure is the reason"; else fail "binding failure is the reason" "$calls"; fi
+calls="$(block PLAN_COVERAGE=partial)"
+if [[ "$calls" == *'Auto-merge held: plan coverage on the final head is partial'* ]]; then pass "coverage is the reason"; else fail "coverage is the reason" "$calls"; fi
+calls="$(block VERDICT=block BINDING_REASON=x)"
+if [[ "$calls" == *'agent review verdict: block (gate 4)'* ]]; then pass "a non-approve verdict still wins"; else fail "a non-approve verdict still wins" "$calls"; fi
+calls="$(block PLAN_COVERAGE=complete ENVELOPE=fail ENVELOPE_REASON=checks)"
+if [[ "$calls" == *'merge-envelope failed: checks'* ]]; then pass "complete coverage falls through to the envelope"; else fail "complete coverage falls through to the envelope" "$calls"; fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi

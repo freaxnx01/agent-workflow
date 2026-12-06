@@ -2,12 +2,15 @@
 #
 # post-auto-review-block.sh — Surface that a review path refused
 # to promote the PR and stamp the originating issue with
-# `ai:review-blocked`. Called from the `ai_review_ai_merge` job in
+# `ai:review-blocked`. Called from the review gate jobs
+# (`ai_review_ai_merge_gate`, `ai_review_human_merge_gate`) in
 # agent-implement.yml on every refusal path:
 #
 #   - self-modification guard fired (ADR-002 §"Self-modification")
 #   - find-pipeline-pr.sh produced no allowlisted pipeline-opened PR
 #   - review verdict != approve
+#   - the verdict is not bound to the PR head the gate sees (#535, ADR-020)
+#   - plan coverage on the final head is not complete (#535, ADR-020)
 #   - review verdict = approve but check-merge-envelope.sh returned fail
 #
 # Required environment variables:
@@ -36,6 +39,10 @@
 #   SELF_FIX_OUTCOME     The self-fix step's outcome (#474). "failure" means it
 #                        timed out or crashed — the step is continue-on-error
 #                        so this script still runs — and the reason says so.
+#   BINDING_REASON    check-verdict-binding.sh's reason when the gate could not
+#                     bind an approve verdict to the PR head it sees (#535).
+#   PLAN_COVERAGE     plan-coverage-step.sh's grade on the gate's final head
+#                     (#535). Anything but "complete" holds the merge.
 #
 # Exit codes:
 #   0  success (refusal surfaced)
@@ -62,6 +69,8 @@ SELF_FIX_MAX="${SELF_FIX_MAX:-}"
 SELF_FIX_OUTCOME="${SELF_FIX_OUTCOME:-}"
 MODE="${MODE:-ai-merge}"
 REVIEW_REASON="${REVIEW_REASON:-}"
+BINDING_REASON="${BINDING_REASON:-}"
+PLAN_COVERAGE="${PLAN_COVERAGE:-}"
 
 # Comment-prefix wording differs by mode; reason text is identical.
 case "$MODE" in
@@ -87,6 +96,10 @@ elif [[ "$VERDICT" != 'approve' ]]; then
   else
     reason="agent review verdict: ${VERDICT:-<none>} (gate 4)"
   fi
+elif [[ -n "$BINDING_REASON" ]]; then
+  reason="verdict not bound to the PR head — ${BINDING_REASON}"
+elif [[ -n "$PLAN_COVERAGE" && "$PLAN_COVERAGE" != 'complete' ]]; then
+  reason="plan coverage on the final head is ${PLAN_COVERAGE}"
 else
   gate_note=''
   [[ -n "$FAILED_GATES" ]] && gate_note=" (failed gates: $FAILED_GATES)"
