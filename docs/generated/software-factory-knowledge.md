@@ -3091,7 +3091,7 @@ agent's.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@4098cd5)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@6c68685)
 
 # The unattended enrich lane
 
@@ -3354,6 +3354,7 @@ script:
 | `failed (enrich exited <rc>)` | The nested enrich session crashed; escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
 | `skipped (API unavailable — spend limit or credit; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=sdk` only — the Agent SDK refused for billing (org spend limit or empty credit); not the issue's fault, so no `needs-human`, and the run stops before the next issue. See "Enriching on the API credit (SDK runtime)". The `; enrichment-ongoing still set` suffix appears when this session had already taken the lock before the refusal arrived, `; enrichment-ongoing state unknown` when the labels could not be read — check the issue by hand; see "When something is wedged" |
 | `failed (…); ESCALATION FAILED: needs-human not applied, enrichment-ongoing may still be set` | Any escalation above (timeout, crash, incomplete enrich), AND the escalation call itself failed — the issue may be stuck; fix by hand |
+| `skipped (usage limit — subscription window spent; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=cli` only — `claude --print` failed and its output says the Max subscription's usage limit (the 5-hour window) is spent; the CLI wrapper exits `76`. Not the issue's fault, so no `needs-human`, and the run stops before the next issue; the next timer firing tries again. The suffixes mean the same as for the SDK refusal above |
 | `needs-human` | The enrich session hit a one-way door, a ⛔ Blocked item, or a `[low]` assumption (the last only on a repo without `accept_low=`) and handed it over |
 | `skipped (could not read labels — not dispatching)` | A post-enrich label re-read (`needs-human`, `needs-enrichment`, or `parked`) failed, or returned a state the driver did not expect; refuses to dispatch rather than guess |
 | `failed (enrich did not complete)` | The nested session exited 0 but neither enriched nor escalated the issue (prose-only reply, a denied tool, a stop on an error, or its own `needs-human` write failing) — `needs-enrichment` is still there and `needs-human` is not. Escalated to `needs-human` and the lock released, so the issue cannot silently drop out of the lane (#458) |
