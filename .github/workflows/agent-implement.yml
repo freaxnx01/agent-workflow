@@ -420,16 +420,16 @@ on:
       ai-review-human-merge-merge-attempted:
         description: |
           "true" or "false" — whether `gh pr merge` was invoked by the
-          ai_review_human_merge job. Always "false" on the human-merge path (it never
+          ai_review_human_merge_gate job. Always "false" on the human-merge path (it never
           merges); populated only when `stub-review-verdict` is set, as the
           test workflow's "no merge in human-merge" assertion surface.
-        value: ${{ jobs.ai_review_human_merge.outputs.merge-attempted }}
+        value: ${{ jobs.ai_review_human_merge_gate.outputs.merge-attempted }}
       ai-review-human-merge-ready-attempted:
         description: |
           "true" or "false" — whether `gh pr ready` (promote draft→ready)
           was invoked by the ai_review_human_merge job. True on the approve path.
           Populated only when `stub-review-verdict` is set.
-        value: ${{ jobs.ai_review_human_merge.outputs.ready-attempted }}
+        value: ${{ jobs.ai_review_human_merge_gate.outputs.ready-attempted }}
       ai-review-human-merge-self-fix-iterations-used:
         description: |
           Iterations actually used by the self-fix loop (0 if it never
@@ -2257,8 +2257,9 @@ jobs:
     # promote-to-ready performs no merge, there is intentionally NO
     # self-modification guard here (unlike ai_review_ai_merge) — promoting a draft
     # on freaxnx01/agent-workflow itself is safe, so this repo can dogfood
-    # the flow. Non-approve verdict or a missing PR leaves the PR draft and
-    # stamps ai:review-blocked. Mutually exclusive with ai_review_ai_merge via
+    # the flow. This job only produces the verdict (review + self-fix);
+    # ai_review_human_merge_gate decides (#535): a non-approve verdict or a
+    # missing PR leaves the PR draft and stamps ai:review-blocked. Mutually exclusive with ai_review_ai_merge via
     # the implement-job gate (human-merge wins when both labels are present).
     name: AI review, human merge — PR for issue #${{ inputs.issue-number }}
     needs: [implement, implement_gate]
@@ -2287,8 +2288,14 @@ jobs:
       pull-requests: write
       issues: write
     outputs:
-      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
-      ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+      found:            ${{ steps.find_pr.outputs.found }}
+      pr-number:        ${{ steps.find_pr.outputs.pr-number }}
+      first-verdict:    ${{ steps.verdict.outputs.value }}
+      self-fix-outcome: ${{ steps.self_fix.outcome }}
+      # Evidence: forgeable once the self-fix agent ran (#535).
+      verdict:          ${{ steps.final.outputs.verdict }}
+      head-sha:         ${{ steps.self_fix.outputs.head-sha || steps.find_pr.outputs.head-sha }}
+      reason:           ${{ steps.review.outputs.reason }}
       self-fix-iterations-used: ${{ steps.final.outputs.iterations-used }}
     steps:
       - name: Mint pipeline App token (optional)
@@ -2510,10 +2517,113 @@ jobs:
             printf 'iterations-used=%s\n' "${LOOP_ITERATIONS:-0}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Promote draft to ready (human-merge — no auto-merge)
+  ai_review_human_merge_gate:
+    # #535 / ADR-020: the human-merge promotion decision, on its own runner,
+    # never an agent. Promotes the draft to ready only; it never merges.
+    name: Gate human merge — PR for issue #${{ inputs.issue-number }}
+    needs: [implement, implement_gate, ai_review_human_merge]
+    if: ${{ !cancelled() && needs.ai_review_human_merge.result == 'success' }}
+    runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    outputs:
+      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
+      ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+    steps:
+      - name: Checkout consumer repo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          sparse-checkout: |
+            scripts
+            tests/mocks
+            tests/fixtures
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: |
+          mkdir -p .claude-pipeline/scripts \
+                   .claude-pipeline/tests/mocks \
+                   .claude-pipeline/tests/fixtures
+          cp -r scripts/. .claude-pipeline/scripts/
+          if [[ -d tests/mocks ]]; then
+            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
+          fi
+          if [[ -d tests/fixtures ]]; then
+            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
+          fi
+
+      - name: Wire gh mock + stub PR JSON (test mode)
+        if: inputs.stub-review-verdict != ''
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          STUB_ISSUE: ${{ inputs.issue-number }}
+          STUB_REPO: ${{ github.repository }}
+        run: |
+          log="$RUNNER_TEMP_DIR/gh-mock.log"
+          : > "$log"
+          # The stub PR must satisfy find-pipeline-pr.sh's verification (#343):
+          # a candidate is only accepted when it actually closes the issue. So
+          # the canned JSON carries the closingIssuesReferences a real
+          # pipeline PR has, scoped to this repo — without it the stub is
+          # rejected and every downstream assert job fails on a PR that was
+          # never found.
+          owner="${STUB_REPO%%/*}"; name="${STUB_REPO#*/}"
+          {
+            printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
+            printf 'GH_MOCK_LOG=%s\n' "$log"
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+              "$STUB_ISSUE" "$name" "$owner"
+          } >> "$GITHUB_ENV"
+
+      - name: Find pipeline-opened PR
+        # Re-found on the gate's own runner: the decision binds to what this
+        # lookup sees, not to the producer job's claim (#535).
+        id: find_pr
+        if: needs.ai_review_human_merge.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+        run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
+
+      - name: Resolve gated verdict
+        # Without self-fix no bash agent ran, so the first verdict is trusted.
+        id: verdict
+        env:
+          VERDICT: ${{ needs.ai_review_human_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_human_merge.outputs.first-verdict || needs.ai_review_human_merge.outputs.verdict }}
+          ITERATIONS: ${{ needs.ai_review_human_merge.outputs.self-fix-iterations-used }}
+        run: |
+          printf 'value=%s\n' "$VERDICT" >> "$GITHUB_OUTPUT"
+          printf 'iterations-used=%s\n' "${ITERATIONS:-0}" >> "$GITHUB_OUTPUT"
+      - name: Check verdict binding
+        id: binding
         if: |
-          steps.find_pr.outputs.found == 'true'
-          && steps.final.outputs.verdict == 'approve'
+          needs.ai_review_human_merge.outputs.found == 'true'
+          && steps.verdict.outputs.value == 'approve'
+        env:
+          REVIEW_PR_NUMBER: ${{ needs.ai_review_human_merge.outputs.pr-number }}
+          CLAIMED_HEAD_SHA: ${{ needs.ai_review_human_merge.outputs.head-sha }}
+          GATE_FOUND: ${{ steps.find_pr.outputs.found }}
+          GATE_PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: bash .claude-pipeline/scripts/check-verdict-binding.sh
+
+      - name: Promote draft to ready (human-merge — no auto-merge)
+        if: steps.binding.outputs.bound == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -2527,18 +2637,20 @@ jobs:
 
       - name: Mark issue blocked when review refuses or PR missing
         if: |
-          steps.find_pr.outputs.found != 'true'
-          || steps.final.outputs.verdict != 'approve'
+          needs.ai_review_human_merge.outputs.found != 'true'
+          || steps.verdict.outputs.value != 'approve'
+          || steps.binding.outputs.bound != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
-          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
-          FOUND: ${{ steps.find_pr.outputs.found }}
-          VERDICT: ${{ steps.final.outputs.verdict }}
-          REVIEW_REASON: ${{ steps.review.outputs.reason }}
-          SELF_FIX_OUTCOME: ${{ steps.self_fix.outcome }}
-          SELF_FIX_ITERATIONS: ${{ steps.final.outputs.iterations-used }}
+          PR_NUMBER: ${{ needs.ai_review_human_merge.outputs.pr-number }}
+          FOUND: ${{ needs.ai_review_human_merge.outputs.found }}
+          VERDICT: ${{ steps.verdict.outputs.value }}
+          REVIEW_REASON: ${{ needs.ai_review_human_merge.outputs.reason }}
+          SELF_FIX_OUTCOME: ${{ needs.ai_review_human_merge.outputs.self-fix-outcome }}
+          BINDING_REASON: ${{ steps.binding.outputs.reason }}
+          SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}
           MODE: human-merge
         run: bash .claude-pipeline/scripts/post-auto-review-block.sh

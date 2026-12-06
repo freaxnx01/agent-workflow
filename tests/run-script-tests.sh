@@ -1874,8 +1874,8 @@ assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -c 'continue-on-error: 
 assert_equals "$(grep -cE '^    timeout-minutes: 45$' "$WF")" "2" \
   "both review jobs are capped at 45 minutes (#474)"
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "1" \
-  "the AI-merge gate's blocked step receives the self-fix outcome (#474, #535)"
+assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "2" \
+  "both gates' blocked steps receive the self-fix outcome (#474, #535)"
 
 # #593: the first review builds its ai-review marker from SELF_FIX_MAX, so both
 # real review steps must receive the cap — but only when self-fix is on, since
@@ -1952,7 +1952,7 @@ assert_contains "$calls" '--body Review held: review could not complete — no u
 
 # Both blocked steps hand the review reason to post-auto-review-block.sh (#490).
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'REVIEW_REASON: ${{ needs.ai_review_' "$ROOT/.github/workflows/agent-implement.yml")" "1" \
+assert_equals "$(grep -c 'REVIEW_REASON: ${{ needs.ai_review_' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
   "blocked steps in the gate jobs pass the review reason (#490, #535)"
 
 # #490: review-pr.sh overwrites the agent's summary/concerns with its own
@@ -4892,9 +4892,10 @@ fi
 # The pipeline-ref checkouts fetch agent-workflow itself and must keep the
 # default token — scoping the change.
 # The count tracks the number of jobs that check the pipeline out, not the rule
-# — #597's implement_prefail job brought its own and made it five.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "6" \
-  "the six pipeline-ref checkouts are still present and untouched"
+# — #597's implement_prefail job brought its own and made it five; the two
+# gate jobs (#535) made it seven.
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "7" \
+  "the seven pipeline-ref checkouts are still present and untouched"
 
 # Both review jobs and the implement gate must mint their own token. Passing one
 # between jobs via a job output is not an option: job outputs are not
@@ -4922,6 +4923,10 @@ assert_contains "$aigate" 'plan-coverage-step.sh' "plan coverage is recomputed o
 assert_contains "$aigate" "needs.ai_review_ai_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_ai_merge.outputs.first-verdict" \
   "without self-fix the gate uses the pre-agent verdict"
 
+hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
+assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
+
 section "agent-implement.test.yml — caller permissions cover the callee (#435)"
 
 # A reusable workflow's caller must grant at least what the callee's jobs
@@ -4946,7 +4951,11 @@ d = yaml.safe_load(open(sys.argv[1]))
 need = {}
 for job in d["jobs"].values():
     for k, v in (job.get("permissions") or {}).items():
-        need[k] = v
+        # The strongest level any job asks for wins, not the last one (#535:
+        # a read-only gate job after write jobs must not lower the union).
+        rank = {"none": 0, "read": 1, "write": 2}
+        if k not in need or rank.get(v, 0) > rank.get(need[k], 0):
+            need[k] = v
 print("\n".join(f"{k}: {v}" for k, v in sorted(need.items())))
 ' "$1"
 }
