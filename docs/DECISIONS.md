@@ -1804,6 +1804,11 @@ fail on a full artifact quota (#404); job outputs carry the few KB needed.
 repo whose budget already reads low (ADR-019); a forged verdict after self-fix
 still has to pass the envelope, plan coverage, head binding and the required
 checks branch protection enforces, but its quality judgement is not re-checked.
+On persistent self-hosted runners the review jobs' pre-agent outputs are
+evidence too (an earlier agent on the same machine can leave tooling in
+`$HOME`), so those bounds (envelope, plan coverage, head binding, required
+checks) apply even when no self-fix ran; `gate-runner-labels` moves only the
+gates, not the producer jobs.
 The agents' own write tokens can push and enable auto-merge directly, bounded
 only by branch protection. On persistent self-hosted runners an agent can leave
 changes for a later job; `gate-runner-labels` moves the gates elsewhere. See the
