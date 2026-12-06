@@ -31,10 +31,16 @@
 # `set -o pipefail` reports the rightmost non-zero status, so if `claude`
 # exited 0 without draining stdin and the feeding command took SIGPIPE, the
 # pipeline would report that command's status instead of the session's.
-# `claude` must stay the last command executed so its exit status is this
-# script's exit status verbatim.
+# The session's exit status is passed through verbatim, with one exception:
+# when `claude` failed AND its output says the subscription usage limit (the
+# 5-hour window) is spent, the wrapper exits 76. That refusal is not the
+# issue's fault and every further issue would hit it too, so autopilot.sh
+# stops the run without escalating — the CLI counterpart of the SDK wrapper's
+# 75. Only a failed session is inspected: limit text in a successful one is
+# the model talking.
 #
-# Exits with the nested session's status; 2 on usage error.
+# Exits with the nested session's status; 76 on the usage limit; 2 on usage
+# error.
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -60,4 +66,11 @@ if [[ "${ENRICH_ACCEPT_LOW:-0}" == "1" ]]; then
   prompt+=" --accept-low"
 fi
 
-claude "${args[@]}" <<< "$prompt" > "$log_dir/enrich-$issue.log" 2>&1
+USAGE_LIMIT_RE='usage limit reached|hit your (usage )?limit|[0-9]+-hour limit reached|limit will reset'
+
+rc=0
+claude "${args[@]}" <<< "$prompt" > "$log_dir/enrich-$issue.log" 2>&1 || rc=$?
+if (( rc != 0 )) && grep -qiE "$USAGE_LIMIT_RE" "$log_dir/enrich-$issue.log"; then
+  exit 76
+fi
+exit "$rc"

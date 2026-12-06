@@ -96,6 +96,7 @@ DISABLE_FLAG="${AUTOPILOT_DISABLE_FLAG:-$HOME/.config/agent-workflow/autopilot.d
 ENRICH_CMD="${ENRICH_CMD:-}"
 SDK_RUNNER_DIR="${AUTOPILOT_SDK_RUNNER_DIR:-$ROOT/scripts/sdk-runner}"
 SDK_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh"
+CLI_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich.sh"
 AUTOPILOT_STOP=0
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
@@ -140,8 +141,27 @@ resolve_enrich_cmd() {
   if [[ "${AUTOPILOT_ENRICH_RUNTIME:-cli}" == sdk ]]; then
     ENRICH_CMD="$SDK_ENRICH_CMD"
   else
-    ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich.sh"
+    ENRICH_CMD="$CLI_ENRICH_CMD"
   fi
+}
+
+# A refusal that is not the issue's fault (billing, usage limit): log it, do
+# not escalate, and stop the run — every further issue would hit the same
+# wall. /enrich takes the enrichment-ongoing lock at Step 2.5, before this
+# process ever sees a result — a refusal arriving after that leaves the lock on
+# the issue with no escalation to release it. Name that in the log line itself
+# so it is visible without reading the spec.
+stop_run_on_refusal() {
+  local repo="$1" n="$2" reason="$3" lock_state=0
+  issue_label_state "$repo" "$n" enrichment-ongoing || lock_state=$?
+  case "$lock_state" in
+    0) log_issue "$repo" "$n" "skipped ($reason; not escalated; enrichment-ongoing still set)" ;;
+    1) log_issue "$repo" "$n" "skipped ($reason; not escalated)" ;;
+    # 2 = could not read the labels: never report it as "no lock" (see
+    # issue_label_state's contract) — a wedged issue must stay visible.
+    *) log_issue "$repo" "$n" "skipped ($reason; not escalated; enrichment-ongoing state unknown)" ;;
+  esac
+  AUTOPILOT_STOP=1
 }
 
 # With the SDK wrapper, a missing key or runner would fail every issue and
@@ -298,22 +318,13 @@ process_issue() {
   # exit, not a billing signal, so it falls through to the generic crash
   # escalation below instead.
   if (( rc == 75 )) && [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
-    # /enrich takes the enrichment-ongoing lock at Step 2.5, before this
-    # process ever sees a result — a refusal arriving after that leaves the
-    # lock on the issue with no escalation to release it. Name that in the
-    # log line itself so it is visible without reading the spec.
-    local lock_state=0
-    issue_label_state "$repo" "$n" enrichment-ongoing || lock_state=$?
-    case "$lock_state" in
-      0) log_issue "$repo" "$n" \
-           "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)" ;;
-      1) log_issue "$repo" "$n" "skipped (API unavailable — spend limit or credit; not escalated)" ;;
-      # 2 = could not read the labels: never report it as "no lock" (see
-      # issue_label_state's contract) — a wedged issue must stay visible.
-      *) log_issue "$repo" "$n" \
-           "skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing state unknown)" ;;
-    esac
-    AUTOPILOT_STOP=1
+    stop_run_on_refusal "$repo" "$n" "API unavailable — spend limit or credit"
+    return 0
+  fi
+  # 76: the CLI wrapper saw the subscription usage limit (the 5-hour window).
+  # Same reasoning as 75 above, and likewise only from the resolved wrapper.
+  if (( rc == 76 )) && [[ "$ENRICH_CMD" == "$CLI_ENRICH_CMD" ]]; then
+    stop_run_on_refusal "$repo" "$n" "usage limit — subscription window spent"
     return 0
   fi
 

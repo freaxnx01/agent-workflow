@@ -968,6 +968,45 @@ case "$out" in
   *) fail "a billing refusal with unreadable labels says the lock state is unknown" "output was: $out" ;;
 esac
 
+# cli runtime, the 5-hour subscription window spent: the real CLI wrapper
+# (a stubbed `claude` prints the limit message and exits 1) maps it to 76.
+# Logged, not escalated, and the run stops before the next issue.
+mkdir -p "$TMPDIR_T/claude-bin"
+cat > "$TMPDIR_T/claude-bin/claude" <<'STUB'
+#!/usr/bin/env bash
+cat > /dev/null
+printf 'Claude AI usage limit reached|1765000000\n'
+exit 1
+STUB
+chmod +x "$TMPDIR_T/claude-bin/claude"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD \
+  PATH="$TMPDIR_T/claude-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap.conf" --max 2 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (usage limit — subscription window spent; not escalated)"*)
+    pass "a cli usage limit logs the skip" ;;
+  *) fail "a cli usage limit logs the skip" "output was: $out" ;;
+esac
+case "$out" in
+  *"#49"*) fail "a cli usage limit stops before the next issue" "output was: $out" ;;
+  *) pass "a cli usage limit stops before the next issue" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "a cli usage limit writes no label" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+else
+  pass "a cli usage limit writes no label"
+fi
+
+# 76 from anything but the resolved CLI wrapper is not a usage-limit signal.
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC=76 run_driver)"
+case "$out" in
+  *"o/r#41 failed (enrich exited 76)"*) pass "an override's exit 76 is a generic crash" ;;
+  *) fail "an override's exit 76 is a generic crash" "output was: $out" ;;
+esac
+
 # resolve_enrich_cmd, called on the sourced driver.
 resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
 assert_eq "sdk resolves to the SDK wrapper" "$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh" "$resolved"
