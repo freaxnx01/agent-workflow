@@ -347,6 +347,7 @@ section "binding"
 # SHA is evidence. The gate re-derives both and refuses when they disagree.
 bind() { env REVIEW_PR_NUMBER=7 CLAIMED_HEAD_SHA=abc1234567 GATE_FOUND=true GATE_PR_NUMBER=7 GATE_HEAD_SHA=abc1234567 "$@" bash "$BIND"; }
 assert_eq "same PR, same head → bound" "true" "$(field "$(bind)" bound)"
+assert_eq "bound → empty reason" "" "$(field "$(bind)" reason)"
 out="$(bind GATE_HEAD_SHA=def7654321)"
 assert_eq "head moved → not bound" "false" "$(field "$out" bound)"
 assert_eq "head moved → reason names both heads" "PR head moved: reviewed abc1234, now def7654" "$(field "$out" reason)"
@@ -376,6 +377,12 @@ rc=0; out="$(env REVIEW_PR_NUMBER=$'7\nbound=true' CLAIMED_HEAD_SHA=abc1234567 G
 assert_eq "malformed REVIEW_PR_NUMBER → exit 0 (fails closed, not a usage error)" "0" "$rc"
 assert_eq "malformed REVIEW_PR_NUMBER → not bound" "false" "$(field "$out" bound)"
 assert_eq "injected newline in REVIEW_PR_NUMBER never produces a second bound= line" "1" "$(grep -c '^bound=' <<< "$out")"
+out="$(bind GATE_PR_NUMBER=$'7\nbound=true')"
+assert_eq "malformed GATE_PR_NUMBER → not bound" "false" "$(field "$out" bound)"
+assert_eq "injected newline in GATE_PR_NUMBER never produces a second bound= line" "1" "$(grep -c '^bound=' <<< "$out")"
+out="$(bind GATE_HEAD_SHA="$evil")"
+assert_eq "malformed GATE_HEAD_SHA → not bound" "false" "$(field "$out" bound)"
+assert_eq "injected newline in GATE_HEAD_SHA never produces a second bound= line" "1" "$(grep -c '^bound=' <<< "$out")"
 
 section "block reasons"
 block() { local log="$T/gh.log"; : > "$log"; env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$log" REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=100 FOUND=true VERDICT=approve "$@" bash "$BLOCK" >/dev/null; cat "$log"; }
