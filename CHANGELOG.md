@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.7.0) - 2026-12-06
+
+**Upgrading from 2.6.x:** no change to a consumer's `agent.yml` is needed. The
+run report now names the billing source (#757). The autopilot lane can enrich
+through the Claude Agent SDK, so it draws the Max plan's monthly API credit:
+opt in per host with `enrich_runtime=sdk` in `autopilot.conf`, run `npm ci` in
+`scripts/sdk-runner`, and set `AUTOPILOT_ANTHROPIC_API_KEY` in `autopilot.env`
+(#758, see `docs/AUTOPILOT.md`). Hosts without the key stay on the CLI path.
+
+### Added
+
+- **report:** Show the billing source in the run report (#757)
+- **autopilot:** Run headless enrichment through the Agent SDK (#758) (#760)
+
+### Documentation
+
+- **report:** Add spec and plan for the billing source in the run report (#751) (#756)
+- **autopilot:** Add spec and plan for Agent SDK enrichment (#758) (#759)
+
 ## [2.6.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.6.0) - 2026-12-05
 
 **Upgrading from 2.5.x:** no change to a consumer's `agent.yml` is needed. A
