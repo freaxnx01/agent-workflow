@@ -2,9 +2,15 @@
 #
 # post-auto-review-block.sh — Surface that a review path refused
 # to promote the PR and stamp the originating issue with
-# `ai:review-blocked`. Called from the review gate jobs
-# (`ai_review_ai_merge_gate`, `ai_review_human_merge_gate`) in
-# agent-implement.yml on every refusal path:
+# `ai:review-blocked`. Called from the review jobs
+# (`ai_review_ai_merge`, `ai_review_human_merge`) in
+# agent-implement.yml on every refusal path. BINDING_REASON and
+# PLAN_COVERAGE are produced by check-verdict-binding.sh and
+# plan-coverage-step.sh respectively, run from dedicated gate jobs
+# (`ai_review_ai_merge_gate`, `ai_review_human_merge_gate`) that re-derive
+# the PR on their own runner after the review job's agent ran (#535,
+# ADR-020, tracked in #553 Tasks 6-7); until those gate jobs land, both
+# stay unset and this script's reason chain never reaches them:
 #
 #   - self-modification guard fired (ADR-002 §"Self-modification")
 #   - find-pipeline-pr.sh produced no allowlisted pipeline-opened PR
