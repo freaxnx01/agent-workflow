@@ -32,9 +32,13 @@
 #   azdo_latest_rev <id>
 #                       echoes the highest revision number of the work item
 #   azdo_set_tags <id> <tags> [expected_rev]
-#   azdo_remove_tag <id> <tag> [expected_rev]
 #                       with [expected_rev] the write is conditional on that
-#                       revision (exit 64 if the item has moved on)
+#                       revision (exit 64 if the item has moved on); opt-in,
+#                       since this function has no read of its own
+#   azdo_add_tag <id> <tag> [expected_rev]
+#   azdo_remove_tag <id> <tag> [expected_rev]
+#                       guarded by the revision THEY READ unless [expected_rev]
+#                       overrides it (exit 64 if the item has moved on)
 #   azdo_editors_since_tag <id> <tag>
 #                       echoes the unique identities of every revision after
 #                       that addition, one per line (exit 64 if no revision has
@@ -50,9 +54,11 @@
 #          azdo_remove_tag, _azdo_edit_tags, azdo_tag_adder,
 #          azdo_editors_since_tag: a usage error (missing/malformed arguments)
 #   64 azdo_tag_adder, azdo_editors_since_tag: the tag is in no revision of the
-#      work item. azdo_set_tags, azdo_remove_tag, _azdo_edit_tags: a revision
-#      conflict (TestPatchOperationFailedException) when an expected revision
-#      is given.
+#      work item. azdo_set_tags (when given an expected revision), azdo_add_tag,
+#      azdo_remove_tag, _azdo_edit_tags, azdo_set_description: a revision
+#      conflict (TestPatchOperationFailedException) -- the item moved on since
+#      the revision the write guarded against. Never retried internally; the
+#      caller decides (#500).
 #
 # Callers must CAPTURE the status rather than calling bare. Sourcing this file
 # applies `set -e` to the caller (as detect-forge.sh already does), so a bare
@@ -774,8 +780,13 @@ for c in comments:
 # The transform's status is checked explicitly: callers invoke with `||`, which
 # suppresses errexit here, and an empty `next` would clear every tag.
 #
-# [expected-rev] is passed to azdo_set_tags unchanged; exit codes are its (64 =
-# the item moved since that revision).
+# The guard is DEFAULT-ON (#500): without [expected-rev] the rev comes from this
+# same read, so a plain caller is covered too, not just one that remembered to
+# pass one. An explicit [expected-rev] wins over the read, which is what lets a
+# caller cover a read-compose-write window wider than this function's own read
+# (e.g. /enrich composing a description between reading it and writing it). A
+# read whose rev is missing or not an integer refuses the write (exit 1, no
+# PATCH) rather than falling back to an unguarded one.
 _azdo_edit_tags() {
   local id="${1-}" mode="${2-}" tag="${3-}" rev="${4-}"
   if [[ -z "$id" || -z "$mode" || -z "$tag" ]]; then
@@ -790,8 +801,8 @@ _azdo_edit_tags() {
     return 1
   fi
 
-  local next
-  next=$(printf '%s' "$row" | python3 -c '
+  local parsed next read_rev
+  parsed=$(printf '%s' "$row" | python3 -c '
 import sys, json
 row = json.loads(sys.stdin.readline())
 mode, tag = sys.argv[1], sys.argv[2]
@@ -801,19 +812,32 @@ if mode == "add":
         tags.append(tag)
 else:
     tags = [t for t in tags if t.lower() != tag.lower()]
+rev = row.get("rev")
+print(rev if isinstance(rev, int) and not isinstance(rev, bool) else "")
 print("; ".join(tags))' "$mode" "$tag") || {
     echo "_azdo_edit_tags: could not compute the new tag set for work item $id — refusing to write" >&2
     return 1
   }
+  read_rev=$(printf '%s\n' "$parsed" | sed -n 1p)
+  next=$(printf '%s\n' "$parsed" | sed -n 2p)
+
+  if [[ -z "$rev" ]]; then
+    if [[ ! "$read_rev" =~ ^[0-9]+$ ]]; then
+      echo "_azdo_edit_tags: work item $id was read without a revision — refusing to write" >&2
+      return 1
+    fi
+    rev="$read_rev"
+  fi
 
   azdo_set_tags "$id" "$next" "$rev"
 }
 
-# azdo_add_tag <id> <tag>  adds one tag, preserving the rest.
-azdo_add_tag() { _azdo_edit_tags "${1-}" add "${2-}"; }
+# azdo_add_tag <id> <tag> [expected-rev]  adds one tag, preserving the rest;
+# guarded by the rev it read unless [expected-rev] is given (exit 64 if stale).
+azdo_add_tag() { _azdo_edit_tags "${1-}" add "${2-}" "${3-}"; }
 
 # azdo_remove_tag <id> <tag> [expected-rev]  removes one tag, preserving the rest;
-# with [expected-rev] the write is conditional on that revision (exit 64 if stale).
+# guarded by the rev it read unless [expected-rev] is given (exit 64 if stale).
 azdo_remove_tag() { _azdo_edit_tags "${1-}" remove "${2-}" "${3-}"; }
 
 # azdo_latest_rev <id>  echoes the highest revision number of the work item.

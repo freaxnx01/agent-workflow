@@ -436,7 +436,14 @@ run_tag() {
 sent_value() {
   python3 -c '
 import json,sys
-print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["value"])' "$tg_dir/body.txt"
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[-1]["value"])' "$tg_dir/body.txt"
+}
+
+sent_test_op() {
+  python3 -c '
+import json,sys
+b = json.loads(open(sys.argv[1]).read().strip().splitlines()[0])
+print(b[0]["op"], b[0]["path"], b[0]["value"])' "$tg_dir/body.txt"
 }
 
 rm -f "$tg_dir/body.txt"
@@ -489,6 +496,46 @@ if [[ -s "$tg_dir/body.txt" ]]; then
 else
   pass "a failed tag transform sends no PATCH"
 fi
+
+# #500 -- the guard is DEFAULT-ON: without an explicit expected-rev the
+# function uses the rev it just read, so a plain caller is covered too.
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged.json azdo_add_tag 5 enrichment-ongoing >/dev/null
+assert_eq "add_tag leads with a test on the rev it read" "test /rev 12" "$(sent_test_op)"
+
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged.json azdo_remove_tag 5 roadmap >/dev/null
+assert_eq "remove_tag leads with a test on the rev it read" "test /rev 12" "$(sent_test_op)"
+
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged.json azdo_add_tag 5 enrichment-ongoing 99 >/dev/null
+assert_eq "an explicit expected rev wins over the read" "test /rev 99" "$(sent_test_op)"
+
+rm -f "$tg_dir/body.txt"
+rc=0
+run_tag azdo-fields-no-rev.json azdo_add_tag 5 enrichment-ongoing >/dev/null 2>&1 || rc=$?
+assert_eq "a read without a rev refuses the write" "1" "$rc"
+if [[ -s "$tg_dir/body.txt" ]]; then
+  fail "a read without a rev sends no PATCH" "a request body was recorded"
+else
+  pass "a read without a rev sends no PATCH"
+fi
+
+# Lost race: the server answers with the conflict; the library reports 64, no retry.
+rm -f "$tg_dir/body.txt" "$tg_dir/argv.txt"
+rc=0; out=$(
+  # shellcheck disable=SC2030,SC2031
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-fields-tagged.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-tags-rev-conflict.json" \
+         CURL_MOCK_BODY_LOG="$tg_dir/body.txt" CURL_MOCK_LOG="$tg_dir/argv.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_add_tag 5 enrichment-ongoing 2>/dev/null
+) || rc=$?
+assert_eq "add_tag lost race exits 64" "64" "$rc"
+assert_eq "add_tag lost race prints nothing" "" "$out"
+assert_eq "add_tag lost race is not retried" "1" "$(wc -l < "$tg_dir/argv.txt" | tr -d ' ')"
 
 # The usage line names what a caller actually types, not the private helper.
 usage_err="$(run_tag azdo-fields-tagged.json azdo_add_tag 5 2>&1 >/dev/null || true)"
