@@ -335,14 +335,15 @@ else
   pass "set_description sends no PATCH for an unreadable item"
 fi
 
-# Review Focus 2 — the op is chosen from the read, never fixed.
+# Review Focus 2 — the op is chosen from the read, never fixed. The test op on
+# /rev now leads the body (#500), so the add/replace op is LAST.
 rm -f "$sd_dir/body.txt"
 run_desc azdo-workitem-with-description.json azdo-set-description-stored.json \
   azdo_set_description 5 '<p>new</p>' >/dev/null
 assert_eq "an existing description is REPLACED" "replace" \
   "$(python3 -c '
 import json,sys
-print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["op"])' "$sd_dir/body.txt")"
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[-1]["op"])' "$sd_dir/body.txt")"
 
 rm -f "$sd_dir/body.txt"
 run_desc azdo-workitem-no-description.json azdo-set-description-stored.json \
@@ -350,7 +351,52 @@ run_desc azdo-workitem-no-description.json azdo-set-description-stored.json \
 assert_eq "an absent description is ADDead" "add" \
   "$(python3 -c '
 import json,sys
-print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["op"])' "$sd_dir/body.txt")"
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[-1]["op"])' "$sd_dir/body.txt")"
+
+# #500 -- the write leads with a json-patch `test` on /rev, taken from the same
+# read that chose add vs replace.
+rm -f "$sd_dir/body.txt"
+run_desc azdo-workitem-with-description.json azdo-set-description-stored.json \
+  azdo_set_description 5 '<p>new</p>' >/dev/null
+assert_eq "set_description leads with a test on the rev it read" "test /rev 3" \
+  "$(python3 -c '
+import json,sys
+b = json.loads(open(sys.argv[1]).read().strip().splitlines()[0])
+print(b[0]["op"], b[0]["path"], b[0]["value"])' "$sd_dir/body.txt")"
+
+rm -f "$sd_dir/body.txt"
+run_desc azdo-workitem-with-description.json azdo-set-description-stored.json \
+  azdo_set_description 5 '<p>new</p>' 99 >/dev/null
+assert_eq "set_description: an explicit rev wins" "99" \
+  "$(python3 -c '
+import json,sys
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["value"])' "$sd_dir/body.txt")"
+
+rc=0; out=$(run_desc azdo-workitem-with-description.json azdo-set-tags-rev-conflict.json \
+  azdo_set_description 5 '<p>new</p>' 2>/dev/null) || rc=$?
+assert_eq "set_description lost race exits 64" "64" "$rc"
+assert_eq "set_description lost race prints nothing" "" "$out"
+
+# A read without an integer rev refuses the write (exit 1, no PATCH).
+printf '{"id": 5, "fields": {"System.Id": 5}}' > "$sd_dir/no-rev.json"
+rm -f "$sd_dir/body.txt"
+rc=0
+# shellcheck disable=SC2030,SC2031
+(
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$sd_dir/no-rev.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-description-stored.json" \
+         CURL_MOCK_BODY_LOG="$sd_dir/body.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_set_description 5 '<p>new</p>' >/dev/null 2>&1
+) || rc=$?
+assert_eq "set_description: a read without a rev refuses the write" "1" "$rc"
+if [[ -s "$sd_dir/body.txt" ]]; then
+  fail "set_description: no PATCH without a rev" "a request body was recorded"
+else
+  pass "set_description: no PATCH without a rev"
+fi
 
 # Review Focus 1 — a failed read must not become a write.
 rm -f "$sd_dir/body.txt"

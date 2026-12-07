@@ -545,7 +545,32 @@ if "fields" not in d:
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
-# azdo_set_description <id> <html>  writes System.Description, echoes it back.
+# _azdo_description_row <id>  echoes {"rev": N, "description": "..."} -- ONE
+# read returning both, so the `test` op and the add/replace choice rest on the
+# same snapshot (#500). Deliberately a separate `az boards work-item show` call
+# rather than reusing azdo_description, which #498 edits independently --
+# duplicated for now, foldable once that lands.
+#
+# Exit 0; 1 on a read failure or a response without `fields` or an integer
+# `rev` -- the write must never fall back to an unguarded one.
+_azdo_description_row() {
+  local id="${1:?_azdo_description_row requires a work-item id}"
+  : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
+  az boards work-item show --id "$id" --org "$(azdo_org_url)" \
+      --output json --only-show-errors \
+  | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+rev = d.get("rev")
+if "fields" not in d or not isinstance(rev, int) or isinstance(rev, bool):
+    sys.stderr.write("_azdo_description_row: unexpected response shape\n")
+    sys.exit(1)
+print(json.dumps({"rev": rev,
+                  "description": d["fields"].get("System.Description", "")}))'
+}
+
+# azdo_set_description <id> <html> [expected-rev]  writes System.Description,
+# echoes it back.
 #
 # WARNING -- the id is ORG-SCOPED. This PATCH goes to the same project-less URL
 # as azdo_set_tags, so the note above that function applies here in full --
@@ -567,43 +592,55 @@ sys.stdout.write(d["fields"].get("System.Description", ""))'
 # whole write path rests on it. The service does rewrite the stored markup
 # (`<p>x</p>` comes back `<p>x </p>`), so never compare a round trip with `==`.
 #
-# Exit 0 success, 1 read or write failure, 2 usage.
+# The write is guarded by a json-patch `test` on /rev (#500), taken from the
+# same read that chooses `add` vs `replace` unless [expected-rev] overrides it
+# -- the override is what lets a caller cover a read-compose-write window wider
+# than this function's own read (e.g. /enrich composing the body in between).
+# Live evidence that the op works and is atomic -- a stale rev is rejected and
+# the replace does NOT apply: docs/ai-notes/2026-10-08-azdo-writeback-live-run.md,
+# Step 5.
+#
+# Exit 0 success, 1 read or write failure (including a read without an integer
+# rev), 2 usage, 64 revision conflict (never retried; the caller decides).
 azdo_set_description() {
-  local id="${1-}" html="${2-}"
+  local id="${1-}" html="${2-}" rev="${3-}"
   if [[ -z "$id" || $# -lt 2 ]]; then
-    echo "usage: azdo_set_description <id> <html>" >&2
+    echo "usage: azdo_set_description <id> <html> [expected-rev]" >&2
+    return 2
+  fi
+  if [[ -n "$rev" && ! "$rev" =~ ^[0-9]+$ ]]; then
+    echo "azdo_set_description: expected revision must be an integer, got '$rev'" >&2
     return 2
   fi
   : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
 
-  local current rc=0
-  current="$(azdo_description "$id")" || rc=$?
-  if [[ $rc -ne 0 ]]; then
+  local row rc=0
+  row="$(_azdo_description_row "$id")" || rc=$?
+  if [[ $rc -ne 0 || -z "$row" ]]; then
     echo "azdo_set_description: could not read work item $id — refusing to write" >&2
     return 1
   fi
 
+  local current read_rev
+  current=$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')
+  read_rev=$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')
+  [[ -n "$rev" ]] || rev="$read_rev"
+
   local op=add
   [[ -n "$current" ]] && op=replace
 
-  local url body out
-  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
+  local body
   body=$(python3 -c '
 import json, sys
-print(json.dumps([{"op": sys.argv[1], "path": "/fields/System.Description",
-                   "value": sys.argv[2]}]))' "$op" "$html")
+print(json.dumps([{"op": "test", "path": "/rev", "value": int(sys.argv[3])},
+                  {"op": sys.argv[1], "path": "/fields/System.Description",
+                   "value": sys.argv[2]}]))' "$op" "$html" "$rev")
 
-  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
-    | curl -sS -K - \
-        -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" -d "$body") || return 1
-
-  printf '%s' "$out" | python3 -c '
+  local resp
+  resp=$(_azdo_patch_item azdo_set_description "$id" "$body") || return $?
+  printf '%s' "$resp" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-if "fields" not in d:
-    sys.stderr.write("azdo_set_description: unexpected response: %s\n" % str(d)[:200])
-    sys.exit(1)
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
