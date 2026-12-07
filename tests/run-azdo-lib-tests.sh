@@ -131,6 +131,14 @@ assert_eq "azdo_fields emits the item's rev" "7" \
   "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | tail -1 \
      | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["rev"])')"
 
+# rev is NOT defaulted: item 1 carries no `rev` in the batch response, and the
+# contract (see azdo_fields's own comment) is that this comes through as JSON
+# null -- distinguishable from "no revision" spelled as "" or 0 -- so a caller
+# guarding a write can tell the two apart.
+assert_eq "azdo_fields leaves rev null (not \"\" or 0) when the batch omits it" "None" \
+  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | head -1 \
+     | python3 -c 'import sys,json; print(json.loads(sys.stdin.readline())["rev"])')"
+
 section "azdo_areas / azdo_iterations — children[] and the null case"
 
 # The response is a SINGLE OBJECT, so a top-level [] query silently returns
@@ -582,6 +590,35 @@ rc=0; out=$(
 assert_eq "add_tag lost race exits 64" "64" "$rc"
 assert_eq "add_tag lost race prints nothing" "" "$out"
 assert_eq "add_tag lost race is not retried" "1" "$(wc -l < "$tg_dir/argv.txt" | tr -d ' ')"
+
+# Same lost-race path, but for the RELEASE call: azdo_remove_tag is what the
+# enrichment lock release goes through, and it must behave identically to
+# azdo_add_tag's default-on guard rather than falling back to an unguarded
+# write.
+rm -f "$tg_dir/body.txt" "$tg_dir/argv.txt"
+rc=0; out=$(
+  # shellcheck disable=SC2030,SC2031
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-fields-tagged.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-tags-rev-conflict.json" \
+         CURL_MOCK_BODY_LOG="$tg_dir/body.txt" CURL_MOCK_LOG="$tg_dir/argv.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_remove_tag 5 roadmap 2>/dev/null
+) || rc=$?
+assert_eq "remove_tag lost race exits 64" "64" "$rc"
+assert_eq "remove_tag lost race prints nothing" "" "$out"
+assert_eq "remove_tag lost race is not retried" "1" "$(wc -l < "$tg_dir/argv.txt" | tr -d ' ')"
+
+# A tag value with a newline inside it (seen in the wild) must survive the
+# read-modify-write whole: the transform used to hand back the new revision
+# and the new tag set as two positional lines, split with `sed -n Np`, so a
+# newline embedded in the tag value pushed part of the set onto a THIRD line
+# and that line was silently dropped.
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged-multiline.json azdo_add_tag 5 enrichment-ongoing >/dev/null
+assert_eq "a newline inside a tag value does not truncate the write" \
+  "$(printf 'parked\nroadmap; enrichment-ongoing')" "$(sent_value)"
 
 # The usage line names what a caller actually types, not the private helper.
 usage_err="$(run_tag azdo-fields-tagged.json azdo_add_tag 5 2>&1 >/dev/null || true)"

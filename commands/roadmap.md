@@ -380,8 +380,8 @@ ORDER BY [System.CreatedDate] DESC" | tr '\n' ',' | sed 's/,$//') || rc=$?
 
 ### promote `<n>` to `<milestone>`
 
-Drop the `roadmap` tag with `azdo_set_tags` — reading the current tags and
-writing back the remainder, as `/parked`'s unpark does — then set the iteration:
+Drop the `roadmap` tag with `azdo_remove_tag "<n>" roadmap` — guarded by the
+revision it reads itself, as `/parked`'s unpark does — then set the iteration:
 
 ```bash
 az boards work-item update --id "<n>" --org "$(azdo_org_url)" \
@@ -396,9 +396,9 @@ than creating one implicitly.
 
 ### defer `<n>` "<reason>"
 
-Add `roadmap` to the existing tags via `azdo_set_tags`, post the reason with
-`--discussion`, then move the item to the project **root iteration**, this
-forge's `backlog`:
+Add `roadmap` to the existing tags via `azdo_add_tag "<n>" roadmap` — same
+guard — post the reason with `--discussion`, then move the item to the
+project **root iteration**, this forge's `backlog`:
 
 ```bash
 az boards work-item update --id "<n>" --org "$(azdo_org_url)" \

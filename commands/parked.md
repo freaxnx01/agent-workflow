@@ -469,20 +469,16 @@ so this will not catch `unparked` or `parked-later`. Verified.
 
 ### unpark `<n>`
 
-Read the current tags, drop `parked`, write the rest back:
+`azdo_remove_tag` reads the current tags, drops `parked`, and writes the rest
+back, guarded by the revision it just read:
 
 ```bash
-cur=$(azdo_fields "<n>" | python3 -c 'import sys,json; print(json.loads(sys.stdin.readline())["tags"])')
-new=$(python3 -c '
-import sys
-tags = [t.strip() for t in sys.argv[1].split(";") if t.strip() and t.strip() != "parked"]
-print(";".join(tags))' "$cur")
-azdo_set_tags "<n>" "$new"
+azdo_remove_tag "<n>" parked
 ```
 
-Report from that read-back, not from an exit code. If `new` is empty the item
-ends with no tags at all, which is correct and is why `azdo_set_tags` accepts an
-empty value.
+Report from that echoed tag string, not from an exit code. An item left with
+no tags at all is correct and is why `azdo_set_tags` — which `azdo_remove_tag`
+writes through — accepts an empty value.
 
 **Then offer the recorded iteration back.** `repark` writes an `iteration-was:`
 comment whenever it moved the item out of a sprint. Read the newest one, and

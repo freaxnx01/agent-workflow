@@ -22,8 +22,10 @@
 #   azdo_description_format <id>
 #                       echoes `markdown` or `html` — the stored format of the
 #                       item's System.Description
-#   azdo_set_markdown_description <id> <body-file>
-#                       writes System.Description as Markdown, echoes it back
+#   azdo_set_markdown_description <id> <body-file> [expected_rev]
+#                       writes System.Description as Markdown, echoes it back;
+#                       guarded by the revision it reads unless [expected_rev]
+#                       overrides it (exit 64 if the item has moved on)
 #   azdo_closed_states  echoes "'A','B'" — the project's closed state names
 #   azdo_wiql <query>   echoes matching work-item ids, one per line
 #   azdo_tag_adder <id> <tag>
@@ -55,9 +57,10 @@
 #          azdo_editors_since_tag: a usage error (missing/malformed arguments)
 #   64 azdo_tag_adder, azdo_editors_since_tag: the tag is in no revision of the
 #      work item. azdo_set_tags (when given an expected revision), azdo_add_tag,
-#      azdo_remove_tag, _azdo_edit_tags, azdo_set_description: a revision
-#      conflict (TestPatchOperationFailedException) -- the item moved on since
-#      the revision the write guarded against. Never retried internally; the
+#      azdo_remove_tag, _azdo_edit_tags, azdo_set_description,
+#      azdo_set_markdown_description: a revision conflict
+#      (TestPatchOperationFailedException) -- the item moved on since the
+#      revision the write guarded against. Never retried internally; the
 #      caller decides (#500).
 #
 # Callers must CAPTURE the status rather than calling bare. Sourcing this file
@@ -453,24 +456,39 @@ azdo_active_pr_work_items() {
 # any error message, since this one is private and a caller-facing message
 # naming it would be confusing.
 #
+# The body goes to curl as a FILE (`--data-binary @`), not an argument: a
+# Markdown description runs to tens of kilobytes, and Linux caps a single argv
+# entry at 128 KiB (see azdo_create_markdown_item).
+#
 # Exit 0 (response JSON on stdout); 64 revision conflict (the leading `test`
 # op on /rev failed -- nothing was applied, nothing is echoed); 1 any other
-# failure (transport error, or a response without `fields`).
+# failure (transport error, an unparseable response, or a response without
+# `fields`).
 #
 # The library never retries: the caller decides (#500).
 _azdo_patch_item() {
   local caller="${1-}" id="${2-}" body="${3-}"
   : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
-  local url out
+  local url out body_file
   url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
+
+  # Removed on both paths rather than with a `trap ... EXIT`: this file is
+  # SOURCED, so a trap here would replace the calling script's own.
+  body_file="$(mktemp)"
+  printf '%s' "$body" > "$body_file"
   out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
     | curl -sS -K - \
         -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" -d "$body") || return 1
+        -X PATCH "$url" --data-binary "@$body_file") || { rm -f "$body_file"; return 1; }
+  rm -f "$body_file"
   printf '%s' "$out" | python3 -c '
 import sys, json
 caller = sys.argv[1]
-d = json.load(sys.stdin)
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.stderr.write("%s: unparseable response\n" % caller)
+    sys.exit(1)
 if d.get("typeKey") == "TestPatchOperationFailedException":
     sys.stderr.write("%s: revision conflict: %s\n" % (caller, d.get("message", "")))
     sys.exit(64)
@@ -545,16 +563,19 @@ if "fields" not in d:
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
-# _azdo_description_row <id>  echoes {"rev": N, "description": "..."} -- ONE
-# read returning both, so the `test` op and the add/replace choice rest on the
-# same snapshot (#500). Deliberately a separate `az boards work-item show` call
-# rather than reusing azdo_description, which #498 edits independently --
-# duplicated for now, foldable once that lands.
+# azdo_description_row <id>  echoes {"rev": N, "description": "..."} -- ONE
+# read returning both, so a caller composing a body from the current
+# description can guard its write with the same revision it read (#500), the
+# way azdo_set_description and azdo_set_markdown_description do internally.
+# Public so a command doc doesn't have to reach past an underscore-prefixed
+# name to get (description, rev) together. Deliberately a separate
+# `az boards work-item show` call rather than reusing azdo_description, which
+# #498 edits independently -- duplicated for now, foldable once that lands.
 #
 # Exit 0; 1 on a read failure or a response without `fields` or an integer
 # `rev` -- the write must never fall back to an unguarded one.
-_azdo_description_row() {
-  local id="${1:?_azdo_description_row requires a work-item id}"
+azdo_description_row() {
+  local id="${1:?azdo_description_row requires a work-item id}"
   : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
   az boards work-item show --id "$id" --org "$(azdo_org_url)" \
       --output json --only-show-errors \
@@ -563,7 +584,7 @@ import sys, json
 d = json.load(sys.stdin)
 rev = d.get("rev")
 if "fields" not in d or not isinstance(rev, int) or isinstance(rev, bool):
-    sys.stderr.write("_azdo_description_row: unexpected response shape\n")
+    sys.stderr.write("azdo_description_row: unexpected response shape\n")
     sys.exit(1)
 print(json.dumps({"rev": rev,
                   "description": d["fields"].get("System.Description", "")}))'
@@ -615,7 +636,7 @@ azdo_set_description() {
   : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
 
   local row rc=0
-  row="$(_azdo_description_row "$id")" || rc=$?
+  row="$(azdo_description_row "$id")" || rc=$?
   if [[ $rc -ne 0 || -z "$row" ]]; then
     echo "azdo_set_description: could not read work item $id — refusing to write" >&2
     return 1
@@ -692,8 +713,8 @@ fmt = (d.get("multilineFieldsFormat") or {}).get("System.Description") or "html"
 print(str(fmt).lower())'
 }
 
-# azdo_set_markdown_description <id> <body-file>  writes System.Description as
-# Markdown and echoes the stored value back (#683).
+# azdo_set_markdown_description <id> <body-file> [expected-rev]  writes
+# System.Description as Markdown and echoes the stored value back (#683).
 #
 # The counterpart of azdo_set_description for an item whose description format
 # is `markdown` -- ask azdo_description_format first, never guess. The body is
@@ -703,69 +724,69 @@ print(str(fmt).lower())'
 # in azdo_create_markdown_item. The format is a property of the item, and the
 # service rejects a format change sent on its own.
 #
-# The body comes from a FILE and the serialised patch goes to curl as a file,
-# for the reason spelled out on azdo_create_markdown_item: an enriched body runs
-# to tens of kilobytes and one argv entry cannot hold it.
+# The body is read from a FILE inside python and the serialised patch is
+# captured into a shell variable, never passed as a python argv entry -- for
+# the reason spelled out on azdo_create_markdown_item: an enriched body runs to
+# tens of kilobytes and one argv entry cannot hold it. _azdo_patch_item in turn
+# writes that variable to a file before handing it to curl, so the same limit
+# is never hit on that side either.
 #
 # The op is chosen from a read, exactly as azdo_set_description chooses it, and
 # a failed read refuses the write -- composing from an empty read would pick
-# `add`, which appends to the body it meant to replace. The PATCH URL is the
-# same org-scoped one azdo_set_description uses, so the warning on that function
-# about passing an id read back from the project you mean to touch applies here
-# in full.
+# `add`, which appends to the body it meant to replace. The write is guarded by
+# a json-patch `test` on /rev (#500), taken from that same read unless
+# [expected-rev] overrides it -- the override is what lets a caller cover a
+# read-compose-write window wider than this function's own read, exactly as it
+# does for azdo_set_description. The PATCH URL is the same org-scoped one
+# azdo_set_description uses, so the warning on that function about passing an
+# id read back from the project you mean to touch applies here in full.
 #
-# Exit 0 success, 1 read or write failure, 2 usage.
+# Exit 0 success, 1 read or write failure, 2 usage, 64 revision conflict
+# (never retried; the caller decides).
 azdo_set_markdown_description() {
-  local id="${1-}" body_file="${2-}"
+  local id="${1-}" body_file="${2-}" rev="${3-}"
   if [[ $# -lt 2 || -z "$id" || ! -r "$body_file" ]]; then
-    echo "usage: azdo_set_markdown_description <id> <body-file>" >&2
+    echo "usage: azdo_set_markdown_description <id> <body-file> [expected-rev]" >&2
+    return 2
+  fi
+  if [[ -n "$rev" && ! "$rev" =~ ^[0-9]+$ ]]; then
+    echo "azdo_set_markdown_description: expected revision must be an integer, got '$rev'" >&2
     return 2
   fi
   : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
 
-  local current rc=0
-  current="$(azdo_description "$id")" || rc=$?
-  if [[ $rc -ne 0 ]]; then
+  local row rc=0
+  row="$(azdo_description_row "$id")" || rc=$?
+  if [[ $rc -ne 0 || -z "$row" ]]; then
     echo "azdo_set_markdown_description: could not read work item $id — refusing to write" >&2
     return 1
   fi
 
+  local current read_rev
+  current=$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')
+  read_rev=$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')
+  [[ -n "$rev" ]] || rev="$read_rev"
+
   local op=add
   [[ -n "$current" ]] && op=replace
 
-  local url patch_file out
-  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
-
-  # Removed on both paths rather than with a `trap ... EXIT`: this file is
-  # SOURCED, so a trap here would replace the calling script's own.
-  patch_file="$(mktemp)"
-  python3 -c '
+  local body
+  body=$(python3 -c '
 import json, sys
-op, path = sys.argv[1:3]
+op, rev, path = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(path, encoding="utf-8") as fh:
     description = fh.read()
 print(json.dumps([
+    {"op": "test", "path": "/rev", "value": int(rev)},
     {"op": op, "path": "/fields/System.Description", "value": description},
     {"op": "add", "path": "/multilineFieldsFormat/System.Description", "value": "Markdown"},
-]))' "$op" "$body_file" > "$patch_file" \
-    || { rm -f "$patch_file"; return 1; }
+]))' "$op" "$rev" "$body_file") || return 1
 
-  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
-    | curl -sS -K - \
-        -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" --data-binary "@$patch_file") || { rm -f "$patch_file"; return 1; }
-  rm -f "$patch_file"
-
-  printf '%s' "$out" | python3 -c '
+  local resp
+  resp=$(_azdo_patch_item azdo_set_markdown_description "$id" "$body") || return $?
+  printf '%s' "$resp" | python3 -c '
 import sys, json
-try:
-    d = json.load(sys.stdin)
-except ValueError:
-    sys.stderr.write("azdo_set_markdown_description: unparseable response\n")
-    sys.exit(1)
-if "fields" not in d:
-    sys.stderr.write("azdo_set_markdown_description: unexpected response: %s\n" % str(d)[:200])
-    sys.exit(1)
+d = json.load(sys.stdin)
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
@@ -850,13 +871,18 @@ if mode == "add":
 else:
     tags = [t for t in tags if t.lower() != tag.lower()]
 rev = row.get("rev")
-print(rev if isinstance(rev, int) and not isinstance(rev, bool) else "")
-print("; ".join(tags))' "$mode" "$tag") || {
+print(json.dumps({
+    "rev": rev if isinstance(rev, int) and not isinstance(rev, bool) else None,
+    "tags": "; ".join(tags),
+}))' "$mode" "$tag") || {
     echo "_azdo_edit_tags: could not compute the new tag set for work item $id — refusing to write" >&2
     return 1
   }
-  read_rev=$(printf '%s\n' "$parsed" | sed -n 1p)
-  next=$(printf '%s\n' "$parsed" | sed -n 2p)
+  # A single JSON object on one line, not two positional lines: a tag value
+  # containing a newline (a server-side oddity, but observed) would otherwise
+  # push part of the tag set onto a third line and silently drop it.
+  read_rev=$(printf '%s' "$parsed" | python3 -c 'import sys,json; r=json.load(sys.stdin)["rev"]; print(r if r is not None else "")')
+  next=$(printf '%s' "$parsed" | python3 -c 'import sys,json; print(json.load(sys.stdin)["tags"])')
 
   if [[ -z "$rev" ]]; then
     if [[ ! "$read_rev" =~ ^[0-9]+$ ]]; then
