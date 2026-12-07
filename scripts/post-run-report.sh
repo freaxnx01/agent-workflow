@@ -430,6 +430,16 @@ CACHE_HIT_PCT="$(pct "$CACHE_READ" "$CACHE_DENOM")"
 
 TURNS_TEXT="$NUM_TURNS"
 [[ -n "$MAX_TURNS" ]] && TURNS_TEXT="${NUM_TURNS} / cap ${MAX_TURNS}"
+COST_TEXT="$(format_usd "$COST_USD")"
+# #567: a timed-out run's 0 turns / $0.00 are the gate's placeholders, not a
+# measurement — the agent did run. Rendering them as numbers would make
+# check-attempt-cap.sh read a non-start; "unknown" matches neither of its
+# patterns, so it fails closed into the real-attempt count.
+if [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
+  TURNS_TEXT='unknown'
+  [[ -n "$MAX_TURNS" ]] && TURNS_TEXT="unknown / cap ${MAX_TURNS}"
+  COST_TEXT='unknown'
+fi
 
 # A terminal `subtype` of error_* is authoritative even when is_error is false:
 # the CLI reports `error_max_turns` with `"is_error": false`, so keying off the
@@ -542,6 +552,11 @@ run_counts() {
     printf 'false'
     return 0
   fi
+  # A timed-out run did run; its zeros are placeholders (#567).
+  if [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
+    printf 'true'
+    return 0
+  fi
   # The cap's non-start rule: no turns AND no cost. awk, not (( )), because
   # cost is a decimal.
   if awk -v t="$NUM_TURNS" -v c="$COST_USD" 'BEGIN { exit !(t + 0 == 0 && c + 0 == 0) }'; then
@@ -607,9 +622,14 @@ render_run_marker() {
   marker_add_string subtype "$SUBTYPE"
   marker_add_string agent "$AGENT"
   marker_add_string model "$MODEL"
-  marker_add_int turns "$NUM_TURNS"
+  # A timed-out run's turns and cost are unknown, not 0 (#567): left out.
+  if [[ "$SUBTYPE" != "error_agent_timeout" ]]; then
+    marker_add_int turns "$NUM_TURNS"
+  fi
   marker_add_int max_turns "$MAX_TURNS"
-  marker_add_number cost_usd "$COST_USD"
+  if [[ "$SUBTYPE" != "error_agent_timeout" ]]; then
+    marker_add_number cost_usd "$COST_USD"
+  fi
   marker_add_int duration_ms "$DURATION_MS"
   marker_add_int pr "$PR_NUMBER"
   marker_add_string run_url "$WORKFLOW_RUN_URL"
@@ -633,7 +653,7 @@ render_comment() {
 ${HEADING}
 
 **Outcome:** ${STATUS_EMOJI} ${STATUS_TEXT}
-**Duration:** $(format_duration_ms "$DURATION_MS") · **Turns:** ${TURNS_TEXT} · **Cost:** $(format_usd "$COST_USD")
+**Duration:** $(format_duration_ms "$DURATION_MS") · **Turns:** ${TURNS_TEXT} · **Cost:** ${COST_TEXT}
 ${META_LINES}
 
 | Metric | Value |
