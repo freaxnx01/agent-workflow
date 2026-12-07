@@ -10,7 +10,7 @@ is the operator around them, not a second implementation: version logic, changel
 splicing, release notes and artifact building stay in the justfile. Never
 re-implement a missing recipe with raw `git tag` / `git-cliff` / `zip` calls.
 
-Reference implementation: `BI-ArchiveUploader` (`just ship-auto <customer>` +
+Reference implementation: `work-uploader` (`just ship-auto <customer>` +
 `just push-release`, documented in its `dev-docs/README-DEV-CHEATSHEET.md`).
 
 **Arguments:** `$ARGUMENTS`
@@ -49,7 +49,7 @@ exactly what is missing, say these come from ai-instructions' stack overlay
 **stop**. Don't run any of the recipes that do exist.
 
 Then check whether `package` takes a customer — `just --show package` declares a
-parameter (BI-ArchiveUploader: `package customer="": (_require-customer customer)`).
+parameter (work-uploader: `package customer="": (_require-customer customer)`).
 If it does and none was given, ask me for it **now**: finding out at Step 6 would be
 after the tag, and Step 4's scope check would have been skipped.
 
@@ -91,7 +91,7 @@ just release-scope <customer>
 ```
 
 Must exit `0`. Any other exit code → stop and show its findings. In
-BI-ArchiveUploader `1` means out-of-scope commits and `2` means it cannot verify
+work-uploader `1` means out-of-scope commits and `2` means it cannot verify
 (e.g. no released version recorded for that customer in `deploy/releases.yml`).
 
 ## Step 5 — Bump

@@ -1117,7 +1117,7 @@ a config mechanism agent-workflow does not have, an onboarding step to write it,
 and a monthly edit to roll it forward.
 
 Sorting by nearest due date was also considered and is **provably wrong**: in
-August 2026 the open milestones were `finnova-tellco-august-2026` (due 08-10),
+August 2026 the open milestones were `customer-a-august-2026` (due 08-10),
 `baloise-august-2026` (08-23) and `general-august-2026` (08-30), so it would have
 proposed a customer milestone for general work for three weeks.
 

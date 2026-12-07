@@ -20,7 +20,7 @@
 - **The PAT travels by `curl -K -` on stdin**, never argv, so it cannot leak into a process listing.
 - **Layer-1 tests mock `az` and `curl`** via `tests/mocks/`; no network, under five seconds.
 - **No Azure DevOps credential exists in CI.** Tasks 1–4 are dispatchable. Task 5 is **local-only**.
-- **Never write to the `bossinfo` organization.** The PAT reaches it and it is production.
+- **Never write to the `work-org` organization.** The PAT reaches it and it is production.
 - **Sandbox fixtures 1–4 are load-bearing** — never write to them. Work item #5 is the write probe.
 - Quote every expansion, `[[ ]]` over `[ ]`, `$(…)` over backticks, no `eval`, Conventional Commits.
 

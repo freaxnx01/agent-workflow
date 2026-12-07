@@ -6,6 +6,26 @@ Repo-local, agent-facing context for `agent-workflow` that the generated
 
 ---
 
+## This repo is public: no work identifiers
+
+Never write employer or customer identifiers into this repo, its issues or PR
+bodies: organization, project, repository and account names, hostnames, IPs,
+agent-pool names. Not in specs, plans, ai-notes, test fixtures or comments, and
+not inside a "never touch X" safety rule either.
+
+- Use neutral placeholders that keep the sentence readable: `work-org`,
+  `work-project`, `work-uploader`, `customer-a`, `devhost01`, "the production
+  organization", "a work repository".
+- Consumer-specific values (pools, hosts, org URLs) are inputs supplied from the
+  consumer's private files, never defaults written here.
+- The term list to check against is kept **outside** the repository by the
+  maintainer on purpose: writing it here would be the leak. Ask the maintainer to
+  run it before merging anything that came from work on a private repo.
+- Git history is not rewritten for past slips (#575): it would break every clone,
+  open PR and SHA pin.
+
+---
+
 ## Branch protection: `main` is protected, but admins are exempt
 
 `CLAUDE.md` states that `main` requires passing CI, at least one PR review, and no

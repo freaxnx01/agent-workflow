@@ -3562,7 +3562,7 @@ assert_equals "$ec" "64" "unreadable RESULT_FILE → exit 64"
 section "gh:implement — points the operator at parallel enrichment"
 
 # Enrichment is the throughput bottleneck, not the pipeline (5 of 30 dispatchable on
-# BI-ArchiveUploader, 2026-09-09), so the dispatch command must hand the operator the
+# work-uploader, 2026-09-09), so the dispatch command must hand the operator the
 # next action rather than leaving them watching a 10-25 minute unattended run. The
 # rule itself lives in the @-included partial; this pins the cross-reference so the
 # two cannot drift apart silently.
@@ -3586,7 +3586,7 @@ section "gh:implement — label application cannot deadlock the dispatch (#301)"
 # (agent-implement.yml, "Ensure issue labels"). So on a consumer onboarded before
 # ADR-009 the label only comes into existence once a run has already started — and the
 # run cannot start, because applying the label is what fails. Observed on
-# anim-bossinfo-ch/BI-ArchiveUploader: "failed to update 1 issue", both labels
+# work-org/work-uploader: "failed to update 1 issue", both labels
 # unapplied, no run, no diagnostic naming the label.
 IMPLEMENT_MD="$ROOT/commands/gh/implement.md"
 
@@ -3608,7 +3608,7 @@ section "agent-implement.yml — no install into a shared npm prefix (#302)"
 # runner user cannot rename the existing package directory and dies with
 # `EACCES / syscall rename` before the reviewer ever starts.
 #
-# Observed on anim-bossinfo-ch/BI-ArchiveUploader: the implement job succeeded and the
+# Observed on work-org/work-uploader: the implement job succeeded and the
 # review job failed in the SAME run, on the same host, as the same user — because the
 # implement job delegates to anthropics/claude-code-base-action (which installs the CLI
 # itself) while the review/self-fix jobs shelled out to `npm install -g`. Not
