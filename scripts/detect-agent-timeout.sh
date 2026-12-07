@@ -43,12 +43,15 @@ emit() {
 }
 
 is_integer() { [[ "$1" =~ ^[0-9]+$ ]]; }
+# The cap must be a positive base-10 integer: 0 would turn every invalid-evidence
+# run into a timeout, and a leading zero (08) is an octal error in (( )).
+is_cap() { [[ "$1" =~ ^[1-9][0-9]*$ ]]; }
 
 started="${AGENT_STARTED_AT:-}"
 now="${NOW:-$(date +%s)}"
 
 if [[ "$EVIDENCE_VALID" == "true" || "$AGENT" != "claude" ]] \
-   || ! is_integer "$started" || ! is_integer "$AGENT_TIMEOUT_MINUTES"; then
+   || ! is_integer "$started" || ! is_cap "$AGENT_TIMEOUT_MINUTES"; then
   emit false
   exit 0
 fi

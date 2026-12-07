@@ -86,6 +86,15 @@ out="$(detect "$T/r5.json" false claude 'abc' 999999)"
 assert_eq "non-numeric start → timed-out=false" "false" "$(field "$out" timed-out)"
 assert_eq "subtype untouched" "error_invalid_evidence" "$(jq -r .subtype "$T/r5.json")"
 
+section "a cap that is not a positive base-10 integer disables detection"
+for badcap in 0 08 abc; do
+  invalid_result "$T/cap.json"; cp "$T/cap.json" "$T/cap.before"
+  rc=0; out="$(detect "$T/cap.json" false claude 1000 999999 "$badcap")" || rc=$?
+  assert_eq "cap '$badcap' → exit 0" "0" "$rc"
+  assert_eq "cap '$badcap' → timed-out=false" "false" "$(field "$out" timed-out)"
+  assert_eq "cap '$badcap' → file untouched" "" "$(cmp "$T/cap.json" "$T/cap.before" 2>&1)"
+done
+
 section "missing required env"
 rc=0; RESULT_FILE="$T/r5.json" EVIDENCE_VALID=false AGENT=claude bash "$DETECT" >/dev/null 2>&1 || rc=$?
 assert_eq "no AGENT_TIMEOUT_MINUTES → exit 2" "2" "$rc"
