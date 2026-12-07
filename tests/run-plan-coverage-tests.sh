@@ -179,6 +179,43 @@ printf 'scripts/b.sh\n' > "$T/changed-format-partial.txt"
 out="$(grade "$T/body-format.md" "$T/changed-format-partial.txt")"
 assert_eq "the fenced Task 9 is not counted" "2" "$(field "$out" missing-tasks)"
 
+section "format: inline **Files:** line (game-rhyflitzer #454 plan)"
+
+cat > "$T/body-inline.md" <<'EOF'
+## Implementation Plan
+
+## Global constraints
+
+- Run one test at a time.
+
+## Task 1: the failing test (the test is the spec)
+
+**Files:** modify `tests/test_hideout.py` (add one test after `test_floor_lid_hall_and_lift`, which ends at line 110).
+
+## Task 2: separate the disc from the strip
+
+**Files:** modify `game.js` (line 1987, the `disc(...)` call in `hideoutBuild`).
+
+## Task 3: CHANGELOG and commit
+
+**Files:** Modify `CHANGELOG.md` and create `docs/notes/flicker.md` (under `## [Unreleased]`).
+
+## Verification summary
+
+Nothing here.
+EOF
+printf 'tests/test_hideout.py\ngame.js\nCHANGELOG.md\n' > "$T/changed-inline.txt"
+out="$(grade "$T/body-inline.md" "$T/changed-inline.txt")"
+assert_eq "inline Files lines grade complete" "complete" "$(field "$out" coverage)"
+assert_eq "inline Files lines have no reason" "" "$(field "$out" reason)"
+printf 'tests/test_hideout.py\ngame.js\n' > "$T/changed-inline-partial.txt"
+out="$(grade "$T/body-inline.md" "$T/changed-inline-partial.txt")"
+assert_eq "inline Files: a missing task is still caught" "partial" "$(field "$out" coverage)"
+assert_eq "inline Files: names the missing task" "3" "$(field "$out" missing-tasks)"
+printf 'docs/notes/flicker.md\ntests/test_hideout.py\ngame.js\n' > "$T/changed-inline-second.txt"
+out="$(grade "$T/body-inline.md" "$T/changed-inline-second.txt")"
+assert_eq "inline Files: every path on the line counts" "complete" "$(field "$out" coverage)"
+
 section "per-task grading (#457 review)"
 
 cat > "$T/body-mixed.md" <<'EOF'

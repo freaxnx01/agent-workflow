@@ -76,6 +76,14 @@ emit() {
 parse_plan() {
   awk '
     function ticks(s,   n) { n = 0; while (substr(s, n + 1, 1) == "`") n++; return n }
+    function paths(line, task,   path) {
+      while (match(line, /`[^`]+`/)) {
+        path = substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+        sub(/:[0-9].*$/, "", path)
+        if (path ~ /\// || path ~ /\.[A-Za-z0-9]+$/) print "F\t" task "\t" path
+      }
+    }
     {
       t = ticks($0)
       if (infence) { if (t >= flen && $0 ~ /^`+[[:space:]]*$/) infence = 0; next }
@@ -91,14 +99,12 @@ parse_plan() {
     }
     /^## / && task != "" { exit }
     task != "" && tolower($0) ~ /^\*\*files:\*\*[[:space:]]*none/ { print "N\t" task; next }
-    task != "" && /^- (Create|Modify|Test|Delete|Rename): / {
-      line = $0
-      while (match(line, /`[^`]+`/)) {
-        path = substr(line, RSTART + 1, RLENGTH - 2)
-        line = substr(line, RSTART + RLENGTH)
-        sub(/:[0-9].*$/, "", path)
-        if (path ~ /\// || path ~ /\.[A-Za-z0-9]+$/) print "F\t" task "\t" path
-      }
+    task != "" && /^- (Create|Modify|Test|Delete|Rename): / { paths($0, task); next }
+    # One-line form, as headless /enrich writes it in some repos (game-rhyflitzer #454):
+    #   **Files:** modify `game.js` (line 1987, ...) and create `docs/x.md`
+    # The prose after the verb is free; only backticked tokens that look like paths count.
+    task != "" && tolower($0) ~ /^\*\*files:\*\*[[:space:]]*(create|modify|test|delete|rename)[[:space:]]/ {
+      paths($0, task); next
     }
   ' "$ISSUE_BODY_FILE"
 }
