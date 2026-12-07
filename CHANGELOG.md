@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.8.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.8.0) - 2026-12-07
+
+### Added
+
+- **setup:** Make personal partials opt-in instead of force-installed (#749)
+
+### Fixed
+
+- **autopilot:** Enrich the earliest-due milestone first, skip roadmap (#764)
+- **autopilot:** Stop the run on the subscription usage limit, don't escalate (#766)
+- **security:** Isolate the review side in gate jobs (#535 part 2) (#763)
+- **review:** Hold human-merge promotion when plan coverage is partial (#568) (#770)
+- **pipeline:** Report an agent wall-clock timeout from the gate (#567) (#774)
+- **coverage:** Read the one-line **Files:** form of a plan task (#771)
+
+### Documentation
+
+- **plan:** Add spec and plan for getting-started guide (#745)
+- **pause:** Add spec and plan for pipeline-resume re-label dispatch
+- **self-fix:** Add spec and plan for the stale re-review head SHA (#738)
+- **plan:** Add spec and plan for review-only re-run (#739)
+- **spec:** Add design for /enrich size labels (#694)
+- **spec:** Refine size heuristic numbers (#694)
+- **plan:** Add implementation plan for /enrich size labels (#694)
+- **plan:** Keep size-label plan lint-clean per task (#694)
+
 ## [2.7.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.7.0) - 2026-12-06
 
 **Upgrading from 2.6.x:** no change to a consumer's `agent.yml` is needed. The
