@@ -3509,6 +3509,11 @@ assert_contains "$out" 'class=task_failure' "max-turns fixture → task_failure"
 out="$(RESULT_FILE="$FIXTURES/result-max-turns-unflagged.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=task_failure' "max-turns with is_error=false → task_failure"
 
+# #567: a wall-clock timeout is its own class — never a retry, and keyed on
+# the structural subtype, not on the word in the text.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_timeout"
+
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
@@ -3732,6 +3737,10 @@ out="$(CLASS=task_failure ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RE
 assert_contains "$out" 'decision=retry' "task_failure attempt=1 → retry once"
 out="$(CLASS=task_failure ATTEMPT=2 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
 assert_contains "$out" 'decision=stop'  "task_failure attempt=2 → stop"
+
+out="$(CLASS=agent_timeout ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
+assert_contains "$out" 'decision=stop' "agent_timeout attempt=1 → stop (#567)"
+assert_not_contains "$out" 'unknown CLASS' "agent_timeout is a known class, not the default branch"
 
 # operator-intervention classes never auto-retry
 out="$(CLASS=api_auth ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
@@ -4345,6 +4354,57 @@ out="$(verify_stdout env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=
 assert_contains "$out" 'pr-present=false'  "failed pr create → pr-present=false"
 assert_contains "$out" 'pr-number='        "failed pr create → pr-number key emitted"
 assert_not_contains "$out" 'pr-number=not' "failed pr create → error prose is not a PR number"
+
+section "agent wall-clock timeout (#567)"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=11 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":warning: timed out at the agent's 100-minute wall-clock cap: plan task(s) 11 have no file in the PR" \
+  "timeout with a partial PR names the cap and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with a PR labels ai:partial"
+assert_contains "$out" '101m 30s' "the duration is the measured elapsed time"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "timeout with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=unverifiable \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'work was pushed to the PR; plan coverage unverifiable' \
+  "timeout with unverifiable coverage says so"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":x: failed: timed out at the agent's 100-minute wall-clock cap before a PR was opened" \
+  "timeout without a PR is a failure (Review Focus 5)"
+assert_contains "$out" 'LABELS: ai:failed' "timeout without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "timeout without a PR is never ai:partial"
+
+# I1: a timed-out run is a real attempt for check-attempt-cap.sh, never a
+# non-start — its report must not read 0 turns AND $0.00.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" '**Turns:** unknown' "timeout report renders turns as unknown, not 0"
+assert_contains "$out" '**Cost:** unknown' "timeout report renders cost as unknown, not zero"
+assert_contains "$out" '"counts":true' "timeout marker counts as an attempt"
+timeout_body="${out%%$'\n---\nLABELS:'*}"
+timeout_comment="$(jq -n --arg b "$timeout_body" '{body: $b}')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="[$timeout_comment]" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a timed-out run counts as one attempt for the cap"
+assert_contains "$cap_out" 'non-starts=0' "a timed-out run is not a non-start"
 
 section "check-attempt-cap — stop redispatching an issue forever"
 
@@ -5060,6 +5120,41 @@ assert_contains "$gate535" 'persist-credentials: false' "the gate's consumer che
 for o in outcome cost-usd num-turns failure-class retry-decision; do
   assert_contains "$(cat "$WF535")" "value: \${{ jobs.implement_gate.outputs.$o }}" "workflow output $o comes from the gate"
 done
+
+section "agent timeout wiring (#567)"
+wf567="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf567" "printf 'started-at=%s\n' \"\$(date +%s)\" >> \"\$GITHUB_OUTPUT\"" \
+  "the pre-agent marker records the start time"
+# shellcheck disable=SC2016  # literal GitHub Actions expressions, not shell
+{
+assert_contains "$wf567" 'agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}' \
+  "the start time is an implement output"
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-agent-timeout.sh' \
+  "the gate runs the timeout detector"
+assert_contains "$gate535" 'AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}' \
+  "the detector gets the start time through env"
+assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}' \
+  "the detector gets the cap through env"
+assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
+  "the PR lookup also runs on a timeout"
+}
+
+# Order, not just presence: the start marker must precede every agent step, and
+# the detector must sit between the import and the classifier. A reordering
+# keeps every assertion above green and silently breaks the feature.
+# first_line <text> <ERE> → line number of the first match (0 if none)
+first_line() { printf '%s\n' "$1" | grep -nEm1 -- "$2" | cut -d: -f1 | grep . || echo 0; }
+impl567="$(awk '/^  implement:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+reached567="$(first_line "$impl567" 'id: agent_reached')"
+code567="$(first_line "$impl567" '- name: Run Claude Code')"
+sdk567="$(first_line "$impl567" '- name: Run Claude Agent SDK')"
+assert_equals "$(( reached567 > 0 && code567 > 0 && sdk567 > 0 && reached567 < code567 && reached567 < sdk567 ? 1 : 0 ))" "1" \
+  "implement: agent_reached precedes Run Claude Code and Run Claude Agent SDK"
+result567="$(first_line "$gate535" 'id: result$')"
+timeout567="$(first_line "$gate535" 'id: agent_timeout')"
+classify567="$(first_line "$gate535" 'id: classify_failure')"
+assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
+  "implement_gate: result, then agent_timeout, then classify_failure"
 
 section "azdo enrichment write-back — the command sections match the library"
 
