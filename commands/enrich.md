@@ -970,6 +970,11 @@ sessions can both pass detection before either tags the item, and nothing in
 this section re-verifies after acquiring — treat the window between detect and
 acquire as unprotected.
 
+`azdo_add_tag` and `azdo_remove_tag` guard their write with the revision they
+just read, so exit 64 means someone edited the item between that read and this
+call. Stop and report it — re-run the detect step rather than retrying the
+same tag operation; the library never retries internally.
+
 **Write the description** once the spec and plan are committed and pushed.
 First read the item's description format. A failed read stops the run and
 releases the lock — never fall through to the HTML path:
@@ -1007,7 +1012,9 @@ characters. Above that, stop and say so.
 criteria, then pointers — not the inlined plan:
 
 ```bash
-orig="$(azdo_description "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+row="$(_azdo_description_row "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+orig="$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')"
+rev="$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')"
 ac=$(printf '%s\n' "$AC_TEXT" | python3 -c '
 import html, re, sys
 for line in sys.stdin:
@@ -1019,7 +1026,7 @@ plan_path="$(printf '%s' "$PLAN_PATH" | azdo_html_escape)"
 azdo_set_description "$ISSUE" "$orig<h2>Acceptance Criteria</h2><ul>$ac</ul>
 <h2>Spec &amp; Plan</h2><ul><li><code>$spec_path</code></li>
 <li><code>$plan_path</code></li></ul>
-<p>Read the plan before writing any code.</p>"
+<p>Read the plan before writing any code.</p>" "$rev"
 ```
 
 Every value this command adds is HTML-escaped before it lands in the markup —
@@ -1029,6 +1036,12 @@ already-stored HTML, and escaping it again would corrupt it. An unescaped `<`
 or `&` in a value this command adds still breaks the stored markup. Assert the
 read-back contains the heading and both paths rather than comparing bytes:
 Azure DevOps sanitizes stored HTML.
+
+`$rev` is read together with `$orig`, before composing the body, and passed as
+`azdo_set_description`'s expected-rev — covering the whole read-compose-write
+window above, not just the write itself. Exit 64 means someone edited the item
+after that read (even a comment counts: it bumps `rev`). Stop and report it —
+re-read and re-compose; never retry the same body.
 
 **Release the lock** with `azdo_remove_tag "$ISSUE" enrichment-ongoing`. The
 lock comment stays as an audit trail. There is no readiness tag to clear — per

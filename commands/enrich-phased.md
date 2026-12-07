@@ -571,7 +571,11 @@ azdo_remove_tag <issue> enrichment-ongoing
 
 `azdo_add_tag` and `azdo_remove_tag` read the current tags and write the whole
 set back, aborting if the read fails — so a transient error cannot strip
-`parked` or `roadmap` off the item along with the lock.
+`parked` or `roadmap` off the item along with the lock. Each guards its write
+with the revision it just read, so exit 64 means someone edited the item
+between that read and this call. Stop and report it — re-run the detect step
+rather than retrying the same tag operation; the library never retries
+internally.
 
 **There is no race re-check between detect and acquire here**, unlike the
 GitHub phased flow's step 4: two sessions can both pass detection before either
