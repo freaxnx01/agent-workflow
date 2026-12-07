@@ -87,11 +87,13 @@ Thresholds, as named constants at the top of the file:
 | `m` | everything else |
 
 Measured against the 116 plans in `docs/superpowers/plans/` on 2026-12-07 this
-gives s=16, m=83, l=17.
+gives s=20, m=84, l=12.
 
 The file-list parsing reuses `plan_workflow_paths`'s line rules (trailing
 ` — ` commentary cut, backticked tokens read; a line with no backticks is read
-whole), extended with `Test:` because test files are written too.
+whole), extended with `Test:` because test files are written too. Only path-like
+tokens count (no whitespace, only `[A-Za-z0-9_./-]`, at least one `.` or `/`), so
+a backticked note on a file line, such as `HAS_PLAN=`, is not a file.
 
 The label colours and descriptions live in this library only, the way
 `intake-label.sh` holds `needs-enrichment`'s, so `ensure-issue-labels.sh` and
@@ -207,8 +209,8 @@ ends with exactly one size label (bridge's `sizeRank` takes the first match).
   issue that may never close).
 - **A4** [med] Thresholds: `l` = ≥ 8 tasks or ≥ 30 files; `s` = ≤ 2 tasks and
   ≤ 5 files. Rejected: aligning `l` with `classify-turns.sh`'s top tier (≥ 6
-  tasks, `scripts/classify-turns.sh:130`), which marks 24 of 116 historical plans
-  `l` against 17 here; most 6- and 7-task plans in `docs/superpowers/plans/`
+  tasks, `scripts/classify-turns.sh:130`), which marks 22 of 116 historical plans
+  `l` against 12 here; most 6- and 7-task plans in `docs/superpowers/plans/`
   shipped in one run. #781's diff-size data is the calibration source.
 - **A5** [med] Size is measured from the plan file (task headings + file-list
   paths), not from the issue body. The plan is the artifact Step 4 just
@@ -231,7 +233,7 @@ ends with exactly one size label (bridge's `sizeRank` takes the first match).
 
 ## Consequences
 
-- About 15 % of lane enrichments (17 of 116 historical plans) would now stop at
+- About 10 % of lane enrichments (12 of 116 historical plans) would now stop at
   `needs-human` instead of dispatching unattended.
 - Bridge's size rung becomes live for every enriched issue: `size:s` issues now
   sort ahead of unlabelled and `size:m` ones within the same type rung.
