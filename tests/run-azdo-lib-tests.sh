@@ -127,6 +127,10 @@ assert_eq "present tags come through" "alpha; beta; unparked" \
   "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | tail -1 \
      | python3 -c 'import sys,json; print(json.loads(sys.stdin.readline())["tags"])')"
 
+assert_eq "azdo_fields emits the item's rev" "7" \
+  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | tail -1 \
+     | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["rev"])')"
+
 section "azdo_areas / azdo_iterations — children[] and the null case"
 
 # The response is a SINGLE OBJECT, so a top-level [] query silently returns

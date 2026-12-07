@@ -305,7 +305,7 @@ for t in json.load(sys.stdin).get("value", []):
 }
 
 # azdo_fields <ids-csv>  echoes one JSON object per work item, one per line,
-# with keys: id, title, state, tags, iteration.
+# with keys: id, title, state, tags, iteration, rev.
 #
 # This second call is not optional. WIQL returns IDS ONLY -- the SELECTTed
 # columns come back as a `columns[]` description of the fields, not their
@@ -314,6 +314,11 @@ for t in json.load(sys.stdin).get("value", []):
 # System.Tags is ABSENT from the response when a work item has no tags: the key
 # is missing, not null and not an empty string. Defaulted here so callers never
 # have to remember.
+#
+# `rev` is the work item's revision number, taken from the batch response
+# (top-level, not under `fields`), NOT defaulted -- `null` when absent, so a
+# caller guarding a write can tell "no revision was read" from "revision 0"
+# (#500). _azdo_edit_tags refuses to write rather than guess.
 azdo_fields() {
   local ids="${1:?azdo_fields requires a comma-separated id list}"
   : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
@@ -338,6 +343,7 @@ for w in json.load(sys.stdin).get("value", []):
         "state":     f.get("System.State", ""),
         "tags":      f.get("System.Tags", ""),
         "iteration": f.get("System.IterationPath", ""),
+        "rev":       w.get("rev"),
     }))'
 }
 
