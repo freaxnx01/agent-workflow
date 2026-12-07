@@ -34,7 +34,7 @@
 
 **Files:**
 - Create: `scripts/lib/plan-size.sh`
-- Test: `tests/run-plan-size-tests.sh` (new; picked up by `tests/run-all.sh` automatically)
+- Test: `tests/run-plan-size-tests.sh` — new; the run-all suite discovers it automatically
 
 **Interfaces:**
 - Consumes: `_FENCE_AWK` from `scripts/lib/plan-workflows.sh` (sourced by path relative to this file).
@@ -64,9 +64,6 @@ IFS=$'\n\t'
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LIB="$ROOT/scripts/lib/plan-size.sh"
-WORKFLOWS_LIB="$ROOT/scripts/lib/plan-workflows.sh"
-ENRICH="$ROOT/commands/enrich.md"
-LABELS="$ROOT/scripts/ensure-issue-labels.sh"
 
 PASS=0
 FAIL=0
@@ -301,8 +298,8 @@ git commit -m "feat(enrich): add plan-size library for size labels (#694)"
 ### Task 2: `ensure-issue-labels.sh` creates the size labels
 
 **Files:**
-- Modify: `scripts/ensure-issue-labels.sh` (category header comment after the `coordination` block, a `source` line after the `intake-label.sh` source, a loop at the end of the file)
-- Test: `tests/run-plan-size-tests.sh` (new section before the final `printf '\n%d passed, %d failed\n'` line)
+- Modify: `scripts/ensure-issue-labels.sh` — category header comment after the `coordination` block, a `source` line after the intake-label source, a loop at the end of the file
+- Test: `tests/run-plan-size-tests.sh` — new section before the final `printf '\n%d passed, %d failed\n'` line
 
 **Interfaces:**
 - Consumes: `size_label_color`, `size_label_desc` from Task 1.
@@ -314,6 +311,8 @@ In `tests/run-plan-size-tests.sh`, insert directly before the line `printf '\n%d
 
 ```bash
 # --- ensure-issue-labels.sh -------------------------------------------------
+
+LABELS="$ROOT/scripts/ensure-issue-labels.sh"
 
 section "ensure-issue-labels creates the size labels"
 
@@ -381,8 +380,8 @@ git commit -m "feat(labels): create size:s/m/l in ensure-issue-labels (#694)"
 ### Task 3: `/enrich` sizes the plan, writes the label, splits or escalates `size:l`
 
 **Files:**
-- Modify: `commands/enrich.md` (GitHub section: `## Headless mode` trigger list and `### Accept-low policy`; new `### Step 5.6 — Size the plan` between Step 5.5 and Step 6; new `#### Write the size label` subsection in Step 6; a note on the readiness-label block; Step 7 lines)
-- Test: `tests/run-plan-size-tests.sh` (new sections before the final summary `printf`)
+- Modify: `commands/enrich.md` — GitHub section: `## Headless mode` trigger list and `### Accept-low policy`; new `### Step 5.6 — Size the plan` between Step 5.5 and Step 6; new `#### Write the size label` subsection in Step 6; a note on the readiness-label block; Step 7 lines
+- Test: `tests/run-plan-size-tests.sh` — new sections before the final summary `printf`
 
 **Interfaces:**
 - Consumes: `plan-size.sh` installed at `$HOME/.claude/scripts/lib/` (`setup/link-commands.sh` installs every `scripts/lib/*.sh`); `<plan-file>` from Step 4; `$ISSUE`.
@@ -394,6 +393,9 @@ In `tests/run-plan-size-tests.sh`, insert directly before the line `printf '\n%d
 
 ```bash
 # --- the /enrich fences -----------------------------------------------------
+
+WORKFLOWS_LIB="$ROOT/scripts/lib/plan-workflows.sh"
+ENRICH="$ROOT/commands/enrich.md"
 
 # first_fence <file> <heading> — the first ```bash fence under the heading whose
 # text starts with <heading> (any level), up to the next heading of the same or
