@@ -2613,8 +2613,25 @@ jobs:
           GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
         run: bash .claude-pipeline/scripts/check-verdict-binding.sh
 
+      - name: Recheck plan coverage on the final head
+        # #568: an approve verdict judges the diff it was shown; it does not
+        # notice a plan task that never reached the branch (game-rhyflitzer
+        # #389 → PR #459 was promoted without its tests.yml task). Graded on
+        # the final head because self-fix may have pushed after implement_gate.
+        # Only `partial` holds promotion: `unverifiable` is a parser blind spot,
+        # and a human merges in this lane anyway.
+        id: coverage
+        continue-on-error: true
+        if: steps.binding.outputs.bound == 'true' && !inputs.dry-run
+        env:
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .claude-pipeline/scripts/plan-coverage-step.sh
+
       - name: Promote draft to ready (human-merge — no auto-merge)
-        if: steps.binding.outputs.bound == 'true'
+        if: steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage != 'partial')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -2631,6 +2648,7 @@ jobs:
           needs.ai_review_human_merge.outputs.found != 'true'
           || steps.verdict.outputs.value != 'approve'
           || steps.binding.outputs.bound != 'true'
+          || (!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -2643,6 +2661,8 @@ jobs:
           BINDING_REASON: ${{ steps.binding.outputs.reason }}
           SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}
+          # #568: only a partial grade is a reason; unverifiable never is.
+          PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}
           MODE: human-merge
         run: bash .claude-pipeline/scripts/post-auto-review-block.sh
 

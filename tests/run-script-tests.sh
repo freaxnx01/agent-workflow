@@ -4927,6 +4927,15 @@ hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{e
 assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
 assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
 
+section "agent-implement.yml — human-merge promotion holds a partial PR (#568)"
+hm568="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hm568" 'plan-coverage-step.sh' "the human-merge gate recomputes plan coverage on the final head"
+assert_contains "$hm568" "if: steps.binding.outputs.bound == 'true' && !inputs.dry-run" "coverage is rechecked only for a bound verdict, never in dry-run"
+assert_contains "$hm568" "(inputs.dry-run || steps.coverage.outputs.coverage != 'partial')" "promotion holds on partial only, so unverifiable still promotes"
+assert_contains "$hm568" "(!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')" "a partial grade marks the issue blocked"
+assert_contains "$hm568" "PLAN_COVERAGE: \${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}" "only a partial grade becomes the refusal reason"
+assert_not_contains "$hm568" "steps.coverage.outputs.coverage == 'complete'" "the human-merge gate never requires complete"
+
 # The self-test stub PR's head SHA must satisfy the gate binding's hex check, or
 # every Layer-2 approve scenario would fail closed (bound=false).
 stub_shas="$(grep -o '"headRefOid":"[^"]*"' "$ROOT/.github/workflows/agent-implement.yml" | sort -u)"
