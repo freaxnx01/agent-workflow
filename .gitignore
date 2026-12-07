@@ -33,3 +33,6 @@ gate-tests/**/StrykerOutput/
 
 # Subagent-driven-development scratch workspace (ledgers, briefs, review packages) — never committed.
 .superpowers/
+
+# shell prompt caches (oh-my-posh) written into the working tree
+.cache/
