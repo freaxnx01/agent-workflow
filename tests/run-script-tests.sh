@@ -1874,8 +1874,8 @@ assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -c 'continue-on-error: 
 assert_equals "$(grep -cE '^    timeout-minutes: 45$' "$WF")" "2" \
   "both review jobs are capped at 45 minutes (#474)"
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ steps.self_fix.outcome }}' "$WF")" "2" \
-  "both blocked steps receive the self-fix outcome (#474)"
+assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "2" \
+  "both gates' blocked steps receive the self-fix outcome (#474, #535)"
 
 # #593: the first review builds its ai-review marker from SELF_FIX_MAX, so both
 # real review steps must receive the cap — but only when self-fix is on, since
@@ -1952,8 +1952,8 @@ assert_contains "$calls" '--body Review held: review could not complete — no u
 
 # Both blocked steps hand the review reason to post-auto-review-block.sh (#490).
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'REVIEW_REASON: ${{ steps.review.outputs.reason }}' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
-  "both blocked steps pass REVIEW_REASON (#490)"
+assert_equals "$(grep -c 'REVIEW_REASON: ${{ needs.ai_review_' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
+  "blocked steps in the gate jobs pass the review reason (#490, #535)"
 
 # #490: review-pr.sh overwrites the agent's summary/concerns with its own
 # review_failed JSON. That is only safe while the sole consumer of
@@ -4892,25 +4892,49 @@ fi
 # The pipeline-ref checkouts fetch agent-workflow itself and must keep the
 # default token — scoping the change.
 # The count tracks the number of jobs that check the pipeline out, not the rule
-# — #597's implement_prefail job brought its own and made it five.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "5" \
-  "the five pipeline-ref checkouts are still present and untouched"
+# — #597's implement_prefail job brought its own and made it five; the two
+# gate jobs (#535) made it seven.
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "7" \
+  "the seven pipeline-ref checkouts are still present and untouched"
 
 # Both review jobs and the implement gate must mint their own token. Passing one
 # between jobs via a job output is not an option: job outputs are not
 # secret-masked.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "4" \
-  "all four jobs that call the App mint their own token"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "5" \
+  "all five jobs that call the App mint their own token"
 
 # The mint's if: tests env.PIPELINE_APP_ID because the secrets context is not
 # available in if:. Without the job-level env line the condition evaluates
 # empty and the step silently never runs.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "4" \
-  "all four jobs declare PIPELINE_APP_ID at job level"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "5" \
+  "all five jobs declare PIPELINE_APP_ID at job level"
 
 # self-fix pushes; it must not be handed the ambient token.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "15" \
-  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 2 AI-merge checks readers (#482, #535, #752)"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "16" \
+  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 3 AI-merge gate: checks readers + coverage (#482, #535, #752)"
+
+section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
+aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$aigate" "needs.ai_review_ai_merge.result == 'success'" "the gate runs after a completed review job"
+# shellcheck disable=SC2016  # literal shell text searched for in the workflow
+assert_contains "$aigate" '--match-head-commit "$HEAD_SHA"' "the merge is pinned to the gate's head"
+assert_contains "$aigate" 'check-verdict-binding.sh' "the verdict is bound to the PR head"
+assert_contains "$aigate" 'plan-coverage-step.sh' "plan coverage is recomputed on the final head"
+assert_contains "$aigate" "needs.ai_review_ai_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_ai_merge.outputs.first-verdict" \
+  "without self-fix the gate uses the pre-agent verdict"
+
+hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
+assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
+
+# The self-test stub PR's head SHA must satisfy the gate binding's hex check, or
+# every Layer-2 approve scenario would fail closed (bound=false).
+stub_shas="$(grep -o '"headRefOid":"[^"]*"' "$ROOT/.github/workflows/agent-implement.yml" | sort -u)"
+assert_equals "$(printf '%s\n' "$stub_shas" | grep -c .)" "1" "every stub PR wiring uses the same headRefOid"
+stub_sha="$(printf '%s' "$stub_shas" | sed 's/.*:"\(.*\)"/\1/')"
+stub_bind="$(REVIEW_PR_NUMBER=9999 GATE_PR_NUMBER=9999 GATE_FOUND=true CLAIMED_HEAD_SHA="$stub_sha" GATE_HEAD_SHA="$stub_sha" \
+  bash "$ROOT/scripts/check-verdict-binding.sh")"
+assert_contains "$stub_bind" "bound=true" "the stub head SHA binds in the gate (hex, #535)"
 
 section "agent-implement.test.yml — caller permissions cover the callee (#435)"
 
@@ -4936,7 +4960,11 @@ d = yaml.safe_load(open(sys.argv[1]))
 need = {}
 for job in d["jobs"].values():
     for k, v in (job.get("permissions") or {}).items():
-        need[k] = v
+        # The strongest level any job asks for wins, not the last one (#535:
+        # a read-only gate job after write jobs must not lower the union).
+        rank = {"none": 0, "read": 1, "write": 2}
+        if k not in need or rank.get(v, 0) > rank.get(need[k], 0):
+            need[k] = v
 print("\n".join(f"{k}: {v}" for k, v in sorted(need.items())))
 ' "$1"
 }

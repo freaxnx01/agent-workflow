@@ -1772,7 +1772,47 @@ body, and must be re-dispatched by hand.
 agent runs as the same user as the post-run steps, so it can append a forged
 `APIError` line to opencode's output file, or rewrite the pipeline's own
 scripts in the checked-out workspace before they run. Isolating the pipeline
-from the agent is tracked in #535.
+from the agent is tracked in #535. Closed by ADR-020 for the pipeline's own
+decisions; the residuals are listed there.
+
+## ADR-020 — Agents produce evidence; a fresh gate job decides (2026-10-19)
+
+**Status:** accepted
+
+**Context.** ADR-019's known gap: the implement agent and the self-fix agent ran
+with a bash tool as the same user, in the same job, as the steps that judged
+them. They could rewrite `.claude-pipeline/scripts/`, forge the result stream or
+the verdict, and write `$GITHUB_ENV` to run code in every later step (#535).
+
+**Decision.** A job that runs an agent only produces job outputs. Every decision
+— failure class, pause, retry, outcome, labels, run report, plan coverage,
+verdict, merge envelope, promotion, auto-merge — runs in a gate job
+(`implement_gate`, `ai_review_ai_merge_gate`, `ai_review_human_merge_gate`) on
+its own runner, with fresh checkouts of the consumer repo (no persisted token)
+and of `.claude-pipeline` at `pipeline-ref`. Outputs of steps that finished
+before the first agent step are trusted; everything later is evidence. The
+gates re-derive the PR, recompute plan coverage from the PR diff, bind the
+verdict to the PR head and merge with `--match-head-commit`.
+`tests/run-agent-isolation-tests.sh` enforces the layout.
+
+**Rejected: re-checkout inside the same job** — `$GITHUB_ENV`, `$GITHUB_PATH` and
+detached processes survive it. **Rejected: the agent as a separate user** —
+brittle on self-hosted runners. **Rejected: artifacts for the evidence** — they
+fail on a full artifact quota (#404); job outputs carry the few KB needed.
+
+**Residual risk.** The evidence is still forgeable: a forged 402 can only pause a
+repo whose budget already reads low (ADR-019); a forged verdict after self-fix
+still has to pass the envelope, plan coverage, head binding and the required
+checks branch protection enforces, but its quality judgement is not re-checked.
+On persistent self-hosted runners the review jobs' pre-agent outputs are
+evidence too (an earlier agent on the same machine can leave tooling in
+`$HOME`), so those bounds (envelope, plan coverage, head binding, required
+checks) apply even when no self-fix ran; `gate-runner-labels` moves only the
+gates, not the producer jobs.
+The agents' own write tokens can push and enable auto-merge directly, bounded
+only by branch protection. On persistent self-hosted runners an agent can leave
+changes for a later job; `gate-runner-labels` moves the gates elsewhere. See the
+spec `docs/superpowers/specs/2026-10-19-agent-isolation-gate-jobs-design.md`.
 
 ## ADR-021 — The run report carries a machine-readable run marker (2026-11-10)
 
