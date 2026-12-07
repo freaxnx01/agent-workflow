@@ -394,6 +394,11 @@ calls="$(block VERDICT=block BINDING_REASON=x)"
 if [[ "$calls" == *'agent review verdict: block (gate 4)'* ]]; then pass "a non-approve verdict still wins"; else fail "a non-approve verdict still wins" "$calls"; fi
 calls="$(block PLAN_COVERAGE=complete ENVELOPE=fail ENVELOPE_REASON=checks)"
 if [[ "$calls" == *'merge-envelope failed: checks'* ]]; then pass "complete coverage falls through to the envelope"; else fail "complete coverage falls through to the envelope" "$calls"; fi
+calls="$(block MODE=human-merge PLAN_COVERAGE=partial)"
+if [[ "$calls" == *'Review held: plan coverage on the final head is partial. PR stays draft for human review.'* ]]; then pass "human-merge: partial coverage is the reason (#568)"; else fail "human-merge: partial coverage is the reason (#568)" "$calls"; fi
+if [[ "$calls" == *'--add-label ai:review-blocked'* ]]; then pass "human-merge: partial coverage labels ai:review-blocked (#568)"; else fail "human-merge: partial coverage labels ai:review-blocked (#568)" "$calls"; fi
+calls="$(block MODE=human-merge VERDICT=block PLAN_COVERAGE=partial)"
+if [[ "$calls" == *'Review held: agent review verdict: block (gate 4)'* ]]; then pass "human-merge: a non-approve verdict still wins over coverage (#568)"; else fail "human-merge: a non-approve verdict still wins over coverage (#568)" "$calls"; fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi
