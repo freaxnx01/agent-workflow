@@ -719,7 +719,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@13073de)
+# FILE: agent-workflow/docs/DECISIONS.md (@929c7ed)
 
 # Architecture Decisions
 
@@ -1840,7 +1840,7 @@ a config mechanism agent-workflow does not have, an onboarding step to write it,
 and a monthly edit to roll it forward.
 
 Sorting by nearest due date was also considered and is **provably wrong**: in
-August 2026 the open milestones were `finnova-tellco-august-2026` (due 08-10),
+August 2026 the open milestones were `customer-a-august-2026` (due 08-10),
 `baloise-august-2026` (08-23) and `general-august-2026` (08-30), so it would have
 proposed a customer milestone for general work for three weeks.
 
@@ -4546,7 +4546,7 @@ That item has no marker on its GitHub issue, so a re-run would create a second
 one. Delete it, or add the marker by hand, before re-running. There is no
 resume mode — the run is one-off and small.
 
-# FILE: agent-workflow/docs/DESIGN.md (@13073de)
+# FILE: agent-workflow/docs/DESIGN.md (@929c7ed)
 
 # Claude Pipeline — Design Notes for Implementation
 
@@ -4567,7 +4567,7 @@ subscription, your model choices, and your existing `dotnet-ai-instructions` con
 
 ## Scope
 
-- **Personal repos only.** Work repos (`anim-bossinfo-ch`) are out of scope for now.
+- **Personal repos only.** Work repos (`work-org`) are out of scope for now.
 - **CI side *and* operator console.** This repo owns both the CI implementation
   (`.github/workflows`, `scripts`, fixtures) **and** the user-level slash-command
   console (`commands/`) you drive the pipeline with — forge-agnostic across GitHub
