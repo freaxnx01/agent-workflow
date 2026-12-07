@@ -224,6 +224,27 @@ rc=0
 AUTOPILOT_CONFIG="$FIX/config-valid.conf" load_autopilot_config >/dev/null 2>&1 || rc=$?
 assert_eq "reads AUTOPILOT_CONFIG when given no argument" "0" "$rc"
 
+section "enrich_runtime= (#758)"
+
+rc=0; load_autopilot_config "$TMPDIR_T/minimal.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "enrich_runtime defaults to cli" "cli" "$AUTOPILOT_ENRICH_RUNTIME"
+
+printf 'enrich_runtime=sdk\nrepo=o/r:ci.yml\n' > "$TMPDIR_T/sdk.conf"
+rc=0; load_autopilot_config "$TMPDIR_T/sdk.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "enrich_runtime=sdk returns 0" "0" "$rc"
+assert_eq "enrich_runtime=sdk parsed" "sdk" "$AUTOPILOT_ENRICH_RUNTIME"
+
+rc=0; load_autopilot_config "$TMPDIR_T/minimal.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "a reload resets enrich_runtime to cli" "cli" "$AUTOPILOT_ENRICH_RUNTIME"
+
+printf 'repo=o/r:ci.yml\nenrich_runtime=api\n' > "$TMPDIR_T/bad-runtime.conf"
+rc=0; err="$(load_autopilot_config "$TMPDIR_T/bad-runtime.conf" 2>&1)" || rc=$?
+assert_eq "a bad enrich_runtime is rejected" "1" "$rc"
+case "$err" in
+  *"bad-runtime.conf:2: enrich_runtime must be cli or sdk: api"*) pass "the error names line and value" ;;
+  *) fail "the error names line and value" "error was: $err" ;;
+esac
+
 printf '\n%s──────────%s\n' "$C_DIM" "$C_OFF"
 printf 'passed: %d   failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

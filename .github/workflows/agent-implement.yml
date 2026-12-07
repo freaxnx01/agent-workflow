@@ -325,9 +325,10 @@ on:
         description: |
           Anthropic API key from the Console organization linked to the Max
           subscription (#540). Optional. When set, the Claude implement step
-          authenticates with it instead of CLAUDE_CODE_OAUTH_TOKEN, so the run
-          is billed to the organization's API credit, not the subscription
-          limit. Review and self-fix stay on CLAUDE_CODE_OAUTH_TOKEN.
+          runs through the Claude Agent SDK, which the Max plan's monthly API
+          credit covers (Claude Code is not), instead of
+          claude-code-base-action (#540, #752). Review and self-fix stay on
+          CLAUDE_CODE_OAUTH_TOKEN.
         required: false
       OPENROUTER_API_KEY:
         description: |
@@ -377,7 +378,7 @@ on:
         description: Number of conversation turns the run took.
         value: ${{ jobs.implement_gate.outputs.num-turns }}
       failure-class:
-        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | model_not_found | rate_limit | api_auth | transient | task_failure | bug).'
+        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | model_not_found | rate_limit | api_auth | transient | agent_timeout | task_failure | bug).'
         value: ${{ jobs.implement_gate.outputs.failure-class }}
       retry-decision:
         description: '"retry" or "stop" from retry-dispatch.sh. Empty when class=success (retry-dispatch is skipped).'
@@ -407,7 +408,7 @@ on:
           `stub-review-verdict` is set (the test workflow's assertion
           surface for "no real merge call is made under act"). Empty on
           real runs.
-        value: ${{ jobs.ai_review_ai_merge.outputs.merge-attempted }}
+        value: ${{ jobs.ai_review_ai_merge_gate.outputs.merge-attempted }}
       ai-review-ai-merge-outcome-label:
         description: |
           The outcome label `post-auto-review-block.sh` stamped on the issue
@@ -415,20 +416,20 @@ on:
           verdict, `ai:review-failed` — #490). Empty when the PR was promoted
           or no refusal path ran. Populated only when `stub-review-verdict` is
           set; it reads the gh mock's log, so it is empty on real runs.
-        value: ${{ jobs.ai_review_ai_merge.outputs.outcome-label }}
+        value: ${{ jobs.ai_review_ai_merge_gate.outputs.outcome-label }}
       ai-review-human-merge-merge-attempted:
         description: |
           "true" or "false" — whether `gh pr merge` was invoked by the
-          ai_review_human_merge job. Always "false" on the human-merge path (it never
+          ai_review_human_merge_gate job. Always "false" on the human-merge path (it never
           merges); populated only when `stub-review-verdict` is set, as the
           test workflow's "no merge in human-merge" assertion surface.
-        value: ${{ jobs.ai_review_human_merge.outputs.merge-attempted }}
+        value: ${{ jobs.ai_review_human_merge_gate.outputs.merge-attempted }}
       ai-review-human-merge-ready-attempted:
         description: |
           "true" or "false" — whether `gh pr ready` (promote draft→ready)
-          was invoked by the ai_review_human_merge job. True on the approve path.
+          was invoked by the ai_review_human_merge_gate job. True on the approve path.
           Populated only when `stub-review-verdict` is set.
-        value: ${{ jobs.ai_review_human_merge.outputs.ready-attempted }}
+        value: ${{ jobs.ai_review_human_merge_gate.outputs.ready-attempted }}
       ai-review-human-merge-self-fix-iterations-used:
         description: |
           Iterations actually used by the self-fix loop (0 if it never
@@ -469,8 +470,10 @@ jobs:
       # Trusted: every step above finished before the first agent step (#535).
       max-turns:           ${{ steps.triage_turns.outputs.turns }}
       has-plan:            ${{ steps.issue.outputs.has-plan }}
+      has-api-key:         ${{ steps.api_key.outputs.has-api-key }}
       attempt:             ${{ steps.attempt_cap.outputs.attempt }}
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
+      agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}
       # Evidence: produced after the agent ran, re-validated by implement_gate.
       result-json:         ${{ steps.export_result.outputs.result-json }}
       execution-usage:     ${{ steps.export_result.outputs.execution-usage }}
@@ -815,10 +818,25 @@ jobs:
         # #535: its output is captured before any agent runs, so the gate can
         # trust "an agent was due" even when no result comes back.
         id: agent_reached
-        run: printf 'reached=true\n' >> "$GITHUB_OUTPUT"
+        # #567: the start time is trusted for the same reason — written before
+        # any agent runs. implement_gate measures the wall clock from it.
+        run: |
+          printf 'reached=true\n' >> "$GITHUB_OUTPUT"
+          printf 'started-at=%s\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      - name: Detect API key
+        # #752: picks the runtime for the implement step. A step's `if:` cannot
+        # read `secrets.*`, so the split between the base action and the Agent
+        # SDK keys off this output. The value itself is never printed.
+        id: api_key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then has=true; else has=false; fi
+          printf 'has-api-key=%s\n' "$has" >> "$GITHUB_OUTPUT"
 
       - name: Run Claude Code
-        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' }}
+        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' && steps.api_key.outputs.has-api-key != 'true' }}
         id: claude_run
         # Step-level env propagates to the action's process.env, which the
         # action then spreads into the spawned `claude` subprocess. This is now
@@ -849,15 +867,12 @@ jobs:
         timeout-minutes: ${{ inputs.claude-timeout-minutes }}
         uses: anthropics/claude-code-base-action@b95ab0675f9b2696ae6c826c15b7a12e1a4a7071  # main @ 2026-09-12, installs CLI 2.1.270
         with:
-          # Exactly one credential reaches the CLI (#540). With
-          # ANTHROPIC_API_KEY set the run is billed to the API credit and the
-          # OAuth token is withheld, so billing never depends on the CLI's
-          # precedence rule. Unset, this is the subscription path as before.
-          # Only this step may see the key: the CLI prefers it whenever it is
-          # in its environment, so review and self-fix must never get it —
-          # tests/run-api-key-billing-tests.sh enforces that.
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          claude_code_oauth_token: ${{ secrets.ANTHROPIC_API_KEY == '' && secrets.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+          # Subscription only. With ANTHROPIC_API_KEY set this step does not
+          # run at all: the Max plan's API credit does not cover Claude Code,
+          # so a key here would spend purchased credit (#752, measured on
+          # agent-action-sandbox#30). "Run Claude Agent SDK" below takes over.
+          # tests/run-api-key-billing-tests.sh keeps the key out of this step.
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt_file: ${{ steps.issue.outputs.prompt-file }}
           # Everything the agent's behaviour depends on goes through
           # `claude_args`, because the action's main branch replaced the
@@ -892,6 +907,45 @@ jobs:
           # above, which was already carrying it as a belt-and-suspenders
           # measure — so `gh pr create` keeps working.
 
+      - name: Set up Node for Agent SDK
+        # #752: the SDK path only. Same gate as "Run Claude Agent SDK".
+        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' && steps.api_key.outputs.has-api-key == 'true' }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
+        with:
+          node-version: '22'
+
+      - name: Install Agent SDK
+        timeout-minutes: 5
+        # Separate from the run step on purpose: install scripts never see
+        # ANTHROPIC_API_KEY or GH_TOKEN. Versions come from the committed
+        # lockfile only.
+        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' && steps.api_key.outputs.has-api-key == 'true' }}
+        run: npm ci --no-audit --no-fund --prefix .claude-pipeline/scripts/sdk-runner
+
+      - name: Run Claude Agent SDK
+        # #752: with ANTHROPIC_API_KEY set, the implement step runs through the
+        # Claude Agent SDK, which the Max plan's monthly API credit covers
+        # (Claude Code is not). Included credit is spent before purchased
+        # credit. The runner mirrors "Run Claude Code": same prompt, model, turn
+        # budget, tool allowlist, wall-clock cap and GH_TOKEN, project settings
+        # loaded, and the same JSON-array log, so upload/adapt/gate/report work
+        # unchanged. execution_file is published before the run so a failed
+        # run still uploads its log.
+        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' && steps.api_key.outputs.has-api-key == 'true' }}
+        id: claude_sdk_run
+        timeout-minutes: ${{ inputs.claude-timeout-minutes }}
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          PROMPT_FILE: ${{ steps.issue.outputs.prompt-file }}
+          MODEL: ${{ steps.triage.outputs.model }}
+          MAX_TURNS: ${{ steps.triage_turns.outputs.turns }}
+          ALLOWED_TOOLS: Edit,Write,Read,Glob,Grep,MultiEdit,TodoWrite,Bash
+        run: |
+          out="${RUNNER_TEMP:-/tmp}/claude-sdk-execution.json"
+          printf 'execution_file=%s\n' "$out" >> "$GITHUB_OUTPUT"
+          OUTPUT_FILE="$out" node .claude-pipeline/scripts/sdk-runner/run-agent-sdk.mjs
+
       - name: Upload raw Claude output (diagnostics)
         # Same rationale as the OpenCode upload below: keep the raw execution log
         # so an odd run is diagnosable without re-running it. The step-summary
@@ -900,11 +954,11 @@ jobs:
         # per-turn tool calls live only in this file. Chasing a Fable run that
         # ended "success" having changed nothing was impossible for exactly this
         # reason: the file is written to RUNNER_TEMP and dies with the runner.
-        if: ${{ always() && !inputs.stub-claude && steps.claude_run.outputs.execution_file != '' }}
+        if: ${{ always() && !inputs.stub-claude && (steps.claude_run.outputs.execution_file || steps.claude_sdk_run.outputs.execution_file) != '' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: claude-raw-output
-          path: ${{ steps.claude_run.outputs.execution_file }}
+          path: ${{ steps.claude_run.outputs.execution_file || steps.claude_sdk_run.outputs.execution_file }}
           if-no-files-found: ignore
           retention-days: 7
 
@@ -1101,10 +1155,10 @@ jobs:
           echo "result-file=$out" >> "$GITHUB_OUTPUT"
 
       - name: Adapt execution_file -> result.json
-        if: ${{ !inputs.stub-claude && always() && steps.claude_run.outputs.execution_file != '' }}
+        if: ${{ !inputs.stub-claude && always() && (steps.claude_run.outputs.execution_file || steps.claude_sdk_run.outputs.execution_file) != '' }}
         id: claude
         env:
-          EXECUTION_FILE: ${{ steps.claude_run.outputs.execution_file }}
+          EXECUTION_FILE: ${{ steps.claude_run.outputs.execution_file || steps.claude_sdk_run.outputs.execution_file }}
         run: |
           out="${RUNNER_TEMP:-/tmp}/claude-result.json"
           # execution_file may be a JSON array (current action behavior) or NDJSON
@@ -1389,6 +1443,21 @@ jobs:
           EXECUTION_USAGE_FILE: ${{ runner.temp }}/evidence-usage.raw
         run: bash .claude-pipeline/scripts/import-result-output.sh
 
+      - name: Detect an agent wall-clock timeout
+        # #567: a killed agent step leaves no result, which import turns into
+        # error_invalid_evidence. With the Claude agent and the full cap spent
+        # since the trusted start marker, it is a timeout: rewrite the result so
+        # classify, coverage and the report treat it as one.
+        id: agent_timeout
+        if: always() && steps.result.outputs.result-file != ''
+        env:
+          RESULT_FILE: ${{ steps.result.outputs.result-file }}
+          EVIDENCE_VALID: ${{ steps.result.outputs.valid }}
+          AGENT: ${{ needs.implement.outputs.agent }}
+          AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}
+          AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}
+        run: bash .claude-pipeline/scripts/detect-agent-timeout.sh
+
       - name: Classify failure
         id: classify_failure
         if: always() && steps.result.outputs.result-file != ''
@@ -1493,8 +1562,9 @@ jobs:
         # The gate's own lookup (#535). verify-or-recover-pr.sh ran in the
         # implement job and may have opened the PR, but its outputs are evidence.
         # Mirrors its IS_ERROR short-circuit: a failed run reports no PR.
+        # #567: also on a timeout, so coverage grades the work the agent pushed.
         id: find_pr
-        if: always() && !inputs.dry-run && steps.outputs.outputs.outcome == 'success'
+        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true')
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
@@ -1551,6 +1621,8 @@ jobs:
           CHECKS_RUNNABLE: ${{ steps.pr_checks.outputs.checks-runnable }}
           CHECKS_BLOCKED_REASON: ${{ steps.pr_checks.outputs.checks-blocked-reason }}
           HAS_PLAN: ${{ needs.implement.outputs.has-plan }}
+          # #751: trusted pre-agent output; names the billing source in the report.
+          HAS_API_KEY: ${{ needs.implement.outputs.has-api-key }}
           PLAN_COVERAGE: ${{ steps.plan_coverage.outputs.coverage }}
           MISSING_TASKS: ${{ steps.plan_coverage.outputs.missing-tasks }}
           PLAN_COVERAGE_REASON: ${{ steps.plan_coverage.outputs.reason }}
@@ -1598,10 +1670,12 @@ jobs:
           exit 1
 
   ai_review_ai_merge:
-    # ADR-002: agent-driven review on the freshly-opened draft PR, with
-    # gates 1/5/6/7 enforced in scripts/check-merge-envelope.sh. Verdict
-    # !=approve or any failed gate leaves the PR draft and stamps
-    # ai:review-blocked on the originating issue.
+    # ADR-002: agent-driven review on the freshly-opened draft PR. This job
+    # only produces the verdict (review + self-fix); ai_review_ai_merge_gate
+    # decides (#535): it enforces gates 1/5/6/7 in
+    # scripts/check-merge-envelope.sh, and a non-approve verdict or any
+    # failed gate leaves the PR draft and stamps ai:review-blocked on the
+    # originating issue.
     #
     # #457: only a run whose PR covers every plan task reaches this job. The
     # coverage step is skipped under dry-run, where the act suite drives this
@@ -1636,8 +1710,16 @@ jobs:
       pull-requests: write
       issues: write
     outputs:
-      merge-attempted:         ${{ steps.verify_mock.outputs.merge-attempted }}
-      outcome-label:           ${{ steps.verify_mock.outputs.outcome-label }}
+      # Trusted: captured before any bash agent ran in this job (#535).
+      self-mod-blocked: ${{ steps.self_mod_guard.outputs.blocked }}
+      found:            ${{ steps.find_pr.outputs.found }}
+      pr-number:        ${{ steps.find_pr.outputs.pr-number }}
+      first-verdict:    ${{ steps.verdict.outputs.value }}
+      self-fix-outcome: ${{ steps.self_fix.outcome }}
+      # Evidence: forgeable once the self-fix agent ran.
+      verdict:          ${{ steps.final.outputs.verdict }}
+      head-sha:         ${{ steps.self_fix.outputs.head-sha || steps.find_pr.outputs.head-sha }}
+      reason:           ${{ steps.review.outputs.reason }}
       self-fix-iterations-used: ${{ steps.final.outputs.iterations-used }}
     steps:
       - name: Mint pipeline App token (optional)
@@ -1714,7 +1796,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
-            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
 
@@ -1922,6 +2004,154 @@ jobs:
             printf 'iterations-used=%s\n' "${LOOP_ITERATIONS:-0}"
           } >> "$GITHUB_OUTPUT"
 
+
+  ai_review_ai_merge_gate:
+    # #535 / ADR-020: the AI-merge decision, on its own runner, never an agent.
+    name: Gate AI merge — PR for issue #${{ inputs.issue-number }}
+    needs: [implement, implement_gate, ai_review_ai_merge]
+    if: ${{ !cancelled() && needs.ai_review_ai_merge.result == 'success' }}
+    runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
+    timeout-minutes: 15
+    env:
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
+      outcome-label:   ${{ steps.verify_mock.outputs.outcome-label }}
+    steps:
+      - name: Mint pipeline App token (optional)
+        # The gate never pushes. The App token is used only for the reads that
+        # github.token cannot do: required checks for the plan-coverage recheck
+        # and the merge envelope (#482). The merge itself runs on github.token.
+        # Each job mints its own: an installation token must never travel
+        # between jobs through a job output, which is not secret-masked.
+        id: app_token
+        if: ${{ env.PIPELINE_APP_ID != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ secrets.PIPELINE_APP_ID }}
+          private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+
+      - name: Checkout consumer repo
+        # Needed so .claude-auto-merge-blocklist (if present) is on disk
+        # for check-merge-envelope.sh to read.
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/mocks
+            tests/fixtures
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: |
+          mkdir -p .claude-pipeline/scripts \
+                   .claude-pipeline/tests/mocks \
+                   .claude-pipeline/tests/fixtures
+          cp -r scripts/. .claude-pipeline/scripts/
+          if [[ -d tests/mocks ]]; then
+            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
+          fi
+          if [[ -d tests/fixtures ]]; then
+            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
+          fi
+
+      - name: Wire gh mock + stub PR JSON (test mode)
+        # Under stub-review-verdict:
+        #   - prepend tests/mocks to PATH so every `gh` call is captured
+        #     (not executed) and logged to $GH_MOCK_LOG
+        #   - emit a canned PIPELINE_PRS_JSON for find-pipeline-pr.sh so
+        #     it doesn't call the real GitHub API
+        # The PR JSON cannot be expressed inline as a ${{ ... }} value
+        # because its nested-object `}}` terminates GitHub's expression
+        # parser early (not caught by actionlint, observed as
+        # startup_failure). Emitting it via GITHUB_ENV here sidesteps
+        # the issue.
+        if: inputs.stub-review-verdict != ''
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          STUB_ISSUE: ${{ inputs.issue-number }}
+          STUB_REPO: ${{ github.repository }}
+        run: |
+          log="$RUNNER_TEMP_DIR/gh-mock.log"
+          : > "$log"
+          # The stub PR must satisfy find-pipeline-pr.sh's verification (#343):
+          # a candidate is only accepted when it actually closes the issue. So
+          # the canned JSON carries the closingIssuesReferences a real
+          # pipeline PR has, scoped to this repo — without it the stub is
+          # rejected and every downstream assert job fails on a PR that was
+          # never found.
+          owner="${STUB_REPO%%/*}"; name="${STUB_REPO#*/}"
+          {
+            printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
+            printf 'GH_MOCK_LOG=%s\n' "$log"
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+              "$STUB_ISSUE" "$name" "$owner"
+          } >> "$GITHUB_ENV"
+
+      - name: Find pipeline-opened PR
+        # Re-derives the PR on the gate's own runner; the head binding and plan
+        # coverage below are checked against what this lookup finds. Runs only
+        # when the review job found a PR (`found`); a missing PR goes straight
+        # to the marking step. Under stub-review-verdict, PIPELINE_PRS_JSON is
+        # injected by the prior "Wire gh mock + stub PR JSON" step via
+        # $GITHUB_ENV and inherited here automatically.
+        id: find_pr
+        if: needs.ai_review_ai_merge.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+        run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
+
+      - name: Resolve gated verdict
+        # Without self-fix no bash agent ran, so the first verdict is trusted.
+        id: verdict
+        env:
+          VERDICT: ${{ needs.ai_review_ai_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_ai_merge.outputs.first-verdict || needs.ai_review_ai_merge.outputs.verdict }}
+          ITERATIONS: ${{ needs.ai_review_ai_merge.outputs.self-fix-iterations-used }}
+        run: |
+          printf 'value=%s\n' "$VERDICT" >> "$GITHUB_OUTPUT"
+          printf 'iterations-used=%s\n' "${ITERATIONS:-0}" >> "$GITHUB_OUTPUT"
+      - name: Check verdict binding
+        id: binding
+        if: |
+          needs.ai_review_ai_merge.outputs.self-mod-blocked != 'true'
+          && needs.ai_review_ai_merge.outputs.found == 'true'
+          && steps.verdict.outputs.value == 'approve'
+        env:
+          REVIEW_PR_NUMBER: ${{ needs.ai_review_ai_merge.outputs.pr-number }}
+          CLAIMED_HEAD_SHA: ${{ needs.ai_review_ai_merge.outputs.head-sha }}
+          GATE_FOUND: ${{ steps.find_pr.outputs.found }}
+          GATE_PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: bash .claude-pipeline/scripts/check-verdict-binding.sh
+      - name: Recheck plan coverage on the final head
+        id: coverage
+        continue-on-error: true
+        if: steps.binding.outputs.bound == 'true' && !inputs.dry-run
+        env:
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+        run: bash .claude-pipeline/scripts/plan-coverage-step.sh
+
       - name: Wait for required checks (post self-fix approve)
         # Fix for the KNOWN GAP noted below (#238): self-fix pushes a
         # fresh commit seconds before this point, so required checks on
@@ -1943,12 +2173,7 @@ jobs:
         # gap that this hasn't been observed to race, and stub-review-verdict
         # already fully stubs gate 5's check-status seam for Layer-2 tests,
         # so a real gh call here would just be noise under act.
-        if: |
-          steps.self_mod_guard.outputs.blocked != 'true'
-          && steps.find_pr.outputs.found == 'true'
-          && steps.final.outputs.verdict == 'approve'
-          && steps.final.outputs.iterations-used != '0'
-          && inputs.stub-review-verdict == ''
+        if: steps.binding.outputs.bound == 'true' && steps.verdict.outputs.iterations-used != '0' && inputs.stub-review-verdict == ''
         continue-on-error: true
         timeout-minutes: 3
         env:
@@ -1959,10 +2184,7 @@ jobs:
         run: gh pr checks "$PR_NUMBER" --repo "$REPO" --required --watch --interval 15 || true
 
       - name: Check merge envelope
-        if: |
-          steps.self_mod_guard.outputs.blocked != 'true'
-          && steps.find_pr.outputs.found == 'true'
-          && steps.final.outputs.verdict == 'approve'
+        if: steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage == 'complete')
         id: envelope
         env:
           # #482: github.token has no `checks` permission in this job, so it
@@ -1984,44 +2206,46 @@ jobs:
         run: bash .claude-pipeline/scripts/check-merge-envelope.sh
 
       - name: Promote draft to ready + enable auto-merge
-        if: |
-          steps.self_mod_guard.outputs.blocked != 'true'
-          && steps.find_pr.outputs.found == 'true'
-          && steps.final.outputs.verdict == 'approve'
-          && steps.envelope.outputs.envelope == 'pass'
+        if: steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
         run: |
           gh pr ready "$PR_NUMBER" --repo "$REPO"
-          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"
 
       - name: Mark issue blocked when review or envelope refuses
         # Fires on every refusal path: self-mod guard, missing PR,
-        # non-approve FINAL verdict (post self-fix, if it ran), or
-        # envelope failure. post-auto-review-block.sh picks the right
+        # non-approve FINAL verdict (post self-fix, if it ran), a head
+        # binding refusal, incomplete plan coverage, or envelope failure.
+        # post-auto-review-block.sh picks the right
         # reason and either comments on the PR (when known) or falls
         # back to the issue.
         if: |
-          steps.self_mod_guard.outputs.blocked == 'true'
-          || steps.find_pr.outputs.found != 'true'
-          || steps.final.outputs.verdict != 'approve'
-          || (steps.final.outputs.verdict == 'approve' && steps.envelope.outputs.envelope != 'pass')
+          needs.ai_review_ai_merge.outputs.self-mod-blocked == 'true'
+          || needs.ai_review_ai_merge.outputs.found != 'true'
+          || steps.verdict.outputs.value != 'approve'
+          || steps.binding.outputs.bound != 'true'
+          || (!inputs.dry-run && steps.coverage.outputs.coverage != 'complete')
+          || steps.envelope.outputs.envelope != 'pass'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
-          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
-          FOUND: ${{ steps.find_pr.outputs.found }}
-          VERDICT: ${{ steps.final.outputs.verdict }}
-          REVIEW_REASON: ${{ steps.review.outputs.reason }}
-          SELF_FIX_OUTCOME: ${{ steps.self_fix.outcome }}
+          PR_NUMBER: ${{ needs.ai_review_ai_merge.outputs.pr-number }}
+          FOUND: ${{ needs.ai_review_ai_merge.outputs.found }}
+          VERDICT: ${{ steps.verdict.outputs.value }}
+          REVIEW_REASON: ${{ needs.ai_review_ai_merge.outputs.reason }}
+          SELF_FIX_OUTCOME: ${{ needs.ai_review_ai_merge.outputs.self-fix-outcome }}
+          BINDING_REASON: ${{ steps.binding.outputs.reason }}
+          PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage }}
           ENVELOPE: ${{ steps.envelope.outputs.envelope }}
           ENVELOPE_REASON: ${{ steps.envelope.outputs.reason }}
           FAILED_GATES: ${{ steps.envelope.outputs.failed-gates }}
-          SELF_MOD_BLOCKED: ${{ steps.self_mod_guard.outputs.blocked }}
-          SELF_FIX_ITERATIONS: ${{ steps.final.outputs.iterations-used }}
+          SELF_MOD_BLOCKED: ${{ needs.ai_review_ai_merge.outputs.self-mod-blocked }}
+          SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}
         run: bash .claude-pipeline/scripts/post-auto-review-block.sh
 
@@ -2043,9 +2267,11 @@ jobs:
     # promote-to-ready performs no merge, there is intentionally NO
     # self-modification guard here (unlike ai_review_ai_merge) — promoting a draft
     # on freaxnx01/agent-workflow itself is safe, so this repo can dogfood
-    # the flow. Non-approve verdict or a missing PR leaves the PR draft and
-    # stamps ai:review-blocked. Mutually exclusive with ai_review_ai_merge via
-    # the implement-job gate (human-merge wins when both labels are present).
+    # the flow. This job only produces the verdict (review + self-fix);
+    # ai_review_human_merge_gate decides (#535): a non-approve verdict or a
+    # missing PR leaves the PR draft and stamps ai:review-blocked.
+    # Mutually exclusive with ai_review_ai_merge via the implement-job gate
+    # (human-merge wins when both labels are present).
     name: AI review, human merge — PR for issue #${{ inputs.issue-number }}
     needs: [implement, implement_gate]
     # #535: same as ai_review_ai_merge — the gate's conclusion is the gate.
@@ -2073,8 +2299,14 @@ jobs:
       pull-requests: write
       issues: write
     outputs:
-      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
-      ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+      found:            ${{ steps.find_pr.outputs.found }}
+      pr-number:        ${{ steps.find_pr.outputs.pr-number }}
+      first-verdict:    ${{ steps.verdict.outputs.value }}
+      self-fix-outcome: ${{ steps.self_fix.outcome }}
+      # Evidence: forgeable once the self-fix agent ran (#535).
+      verdict:          ${{ steps.final.outputs.verdict }}
+      head-sha:         ${{ steps.self_fix.outputs.head-sha || steps.find_pr.outputs.head-sha }}
+      reason:           ${{ steps.review.outputs.reason }}
       self-fix-iterations-used: ${{ steps.final.outputs.iterations-used }}
     steps:
       - name: Mint pipeline App token (optional)
@@ -2139,7 +2371,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
-            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"stubsha","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
 
@@ -2296,10 +2528,131 @@ jobs:
             printf 'iterations-used=%s\n' "${LOOP_ITERATIONS:-0}"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Promote draft to ready (human-merge — no auto-merge)
+  ai_review_human_merge_gate:
+    # #535 / ADR-020: the human-merge promotion decision, on its own runner,
+    # never an agent. Promotes the draft to ready only; it never merges.
+    name: Gate human merge — PR for issue #${{ inputs.issue-number }}
+    needs: [implement, implement_gate, ai_review_human_merge]
+    if: ${{ !cancelled() && needs.ai_review_human_merge.result == 'success' }}
+    runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    outputs:
+      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
+      ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+    steps:
+      - name: Checkout consumer repo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/mocks
+            tests/fixtures
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: |
+          mkdir -p .claude-pipeline/scripts \
+                   .claude-pipeline/tests/mocks \
+                   .claude-pipeline/tests/fixtures
+          cp -r scripts/. .claude-pipeline/scripts/
+          if [[ -d tests/mocks ]]; then
+            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
+          fi
+          if [[ -d tests/fixtures ]]; then
+            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
+          fi
+
+      - name: Wire gh mock + stub PR JSON (test mode)
+        if: inputs.stub-review-verdict != ''
+        env:
+          WORKSPACE: ${{ github.workspace }}
+          RUNNER_TEMP_DIR: ${{ runner.temp }}
+          STUB_ISSUE: ${{ inputs.issue-number }}
+          STUB_REPO: ${{ github.repository }}
+        run: |
+          log="$RUNNER_TEMP_DIR/gh-mock.log"
+          : > "$log"
+          # The stub PR must satisfy find-pipeline-pr.sh's verification (#343):
+          # a candidate is only accepted when it actually closes the issue. So
+          # the canned JSON carries the closingIssuesReferences a real
+          # pipeline PR has, scoped to this repo — without it the stub is
+          # rejected and every downstream assert job fails on a PR that was
+          # never found.
+          owner="${STUB_REPO%%/*}"; name="${STUB_REPO#*/}"
+          {
+            printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
+            printf 'GH_MOCK_LOG=%s\n' "$log"
+            printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
+              "$STUB_ISSUE" "$name" "$owner"
+          } >> "$GITHUB_ENV"
+
+      - name: Find pipeline-opened PR
+        # Re-found on the gate's own runner: the decision binds to what this
+        # lookup sees, not to the producer job's claim (#535).
+        id: find_pr
+        if: needs.ai_review_human_merge.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+        run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
+
+      - name: Resolve gated verdict
+        # Without self-fix no bash agent ran, so the first verdict is trusted.
+        id: verdict
+        env:
+          VERDICT: ${{ needs.ai_review_human_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_human_merge.outputs.first-verdict || needs.ai_review_human_merge.outputs.verdict }}
+          ITERATIONS: ${{ needs.ai_review_human_merge.outputs.self-fix-iterations-used }}
+        run: |
+          printf 'value=%s\n' "$VERDICT" >> "$GITHUB_OUTPUT"
+          printf 'iterations-used=%s\n' "${ITERATIONS:-0}" >> "$GITHUB_OUTPUT"
+      - name: Check verdict binding
+        id: binding
         if: |
-          steps.find_pr.outputs.found == 'true'
-          && steps.final.outputs.verdict == 'approve'
+          needs.ai_review_human_merge.outputs.found == 'true'
+          && steps.verdict.outputs.value == 'approve'
+        env:
+          REVIEW_PR_NUMBER: ${{ needs.ai_review_human_merge.outputs.pr-number }}
+          CLAIMED_HEAD_SHA: ${{ needs.ai_review_human_merge.outputs.head-sha }}
+          GATE_FOUND: ${{ steps.find_pr.outputs.found }}
+          GATE_PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: bash .claude-pipeline/scripts/check-verdict-binding.sh
+
+      - name: Recheck plan coverage on the final head
+        # #568: an approve verdict judges the diff it was shown; it does not
+        # notice a plan task that never reached the branch (game-rhyflitzer
+        # #389 → PR #459 was promoted without its tests.yml task). Graded on
+        # the final head because self-fix may have pushed after implement_gate.
+        # Only `partial` holds promotion: `unverifiable` is a parser blind spot,
+        # and a human merges in this lane anyway.
+        id: coverage
+        continue-on-error: true
+        if: steps.binding.outputs.bound == 'true' && !inputs.dry-run
+        env:
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .claude-pipeline/scripts/plan-coverage-step.sh
+
+      - name: Promote draft to ready (human-merge — no auto-merge)
+        if: steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage != 'partial')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -2313,19 +2666,24 @@ jobs:
 
       - name: Mark issue blocked when review refuses or PR missing
         if: |
-          steps.find_pr.outputs.found != 'true'
-          || steps.final.outputs.verdict != 'approve'
+          needs.ai_review_human_merge.outputs.found != 'true'
+          || steps.verdict.outputs.value != 'approve'
+          || steps.binding.outputs.bound != 'true'
+          || (!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
-          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
-          FOUND: ${{ steps.find_pr.outputs.found }}
-          VERDICT: ${{ steps.final.outputs.verdict }}
-          REVIEW_REASON: ${{ steps.review.outputs.reason }}
-          SELF_FIX_OUTCOME: ${{ steps.self_fix.outcome }}
-          SELF_FIX_ITERATIONS: ${{ steps.final.outputs.iterations-used }}
+          PR_NUMBER: ${{ needs.ai_review_human_merge.outputs.pr-number }}
+          FOUND: ${{ needs.ai_review_human_merge.outputs.found }}
+          VERDICT: ${{ steps.verdict.outputs.value }}
+          REVIEW_REASON: ${{ needs.ai_review_human_merge.outputs.reason }}
+          SELF_FIX_OUTCOME: ${{ needs.ai_review_human_merge.outputs.self-fix-outcome }}
+          BINDING_REASON: ${{ steps.binding.outputs.reason }}
+          SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}
+          # #568: only a partial grade is a reason; unverifiable never is.
+          PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}
           MODE: human-merge
         run: bash .claude-pipeline/scripts/post-auto-review-block.sh
 

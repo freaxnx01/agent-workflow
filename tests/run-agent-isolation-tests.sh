@@ -21,8 +21,8 @@ IFS=$'\n\t'
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WF="$ROOT/.github/workflows/agent-implement.yml"
 SHIM="$ROOT/.github/workflows/claude-implement.yml"
-# Jobs not yet split. Task 6 removes ai_review_ai_merge, Task 7 ai_review_human_merge.
-PENDING_JOBS=(ai_review_ai_merge ai_review_human_merge)
+# Jobs not yet split (none: both review jobs are split, #535).
+PENDING_JOBS=()
 T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 

@@ -713,7 +713,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@f9d0675)
+# FILE: agent-workflow/docs/DECISIONS.md (@13073de)
 
 # Architecture Decisions
 
@@ -2489,7 +2489,47 @@ body, and must be re-dispatched by hand.
 agent runs as the same user as the post-run steps, so it can append a forged
 `APIError` line to opencode's output file, or rewrite the pipeline's own
 scripts in the checked-out workspace before they run. Isolating the pipeline
-from the agent is tracked in #535.
+from the agent is tracked in #535. Closed by ADR-020 for the pipeline's own
+decisions; the residuals are listed there.
+
+## ADR-020 — Agents produce evidence; a fresh gate job decides (2026-10-19)
+
+**Status:** accepted
+
+**Context.** ADR-019's known gap: the implement agent and the self-fix agent ran
+with a bash tool as the same user, in the same job, as the steps that judged
+them. They could rewrite `.claude-pipeline/scripts/`, forge the result stream or
+the verdict, and write `$GITHUB_ENV` to run code in every later step (#535).
+
+**Decision.** A job that runs an agent only produces job outputs. Every decision
+— failure class, pause, retry, outcome, labels, run report, plan coverage,
+verdict, merge envelope, promotion, auto-merge — runs in a gate job
+(`implement_gate`, `ai_review_ai_merge_gate`, `ai_review_human_merge_gate`) on
+its own runner, with fresh checkouts of the consumer repo (no persisted token)
+and of `.claude-pipeline` at `pipeline-ref`. Outputs of steps that finished
+before the first agent step are trusted; everything later is evidence. The
+gates re-derive the PR, recompute plan coverage from the PR diff, bind the
+verdict to the PR head and merge with `--match-head-commit`.
+`tests/run-agent-isolation-tests.sh` enforces the layout.
+
+**Rejected: re-checkout inside the same job** — `$GITHUB_ENV`, `$GITHUB_PATH` and
+detached processes survive it. **Rejected: the agent as a separate user** —
+brittle on self-hosted runners. **Rejected: artifacts for the evidence** — they
+fail on a full artifact quota (#404); job outputs carry the few KB needed.
+
+**Residual risk.** The evidence is still forgeable: a forged 402 can only pause a
+repo whose budget already reads low (ADR-019); a forged verdict after self-fix
+still has to pass the envelope, plan coverage, head binding and the required
+checks branch protection enforces, but its quality judgement is not re-checked.
+On persistent self-hosted runners the review jobs' pre-agent outputs are
+evidence too (an earlier agent on the same machine can leave tooling in
+`$HOME`), so those bounds (envelope, plan coverage, head binding, required
+checks) apply even when no self-fix ran; `gate-runner-labels` moves only the
+gates, not the producer jobs.
+The agents' own write tokens can push and enable auto-merge directly, bounded
+only by branch protection. On persistent self-hosted runners an agent can leave
+changes for a later job; `gate-runner-labels` moves the gates elsewhere. See the
+spec `docs/superpowers/specs/2026-10-19-agent-isolation-gate-jobs-design.md`.
 
 ## ADR-021 — The run report carries a machine-readable run marker (2026-11-10)
 
@@ -3091,7 +3131,7 @@ agent's.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@940182a)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@6c68685)
 
 # The unattended enrich lane
 
@@ -3167,7 +3207,15 @@ below):
    window becomes ineligible again until the next one.
 
 And per issue: open, `needs-enrichment`, a non-empty body, and none of
-`parked`, `enrichment-ongoing`, `needs-human`, `ai-implement`.
+`parked`, `enrichment-ongoing`, `needs-human`, `ai-implement`, `roadmap`.
+
+Candidates are taken in milestone order, not age order: the milestone with
+the earliest due date first, then later due dates, then undated milestones and
+issues with no milestone, oldest first within each group. `bridge dispatch`
+only dispatches issues in the earliest-due open milestone, so age order spent
+most of a night enriching issues nothing would implement. A `roadmap` issue is
+deferred on purpose and enters the lane once `/roadmap promote` moves it into a
+milestone.
 
 Issues filed through bridge (flowhub) or `/new` are born with
 `needs-enrichment`. One opened by hand gets it from the consumer's intake stub
@@ -3231,6 +3279,48 @@ error (exit `4`, naming the file and line).
 
 Adding an `enrich=` line is an operator step, like any allowlist change.
 `--dry-run` shows `enrich headless (enrich-only)` for such a repo.
+
+## Enriching on the API credit (SDK runtime)
+
+`enrich_runtime=sdk` in `autopilot.conf` runs the same headless `/enrich`
+through the Claude Agent SDK (`scripts/sdk-runner/run-agent-sdk.mjs`,
+wrapped by `scripts/lib/agent-cmd-enrich-sdk.sh`) instead of `claude --print`.
+The Max plan's monthly API credit covers the Agent SDK but not Claude Code,
+so this moves enrichment off the 5-hour subscription limit onto that credit
+instead. Default is `cli`; this is opt-in per host, not per repo.
+
+Setup:
+
+- `npm ci` in `scripts/sdk-runner`.
+- `AUTOPILOT_ANTHROPIC_API_KEY=…` in `~/.config/agent-workflow/autopilot.env`,
+  mode `0600` — the same file `CLAUDE_CODE_OAUTH_TOKEN` lives in. Not
+  `ANTHROPIC_API_KEY`: the unit's `env -u ANTHROPIC_API_KEY` strips that name
+  so a CLI enrich session never bills the API by accident, and the wrapper
+  maps `AUTOPILOT_ANTHROPIC_API_KEY` onto `ANTHROPIC_API_KEY` for the Agent
+  SDK process alone.
+
+Model: `claude-sonnet-5` unless `MODEL` is set in `autopilot.env`, always
+resolved through the blocked-models denylist — Fable is refused the same way
+it is for every other nested session.
+
+Spend limit: the Console org spend limit counts credit-funded usage and
+pauses the API when it is hit. The run then logs
+`skipped (API unavailable — spend limit or credit; not escalated)` and stops
+the whole run — no `needs-human`, because every further issue would hit the
+same wall. If the session that hit the refusal had already taken the
+`enrichment-ongoing` lock (`/enrich` Step 2.5) before the API refused, the
+line instead ends `; enrichment-ongoing still set`, so a wedged issue is
+visible from the log alone — see "When something is wedged" below for how to
+clear it.
+
+Verify: after the first run, `enrich-<n>.json` in the log dir (`$AUTOPILOT_LOG_DIR`,
+default `~/.cache/agent-workflow/autopilot/logs`) shows an `"apiKeySource"`
+field in the init message and `total_cost_usd` in the result, and the
+Console's "API credit (Max)" balance drops. That `.json` is the runner's
+*full* execution log — every tool call, including file contents read from
+the target repo — unlike the CLI wrapper's `enrich-<n>.log`, which holds only
+the model's printed text; the wrapper keeps the log directory `chmod 700` for
+that reason.
 
 ## Setup
 
@@ -3301,8 +3391,10 @@ script:
 | `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` could not be run against it before the first dispatch of this run (#380) — the repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent |
 | `failed (clone sync)` | The managed clone could not be updated; the issue was never touched |
 | `failed (enrich timed out after <n>s)` | The nested enrich session hit `enrich_timeout`; escalated to `needs-human` |
-| `failed (enrich exited <rc>)` | The nested enrich session crashed; escalated to `needs-human` |
+| `failed (enrich exited <rc>)` | The nested enrich session crashed; escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
+| `skipped (API unavailable — spend limit or credit; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=sdk` only — the Agent SDK refused for billing (org spend limit or empty credit); not the issue's fault, so no `needs-human`, and the run stops before the next issue. See "Enriching on the API credit (SDK runtime)". The `; enrichment-ongoing still set` suffix appears when this session had already taken the lock before the refusal arrived, `; enrichment-ongoing state unknown` when the labels could not be read — check the issue by hand; see "When something is wedged" |
 | `failed (…); ESCALATION FAILED: needs-human not applied, enrichment-ongoing may still be set` | Any escalation above (timeout, crash, incomplete enrich), AND the escalation call itself failed — the issue may be stuck; fix by hand |
+| `skipped (usage limit — subscription window spent; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=cli` only — `claude --print` failed and its output says the Max subscription's usage limit (the 5-hour window) is spent; the CLI wrapper exits `76`. Not the issue's fault, so no `needs-human`, and the run stops before the next issue; the next timer firing tries again. The suffixes mean the same as for the SDK refusal above |
 | `needs-human` | The enrich session hit a one-way door, a ⛔ Blocked item, or a `[low]` assumption (the last only on a repo without `accept_low=`) and handed it over |
 | `skipped (could not read labels — not dispatching)` | A post-enrich label re-read (`needs-human`, `needs-enrichment`, or `parked`) failed, or returned a state the driver did not expect; refuses to dispatch rather than guess |
 | `failed (enrich did not complete)` | The nested session exited 0 but neither enriched nor escalated the issue (prose-only reply, a denied tool, a stop on an error, or its own `needs-human` write failing) — `needs-enrichment` is still there and `needs-human` is not. Escalated to `needs-human` and the lock released, so the issue cannot silently drop out of the lane (#458) |
@@ -3328,8 +3420,8 @@ The process's own exit code, distinct from the per-line outcomes above:
 | `0` | Ran (this includes "disabled" and "already running" — neither is an error) |
 | `1` | A SIGPIPE landed after the run had already written something — a truncated run that already mutated state. A clean, no-write SIGPIPE still exits `0` |
 | `2` | Usage error |
-| `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`) |
-| `4` | The config is invalid or unreadable — the message names the offending file and line |
+| `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; with `enrich_runtime=sdk` also `node` or the runner's `node_modules`) |
+| `4` | The config is invalid or unreadable — the message names the offending file and line — or `enrich_runtime=sdk` is set without `AUTOPILOT_ANTHROPIC_API_KEY` |
 | `5` | `GH_TOKEN` is not set or empty — launched without `direnv exec`, the `.envrc` is not `direnv allow`ed, or Passbolt was unreachable (the `.envrc` discards passbolt's errors, so an outage arrives as an empty token). Nothing was read or written |
 
 ## When something is wedged
@@ -3341,7 +3433,10 @@ The process's own exit code, distinct from the per-line outcomes above:
   is left behind by any of: an `ESCALATION FAILED` log line; a
   `skipped (enrichment-ongoing still set …)` line with no session actually
   running; a dispatch-failure escalation (`failed (dispatch labels not
-  applied) …` adds `needs-human` only); `/enrich` Step 6 failing on the lock
+  applied) …` adds `needs-human` only); a
+  `skipped (API unavailable …; enrichment-ongoing still set)` line
+  (`enrich_runtime=sdk`, a billing refusal that arrived after this session
+  had already taken the lock, #758); `/enrich` Step 6 failing on the lock
   release after it already removed `needs-enrichment`; or the run being
   killed (e.g. the unit's `TimeoutStartSec`). Nothing releases it
   automatically: `/enrich`'s staleness check only offers to take over a stale
@@ -4445,7 +4540,7 @@ That item has no marker on its GitHub issue, so a re-run would create a second
 one. Delete it, or add the marker by hand, before re-running. There is no
 resume mode — the run is one-off and small.
 
-# FILE: agent-workflow/docs/DESIGN.md (@5b5df3e)
+# FILE: agent-workflow/docs/DESIGN.md (@13073de)
 
 # Claude Pipeline — Design Notes for Implementation
 
@@ -4590,6 +4685,17 @@ named step — keep it conditional on the tool being absent so Ubuntu version
 upgrades that bundle new tools don't waste time reinstalling them.
 
 ## Pipeline behavior
+
+### Job layout and trust boundary
+
+The reusable workflow runs seven jobs: `implement`, `implement_prefail`,
+`implement_gate`, `ai_review_ai_merge`, `ai_review_ai_merge_gate`,
+`ai_review_human_merge` and `ai_review_human_merge_gate`. `implement_prefail`
+runs no agent; it reports a refusal before the agent starts. Agents run only
+in `implement`, `ai_review_ai_merge` and `ai_review_human_merge`; they
+produce job outputs and nothing else. Agents produce evidence, gates
+decide: each `*_gate` job runs on its own runner with fresh checkouts and makes
+every decision (failure class, retry, verdict, merge). See ADR-020.
 
 ### Triggers
 
@@ -5302,7 +5408,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@3aeaa62)
+# FILE: bridge/README.md (@84f117f)
 
 # bridge
 
@@ -5509,7 +5615,7 @@ bridge doctor       # verify
 
 - The shim source line so `bridge` becomes a shell function (needed for `open`/`sessions attach` to actually `cd`/`exec`).
 - `source <(bridge completion bash)` for tab-completion.
-- The meta-augmenter source line so `bridge nextgen<TAB>` expands to `ArchiveRestApiNextGen` (basename substring, plus description/topic keywords from `repo-meta.json`). Cobra's primary completion can't do this — its `compgen` filter drops non-prefix-matching suggestions.
+- The meta-augmenter source line so `bridge nextgen<TAB>` expands to `ArchiveServiceNextGen` (basename substring, plus description/topic keywords from `repo-meta.json`). Cobra's primary completion can't do this — its `compgen` filter drops non-prefix-matching suggestions.
 - With `--agent`: `export BRIDGE_DEFAULT_AGENT=<name>` so `bridge <repo>` auto-launches the agent in tmux.
 - With `--agent-args`: `export BRIDGE_DEFAULT_AGENT_ARGS="..."` — flags appended to the agent's argv at launch.
 - With `--alias=br,brg`: a `complete -F __start_bridge <name>` line per alias (guarded by `declare -F`), so `br <repo><TAB>` inherits bridge's completion. Cobra registers completion under `bridge` only, so wrappers/aliases need this explicit binding.

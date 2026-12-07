@@ -142,6 +142,17 @@ upgrades that bundle new tools don't waste time reinstalling them.
 
 ## Pipeline behavior
 
+### Job layout and trust boundary
+
+The reusable workflow runs seven jobs: `implement`, `implement_prefail`,
+`implement_gate`, `ai_review_ai_merge`, `ai_review_ai_merge_gate`,
+`ai_review_human_merge` and `ai_review_human_merge_gate`. `implement_prefail`
+runs no agent; it reports a refusal before the agent starts. Agents run only
+in `implement`, `ai_review_ai_merge` and `ai_review_human_merge`; they
+produce job outputs and nothing else. Agents produce evidence, gates
+decide: each `*_gate` job runs on its own runner with fresh checkouts and makes
+every decision (failure class, retry, verdict, merge). See ADR-020.
+
 ### Triggers
 
 - Label `ai-implement` on an issue → autonomous Issue→PR run

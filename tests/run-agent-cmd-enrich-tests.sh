@@ -50,8 +50,13 @@ cat > "$TMPDIR_T/bin/claude" <<'STUB'
 set -euo pipefail
 ( IFS=' '; printf '%s\n' "$*" > "$CLAUDE_STUB_ARGV" )
 cat > "$CLAUDE_STUB_STDIN"
+# Diagnostics first, STUB_OUT last: the real CLI prints its usage-limit
+# refusal as the final line of a failed session.
 if [[ "${STUB_RC:-0}" -ne 0 ]]; then
   printf 'stub-diagnostic-line\n' >&2
+fi
+if [[ -n "${STUB_OUT:-}" ]]; then
+  printf '%s\n' "$STUB_OUT"
 fi
 exit "${STUB_RC:-0}"
 STUB
@@ -109,6 +114,30 @@ if grep -qF 'stub-diagnostic-line' "$AUTOPILOT_LOG_DIR/enrich-99.log" 2>/dev/nul
 else
   fail "a failed session's log captures stderr diagnostics" "no stub-diagnostic-line in $AUTOPILOT_LOG_DIR/enrich-99.log"
 fi
+
+section "the subscription usage limit"
+
+# claude --print exits 1 when the 5-hour window is spent. The wrapper maps
+# that one failure to 76 so the driver can tell it from a crash.
+for msg in 'Claude AI usage limit reached|1765000000' \
+           "You've hit your limit · resets 3am (Europe/Zurich)" \
+           '5-hour limit reached ∙ resets 3am'; do
+  rc=0; STUB_RC=1 STUB_OUT="$msg" "$WRAPPER" 76 || rc=$?
+  assert_eq "usage limit '$msg' exits 76" "76" "$rc"
+done
+
+# The refusal is the CLI's last line. Limit text earlier in the output is the
+# model or the issue talking, and a crash after it stays a crash.
+rc=0; STUB_RC=1 STUB_OUT=$'Claude AI usage limit reached|1765000000\nError: something else broke' "$WRAPPER" 79 || rc=$?
+assert_eq "limit text before the last line is not the refusal" "1" "$rc"
+
+rc=0; STUB_RC=1 STUB_OUT='Error: something else broke' "$WRAPPER" 77 || rc=$?
+assert_eq "another failure keeps its own status" "1" "$rc"
+
+# Text about limits in a session that succeeded is the model talking, not a
+# refusal: only a failed session is inspected.
+rc=0; STUB_RC=0 STUB_OUT='Claude AI usage limit reached|1765000000' "$WRAPPER" 78 || rc=$?
+assert_eq "a successful session is never remapped" "0" "$rc"
 
 section "the accept-low policy (#550)"
 

@@ -52,11 +52,23 @@ source "$ROOT/scripts/lib/autopilot-candidates.sh"
 
 printf 'issue list\t%s\n' "$FIX/issues-mixed.json" > "$TMPDIR_T/mixed.map"
 printf 'issue list\t%s\n' "$FIX/issues-empty.json" > "$TMPDIR_T/empty.map"
+printf 'issue list\t%s\n' "$FIX/issues-milestones.json" > "$TMPDIR_T/milestones.map"
 
 section "selection and ordering"
 
 out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/mixed.map" autopilot_candidates o/r 10 | tr '\n' ' ')"
 assert_eq "eligible issues, oldest first" "41 49 50 " "$out"
+
+section "milestone ordering"
+
+# Earliest-due milestone first (the milestone bridge dispatch treats as active),
+# then later due dates, then undated milestones and no milestone, oldest first
+# within each group.
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/milestones.map" autopilot_candidates o/r 10 | tr '\n' ' ')"
+assert_eq "earliest-due milestone first, then by age" "64 63 62 60 61 " "$out"
+
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/milestones.map" autopilot_candidates o/r 2 | tr '\n' ' ')"
+assert_eq "limit keeps the earliest-due milestone's issues" "64 63 " "$out"
 
 section "the limit"
 
@@ -70,7 +82,7 @@ section "exclusions"
 
 # Each of these numbers is in the fixture and must never be selected.
 out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/mixed.map" autopilot_candidates o/r 10)"
-for n in 42 43 44 45 46 47 48; do
+for n in 42 43 44 45 46 47 48 51; do
   if grep -qx "$n" <<< "$out"; then
     fail "issue $n excluded" "it was selected"
   else
@@ -99,6 +111,15 @@ esac
 case "$logged" in
   *"--state open"*) pass "asks for open issues only" ;;
   *) fail "asks for open issues only" "argv was: $logged" ;;
+esac
+
+case "$logged" in
+  *"milestone"*) pass "asks for the milestone" ;;
+  *) fail "asks for the milestone" "argv was: $logged" ;;
+esac
+case "$logged" in
+  *"--limit 500"*) pass "reads up to 500 issues" ;;
+  *) fail "reads up to 500 issues" "argv was: $logged" ;;
 esac
 
 section "gh failure"

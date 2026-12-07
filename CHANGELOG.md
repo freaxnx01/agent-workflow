@@ -5,6 +5,56 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.7.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.7.0) - 2026-12-06
+
+**Upgrading from 2.6.x:** no change to a consumer's `agent.yml` is needed. The
+run report now names the billing source (#757). The autopilot lane can enrich
+through the Claude Agent SDK, so it draws the Max plan's monthly API credit:
+opt in per host with `enrich_runtime=sdk` in `autopilot.conf`, run `npm ci` in
+`scripts/sdk-runner`, and set `AUTOPILOT_ANTHROPIC_API_KEY` in `autopilot.env`
+(#758, see `docs/AUTOPILOT.md`). Hosts without the key stay on the CLI path.
+
+### Added
+
+- **report:** Show the billing source in the run report (#757)
+- **autopilot:** Run headless enrichment through the Agent SDK (#758) (#760)
+
+### Documentation
+
+- **report:** Add spec and plan for the billing source in the run report (#751) (#756)
+- **autopilot:** Add spec and plan for Agent SDK enrichment (#758) (#759)
+
+## [2.6.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.6.0) - 2026-12-05
+
+**Upgrading from 2.5.x:** no change to a consumer's `agent.yml` is needed. A
+repo that sets `ANTHROPIC_API_KEY` now runs the Claude implement step through
+the Claude Agent SDK instead of `claude-code-base-action`, so it draws the Max
+plan's monthly API credit before purchased credit (#752). The step needs Node
+(installed by `actions/setup-node`) and npm registry access on the runner.
+Repos without the key are unchanged.
+
+### Added
+
+- **azdo:** Add pwsh to the dotnet agent image (#735)
+- **autopilot:** Enrich-only mode for human-merge repos (#740)
+- **implement:** Add Agent SDK runner script (#752)
+- **implement:** Run the Claude implement step via the Agent SDK when ANTHROPIC_API_KEY is set (#752)
+
+### Fixed
+
+- **implement:** Stream Agent SDK messages to the step log and tidy #752 docs
+- **implement:** Log only a sanitized summary from the Agent SDK runner (#752)
+
+### Documentation
+
+- **azdo:** Record the PR-validation Layer-3 run (#732)
+- **azdo:** Add spec and plan for pwsh in the dotnet image (#733) (#734)
+- **spec:** Partials defaults vs opt-in design (#746)
+- **plan:** Partials defaults vs opt-in implementation plan (#746)
+- **implement:** Add design for the Agent SDK implement runtime (#752)
+- **implement:** Add plan for the Agent SDK runtime (#752)
+- **consumer-setup:** Describe the Agent SDK path for ANTHROPIC_API_KEY (#752)
+
 ## [2.5.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.5.0) - 2026-11-30
 
 **Upgrading from 2.4.x:** no change to a consumer's `agent.yml` is needed. To

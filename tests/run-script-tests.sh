@@ -1874,8 +1874,8 @@ assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -c 'continue-on-error: 
 assert_equals "$(grep -cE '^    timeout-minutes: 45$' "$WF")" "2" \
   "both review jobs are capped at 45 minutes (#474)"
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ steps.self_fix.outcome }}' "$WF")" "2" \
-  "both blocked steps receive the self-fix outcome (#474)"
+assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "2" \
+  "both gates' blocked steps receive the self-fix outcome (#474, #535)"
 
 # #593: the first review builds its ai-review marker from SELF_FIX_MAX, so both
 # real review steps must receive the cap — but only when self-fix is on, since
@@ -1952,8 +1952,8 @@ assert_contains "$calls" '--body Review held: review could not complete — no u
 
 # Both blocked steps hand the review reason to post-auto-review-block.sh (#490).
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'REVIEW_REASON: ${{ steps.review.outputs.reason }}' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
-  "both blocked steps pass REVIEW_REASON (#490)"
+assert_equals "$(grep -c 'REVIEW_REASON: ${{ needs.ai_review_' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
+  "blocked steps in the gate jobs pass the review reason (#490, #535)"
 
 # #490: review-pr.sh overwrites the agent's summary/concerns with its own
 # review_failed JSON. That is only safe while the sole consumer of
@@ -3509,6 +3509,11 @@ assert_contains "$out" 'class=task_failure' "max-turns fixture → task_failure"
 out="$(RESULT_FILE="$FIXTURES/result-max-turns-unflagged.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=task_failure' "max-turns with is_error=false → task_failure"
 
+# #567: a wall-clock timeout is its own class — never a retry, and keyed on
+# the structural subtype, not on the word in the text.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_timeout"
+
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
@@ -3732,6 +3737,10 @@ out="$(CLASS=task_failure ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RE
 assert_contains "$out" 'decision=retry' "task_failure attempt=1 → retry once"
 out="$(CLASS=task_failure ATTEMPT=2 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
 assert_contains "$out" 'decision=stop'  "task_failure attempt=2 → stop"
+
+out="$(CLASS=agent_timeout ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
+assert_contains "$out" 'decision=stop' "agent_timeout attempt=1 → stop (#567)"
+assert_not_contains "$out" 'unknown CLASS' "agent_timeout is a known class, not the default branch"
 
 # operator-intervention classes never auto-retry
 out="$(CLASS=api_auth ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
@@ -4144,6 +4153,37 @@ out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
         bash "$ROOT/scripts/post-run-report.sh")"
 assert_not_contains "$out" '**Plan:**' "HAS_PLAN unset → no Plan field (older runs stay parseable)"
 
+# #751: the meta line names who paid for the run. HAS_API_KEY is the trusted
+# has-api-key output of the implement job's "Detect API key" step.
+billing_report() {
+  RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
+    WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+    MODEL=claude-sonnet-5 HAS_PLAN=true "$@" \
+    bash "$ROOT/scripts/post-run-report.sh"
+}
+out="$(billing_report env AGENT=claude HAS_API_KEY=true)"
+assert_contains "$out" '**Plan:** enriched · **Billing:** API key' "claude + key → Billing: API key"
+out="$(billing_report env AGENT=claude HAS_API_KEY=false)"
+assert_contains "$out" '**Plan:** enriched · **Billing:** subscription' "claude without key → Billing: subscription"
+out="$(billing_report env AGENT=opencode HAS_API_KEY=true)"
+assert_contains "$out" '**Billing:** OpenRouter' "opencode → Billing: OpenRouter, even with the key set"
+out="$(billing_report env AGENT=opencode HAS_API_KEY=false)"
+assert_contains "$out" '**Billing:** OpenRouter' "opencode without key → Billing: OpenRouter"
+out="$(billing_report env AGENT=claude)"
+assert_not_contains "$out" '**Billing:**' "HAS_API_KEY unset → no Billing field"
+out="$(billing_report env AGENT=claude HAS_API_KEY=yes)"
+assert_not_contains "$out" '**Billing:**' "HAS_API_KEY not true/false → no Billing field"
+out="$(billing_report env AGENT=opencode)"
+assert_not_contains "$out" '**Billing:**' "opencode, HAS_API_KEY unset → no Billing field"
+
+# #751: has-api-key is captured before any agent step, so it belongs to the
+# implement job's trusted outputs, above the post-agent "Evidence" group.
+WF751="$ROOT/.github/workflows/agent-implement.yml"
+out751="$(awk '/^      has-plan: /{p=1} /# Evidence: produced after the agent ran/{p=0} p' "$WF751")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$out751" 'has-api-key:         ${{ steps.api_key.outputs.has-api-key }}' \
+  "has-api-key is a trusted implement-job output (#751)"
+
 # A salvaged PR is reported as such, not as an ordinary success — otherwise the
 # /ai-stats ship rate counts salvage as if the agent had done it cleanly.
 out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
@@ -4314,6 +4354,57 @@ out="$(verify_stdout env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=
 assert_contains "$out" 'pr-present=false'  "failed pr create → pr-present=false"
 assert_contains "$out" 'pr-number='        "failed pr create → pr-number key emitted"
 assert_not_contains "$out" 'pr-number=not' "failed pr create → error prose is not a PR number"
+
+section "agent wall-clock timeout (#567)"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=11 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":warning: timed out at the agent's 100-minute wall-clock cap: plan task(s) 11 have no file in the PR" \
+  "timeout with a partial PR names the cap and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with a PR labels ai:partial"
+assert_contains "$out" '101m 30s' "the duration is the measured elapsed time"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "timeout with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=unverifiable \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'work was pushed to the PR; plan coverage unverifiable' \
+  "timeout with unverifiable coverage says so"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":x: failed: timed out at the agent's 100-minute wall-clock cap before a PR was opened" \
+  "timeout without a PR is a failure (Review Focus 5)"
+assert_contains "$out" 'LABELS: ai:failed' "timeout without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "timeout without a PR is never ai:partial"
+
+# I1: a timed-out run is a real attempt for check-attempt-cap.sh, never a
+# non-start — its report must not read 0 turns AND $0.00.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" '**Turns:** unknown' "timeout report renders turns as unknown, not 0"
+assert_contains "$out" '**Cost:** unknown' "timeout report renders cost as unknown, not zero"
+assert_contains "$out" '"counts":true' "timeout marker counts as an attempt"
+timeout_body="${out%%$'\n---\nLABELS:'*}"
+timeout_comment="$(jq -n --arg b "$timeout_body" '{body: $b}')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="[$timeout_comment]" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a timed-out run counts as one attempt for the cap"
+assert_contains "$cap_out" 'non-starts=0' "a timed-out run is not a non-start"
 
 section "check-attempt-cap — stop redispatching an issue forever"
 
@@ -5002,25 +5093,58 @@ fi
 # The pipeline-ref checkouts fetch agent-workflow itself and must keep the
 # default token — scoping the change.
 # The count tracks the number of jobs that check the pipeline out, not the rule
-# — #597's implement_prefail job brought its own and made it five.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "5" \
-  "the five pipeline-ref checkouts are still present and untouched"
+# — #597's implement_prefail job brought its own and made it five; the two
+# gate jobs (#535) made it seven.
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "7" \
+  "the seven pipeline-ref checkouts are still present and untouched"
 
 # Both review jobs and the implement gate must mint their own token. Passing one
 # between jobs via a job output is not an option: job outputs are not
 # secret-masked.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "4" \
-  "all four jobs that call the App mint their own token"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "5" \
+  "all five jobs that call the App mint their own token"
 
 # The mint's if: tests env.PIPELINE_APP_ID because the secrets context is not
 # available in if:. Without the job-level env line the condition evaluates
 # empty and the step silently never runs.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "4" \
-  "all four jobs declare PIPELINE_APP_ID at job level"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "5" \
+  "all five jobs declare PIPELINE_APP_ID at job level"
 
 # self-fix pushes; it must not be handed the ambient token.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "14" \
-  "App token consumers: 6 implement + 4 implement gate + 2 self-fix + 2 AI-merge checks readers (#482, #535)"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "16" \
+  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 3 AI-merge gate: checks readers + coverage (#482, #535, #752)"
+
+section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
+aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$aigate" "needs.ai_review_ai_merge.result == 'success'" "the gate runs after a completed review job"
+# shellcheck disable=SC2016  # literal shell text searched for in the workflow
+assert_contains "$aigate" '--match-head-commit "$HEAD_SHA"' "the merge is pinned to the gate's head"
+assert_contains "$aigate" 'check-verdict-binding.sh' "the verdict is bound to the PR head"
+assert_contains "$aigate" 'plan-coverage-step.sh' "plan coverage is recomputed on the final head"
+assert_contains "$aigate" "needs.ai_review_ai_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_ai_merge.outputs.first-verdict" \
+  "without self-fix the gate uses the pre-agent verdict"
+
+hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
+assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
+
+section "agent-implement.yml — human-merge promotion holds a partial PR (#568)"
+hm568="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hm568" 'plan-coverage-step.sh' "the human-merge gate recomputes plan coverage on the final head"
+assert_contains "$hm568" "if: steps.binding.outputs.bound == 'true' && !inputs.dry-run" "coverage is rechecked only for a bound verdict, never in dry-run"
+assert_contains "$hm568" "(inputs.dry-run || steps.coverage.outputs.coverage != 'partial')" "promotion holds on partial only, so unverifiable still promotes"
+assert_contains "$hm568" "(!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')" "a partial grade marks the issue blocked"
+assert_contains "$hm568" "PLAN_COVERAGE: \${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}" "only a partial grade becomes the refusal reason"
+assert_not_contains "$hm568" "steps.coverage.outputs.coverage == 'complete'" "the human-merge gate never requires complete"
+
+# The self-test stub PR's head SHA must satisfy the gate binding's hex check, or
+# every Layer-2 approve scenario would fail closed (bound=false).
+stub_shas="$(grep -o '"headRefOid":"[^"]*"' "$ROOT/.github/workflows/agent-implement.yml" | sort -u)"
+assert_equals "$(printf '%s\n' "$stub_shas" | grep -c .)" "1" "every stub PR wiring uses the same headRefOid"
+stub_sha="$(printf '%s' "$stub_shas" | sed 's/.*:"\(.*\)"/\1/')"
+stub_bind="$(REVIEW_PR_NUMBER=9999 GATE_PR_NUMBER=9999 GATE_FOUND=true CLAIMED_HEAD_SHA="$stub_sha" GATE_HEAD_SHA="$stub_sha" \
+  bash "$ROOT/scripts/check-verdict-binding.sh")"
+assert_contains "$stub_bind" "bound=true" "the stub head SHA binds in the gate (hex, #535)"
 
 section "agent-implement.test.yml — caller permissions cover the callee (#435)"
 
@@ -5046,7 +5170,11 @@ d = yaml.safe_load(open(sys.argv[1]))
 need = {}
 for job in d["jobs"].values():
     for k, v in (job.get("permissions") or {}).items():
-        need[k] = v
+        # The strongest level any job asks for wins, not the last one (#535:
+        # a read-only gate job after write jobs must not lower the union).
+        rank = {"none": 0, "read": 1, "write": 2}
+        if k not in need or rank.get(v, 0) > rank.get(need[k], 0):
+            need[k] = v
 print("\n".join(f"{k}: {v}" for k, v in sorted(need.items())))
 ' "$1"
 }
@@ -5133,6 +5261,41 @@ assert_contains "$gate535" 'persist-credentials: false' "the gate's consumer che
 for o in outcome cost-usd num-turns failure-class retry-decision; do
   assert_contains "$(cat "$WF535")" "value: \${{ jobs.implement_gate.outputs.$o }}" "workflow output $o comes from the gate"
 done
+
+section "agent timeout wiring (#567)"
+wf567="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf567" "printf 'started-at=%s\n' \"\$(date +%s)\" >> \"\$GITHUB_OUTPUT\"" \
+  "the pre-agent marker records the start time"
+# shellcheck disable=SC2016  # literal GitHub Actions expressions, not shell
+{
+assert_contains "$wf567" 'agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}' \
+  "the start time is an implement output"
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-agent-timeout.sh' \
+  "the gate runs the timeout detector"
+assert_contains "$gate535" 'AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}' \
+  "the detector gets the start time through env"
+assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}' \
+  "the detector gets the cap through env"
+assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
+  "the PR lookup also runs on a timeout"
+}
+
+# Order, not just presence: the start marker must precede every agent step, and
+# the detector must sit between the import and the classifier. A reordering
+# keeps every assertion above green and silently breaks the feature.
+# first_line <text> <ERE> → line number of the first match (0 if none)
+first_line() { printf '%s\n' "$1" | grep -nEm1 -- "$2" | cut -d: -f1 | grep . || echo 0; }
+impl567="$(awk '/^  implement:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+reached567="$(first_line "$impl567" 'id: agent_reached')"
+code567="$(first_line "$impl567" '- name: Run Claude Code')"
+sdk567="$(first_line "$impl567" '- name: Run Claude Agent SDK')"
+assert_equals "$(( reached567 > 0 && code567 > 0 && sdk567 > 0 && reached567 < code567 && reached567 < sdk567 ? 1 : 0 ))" "1" \
+  "implement: agent_reached precedes Run Claude Code and Run Claude Agent SDK"
+result567="$(first_line "$gate535" 'id: result$')"
+timeout567="$(first_line "$gate535" 'id: agent_timeout')"
+classify567="$(first_line "$gate535" 'id: classify_failure')"
+assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
+  "implement_gate: result, then agent_timeout, then classify_failure"
 
 section "azdo enrichment write-back — the command sections match the library"
 
