@@ -63,7 +63,7 @@ Preserved fixtures, each chosen to prove something:
 - Iterations `Sprint 1` (nested `Week A`) and `Sprint 2` — the `--depth` trap and
   the two-step create
 
-**Never write to the `bossinfo` org.** The PAT at `~/repos/ado/.envrc` reaches it
+**Never write to the `work-org` org.** The PAT at `~/repos/ado/.envrc` reaches it
 and it is production.
 
 ## Fallout — arguably larger than the ADO work

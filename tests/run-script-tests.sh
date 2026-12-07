@@ -3509,6 +3509,11 @@ assert_contains "$out" 'class=task_failure' "max-turns fixture → task_failure"
 out="$(RESULT_FILE="$FIXTURES/result-max-turns-unflagged.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=task_failure' "max-turns with is_error=false → task_failure"
 
+# #567: a wall-clock timeout is its own class — never a retry, and keyed on
+# the structural subtype, not on the word in the text.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_timeout"
+
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
@@ -3557,7 +3562,7 @@ assert_equals "$ec" "64" "unreadable RESULT_FILE → exit 64"
 section "gh:implement — points the operator at parallel enrichment"
 
 # Enrichment is the throughput bottleneck, not the pipeline (5 of 30 dispatchable on
-# BI-ArchiveUploader, 2026-09-09), so the dispatch command must hand the operator the
+# work-uploader, 2026-09-09), so the dispatch command must hand the operator the
 # next action rather than leaving them watching a 10-25 minute unattended run. The
 # rule itself lives in the @-included partial; this pins the cross-reference so the
 # two cannot drift apart silently.
@@ -3581,7 +3586,7 @@ section "gh:implement — label application cannot deadlock the dispatch (#301)"
 # (agent-implement.yml, "Ensure issue labels"). So on a consumer onboarded before
 # ADR-009 the label only comes into existence once a run has already started — and the
 # run cannot start, because applying the label is what fails. Observed on
-# anim-bossinfo-ch/BI-ArchiveUploader: "failed to update 1 issue", both labels
+# work-org/work-uploader: "failed to update 1 issue", both labels
 # unapplied, no run, no diagnostic naming the label.
 IMPLEMENT_MD="$ROOT/commands/gh/implement.md"
 
@@ -3603,7 +3608,7 @@ section "agent-implement.yml — no install into a shared npm prefix (#302)"
 # runner user cannot rename the existing package directory and dies with
 # `EACCES / syscall rename` before the reviewer ever starts.
 #
-# Observed on anim-bossinfo-ch/BI-ArchiveUploader: the implement job succeeded and the
+# Observed on work-org/work-uploader: the implement job succeeded and the
 # review job failed in the SAME run, on the same host, as the same user — because the
 # implement job delegates to anthropics/claude-code-base-action (which installs the CLI
 # itself) while the review/self-fix jobs shelled out to `npm install -g`. Not
@@ -3732,6 +3737,10 @@ out="$(CLASS=task_failure ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RE
 assert_contains "$out" 'decision=retry' "task_failure attempt=1 → retry once"
 out="$(CLASS=task_failure ATTEMPT=2 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
 assert_contains "$out" 'decision=stop'  "task_failure attempt=2 → stop"
+
+out="$(CLASS=agent_timeout ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
+assert_contains "$out" 'decision=stop' "agent_timeout attempt=1 → stop (#567)"
+assert_not_contains "$out" 'unknown CLASS' "agent_timeout is a known class, not the default branch"
 
 # operator-intervention classes never auto-retry
 out="$(CLASS=api_auth ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
@@ -4346,6 +4355,57 @@ assert_contains "$out" 'pr-present=false'  "failed pr create → pr-present=fals
 assert_contains "$out" 'pr-number='        "failed pr create → pr-number key emitted"
 assert_not_contains "$out" 'pr-number=not' "failed pr create → error prose is not a PR number"
 
+section "agent wall-clock timeout (#567)"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=11 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":warning: timed out at the agent's 100-minute wall-clock cap: plan task(s) 11 have no file in the PR" \
+  "timeout with a partial PR names the cap and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with a PR labels ai:partial"
+assert_contains "$out" '101m 30s' "the duration is the measured elapsed time"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "timeout with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=unverifiable \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'work was pushed to the PR; plan coverage unverifiable' \
+  "timeout with unverifiable coverage says so"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":x: failed: timed out at the agent's 100-minute wall-clock cap before a PR was opened" \
+  "timeout without a PR is a failure (Review Focus 5)"
+assert_contains "$out" 'LABELS: ai:failed' "timeout without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "timeout without a PR is never ai:partial"
+
+# I1: a timed-out run is a real attempt for check-attempt-cap.sh, never a
+# non-start — its report must not read 0 turns AND $0.00.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" '**Turns:** unknown' "timeout report renders turns as unknown, not 0"
+assert_contains "$out" '**Cost:** unknown' "timeout report renders cost as unknown, not zero"
+assert_contains "$out" '"counts":true' "timeout marker counts as an attempt"
+timeout_body="${out%%$'\n---\nLABELS:'*}"
+timeout_comment="$(jq -n --arg b "$timeout_body" '{body: $b}')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="[$timeout_comment]" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a timed-out run counts as one attempt for the cap"
+assert_contains "$cap_out" 'non-starts=0' "a timed-out run is not a non-start"
+
 section "check-attempt-cap — stop redispatching an issue forever"
 
 CAP="$ROOT/scripts/check-attempt-cap.sh"
@@ -4475,24 +4535,27 @@ section "setup/link-partials.sh"
 
 LINK_PARTIALS="$ROOT/setup/link-partials.sh"
 
-# Fresh machine: empty HOME -> block created, all three partials imported.
+# shellcheck disable=SC2088  # literal ~ — these are the @-import paths as written
+#                              into CLAUDE.md, not a path the test resolves.
+LP_P="@~/repos/github/freaxnx01/public/agent-workflow/partials"
+
+# Fresh machine: empty HOME -> the five factory defaults only, no conf written.
 lp_home1="$(mktemp -d)"
 env HOME="$lp_home1" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
 lp_md1="$(cat "$lp_home1/.claude/CLAUDE.md")"
 assert_contains "$lp_md1" \
   "<!-- BEGIN provisioned:claude-partials (managed by setup/link-partials.sh) -->" \
   "fresh HOME -> managed block created"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
-  "fresh HOME -> task-checklist imported"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/skill-authoring.md" \
-  "fresh HOME -> skill-authoring imported"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/subagent-driven-default.md" \
-  "fresh HOME -> subagent-driven-default imported"
+for d in decision-interview scope-boundary skill-authoring subagent-driven-default temp-files; do
+  assert_contains "$lp_md1" "$LP_P/$d.md" "fresh HOME -> default $d imported"
+done
+for o in email-style german-correspondence response-formatting task-checklist; do
+  assert_not_contains "$lp_md1" "$LP_P/$o.md" "fresh HOME -> opt-in $o NOT imported"
+done
 assert_not_contains "$lp_md1" "partials/README.md" \
   "fresh HOME -> README.md is not imported"
+assert_equals "$([ -e "$lp_home1/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "fresh HOME -> no conf file written"
 
 # Idempotency: two consecutive runs leave CLAUDE.md byte-identical.
 cp "$lp_home1/.claude/CLAUDE.md" "$lp_home1/snapshot"
@@ -4503,6 +4566,10 @@ else
   fail "re-run is byte-idempotent" \
     "$(diff "$lp_home1/snapshot" "$lp_home1/.claude/CLAUDE.md" | head -5)"
 fi
+# The re-run sees a managed block holding defaults only, so the migration seed
+# has nothing to carry forward and must leave the machine conf-free.
+assert_equals "$([ -e "$lp_home1/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "re-run over a defaults-only block -> still no conf"
 
 # Migration: seeded legacy block + a stray config/claude line, plus unrelated
 # user content that must survive verbatim and in order.
@@ -4536,6 +4603,10 @@ assert_equals "$(grep -c 'BEGIN provisioned:claude-partials' "$lp_home2/.claude/
 assert_contains "$lp_md2" \
   "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
   "migration -> new paths present"
+# The legacy block imported task-checklist, an opt-in. The seed has to carry it
+# forward, or this machine silently loses a partial it used yesterday.
+assert_contains "$(cat "$lp_home2/.claude/agent-workflow-partials.conf")" "task-checklist" \
+  "migration -> legacy block's opt-in seeded into the conf"
 
 # Non-destructive: unrelated user content survives, order preserved.
 assert_contains "$lp_md2" "# My personal instructions" "migration -> user heading survives"
@@ -4554,6 +4625,119 @@ cp "$LINK_PARTIALS" "$lp_scratch/setup/link-partials.sh"
 lp_home3="$(mktemp -d)"
 lp_ec="$(run_capture_ec env HOME="$lp_home3" bash "$lp_scratch/setup/link-partials.sh" --no-sync)"
 assert_equals "$lp_ec" "1" "empty partials/ -> hard fail, not silent success"
+
+# Opt-in via the conf file. One file exercises every tolerated bit of the format:
+# a comment, a blank line, CRLF endings (edited on Windows), a name with the .md
+# suffix and surrounding whitespace, a duplicate, and a default listed again.
+lp_home4="$(mktemp -d)"; mkdir -p "$lp_home4/.claude"
+printf '# my picks\r\n\r\ngerman-correspondence\r\n  email-style.md  \r\ngerman-correspondence\r\nscope-boundary\r\n' \
+  > "$lp_home4/.claude/agent-workflow-partials.conf"
+env HOME="$lp_home4" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+lp_md4="$(cat "$lp_home4/.claude/CLAUDE.md")"
+assert_contains "$lp_md4" "$LP_P/german-correspondence.md" "conf -> opt-in added (CRLF tolerated)"
+assert_contains "$lp_md4" "$LP_P/email-style.md" "conf -> name with .md + whitespace accepted"
+assert_not_contains "$lp_md4" "$LP_P/task-checklist.md" "conf -> unlisted opt-in stays out"
+assert_equals "$(grep -c 'partials/german-correspondence.md' "$lp_home4/.claude/CLAUDE.md")" "1" \
+  "conf -> duplicate entry imported once"
+assert_equals "$(grep -c 'partials/scope-boundary.md' "$lp_home4/.claude/CLAUDE.md")" "1" \
+  "conf -> default listed in conf imported once"
+
+# A name that isn't a partial is a typo, not something to skip quietly. README is
+# documentation, so it counts as unknown too. Fail before CLAUDE.md is written.
+for bad in no-such-partial README; do
+  lp_home5="$(mktemp -d)"; mkdir -p "$lp_home5/.claude"
+  printf 'keep me\n' > "$lp_home5/.claude/CLAUDE.md"
+  printf '%s\n' "$bad" > "$lp_home5/.claude/agent-workflow-partials.conf"
+  lp_err="$(env HOME="$lp_home5" bash "$LINK_PARTIALS" --no-sync 2>&1 >/dev/null || true)"
+  lp_ec5="$(run_capture_ec env HOME="$lp_home5" bash "$LINK_PARTIALS" --no-sync)"
+  assert_equals "$lp_ec5" "1" "conf names '$bad' -> exit 1"
+  assert_contains "$lp_err" "unknown partial in" "conf names '$bad' -> error says unknown partial"
+  assert_contains "$lp_err" "$bad" "conf names '$bad' -> error names it"
+  assert_equals "$(cat "$lp_home5/.claude/CLAUDE.md")" "keep me" "conf names '$bad' -> CLAUDE.md untouched"
+done
+
+# Idempotency with a conf present.
+cp "$lp_home4/.claude/CLAUDE.md" "$lp_home4/snapshot"
+env HOME="$lp_home4" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+assert_equals "$(diff -q "$lp_home4/snapshot" "$lp_home4/.claude/CLAUDE.md" >/dev/null && echo same || echo diff)" \
+  "same" "re-run with conf is byte-idempotent"
+
+# Manifest guards, against a scratch repo copy: defaults.txt missing entirely, and
+# one naming a partial that isn't there.
+lp_s2="$(mktemp -d)"; mkdir -p "$lp_s2/setup" "$lp_s2/partials"
+cp "$LINK_PARTIALS" "$lp_s2/setup/link-partials.sh"
+printf 'x\n' > "$lp_s2/partials/scope-boundary.md"
+assert_equals "$(run_capture_ec env HOME="$(mktemp -d)" bash "$lp_s2/setup/link-partials.sh" --no-sync)" "1" \
+  "defaults.txt missing -> exit 1"
+printf 'scope-boundary\nghost\n' > "$lp_s2/partials/defaults.txt"
+lp_err2="$(env HOME="$(mktemp -d)" bash "$lp_s2/setup/link-partials.sh" --no-sync 2>&1 >/dev/null || true)"
+assert_contains "$lp_err2" "defaults.txt names a missing partial: ghost" \
+  "defaults.txt names missing file -> named"
+
+# One-time migration seed. A machine provisioned by the import-everything
+# installer records its opt-ins nowhere but the managed block, so the first run
+# of this installer has to lift them into the conf -- otherwise the upgrade
+# silently drops four partials the machine used yesterday.
+lp_home6="$(mktemp -d)"; mkdir -p "$lp_home6/.claude"
+{
+  echo "<!-- BEGIN provisioned:claude-partials (managed by setup/link-partials.sh) -->"
+  for lp_n in decision-interview email-style german-correspondence response-formatting \
+              scope-boundary skill-authoring subagent-driven-default task-checklist temp-files; do
+    echo "$LP_P/$lp_n.md"
+  done
+  echo "<!-- END provisioned:claude-partials -->"
+} > "$lp_home6/.claude/CLAUDE.md"
+lp_out6="$(env HOME="$lp_home6" bash "$LINK_PARTIALS" --no-sync 2>&1)"
+assert_equals "$(grep -v '^#' "$lp_home6/.claude/agent-workflow-partials.conf" | tr '\n' ' ')" \
+  "email-style german-correspondence response-formatting task-checklist " \
+  "seed -> conf lists exactly the four opt-ins, sorted"
+assert_contains "$lp_out6" "seeded" "seed -> notice printed"
+assert_equals "$(grep -c "^$LP_P/" "$lp_home6/.claude/CLAUDE.md")" "9" \
+  "seed -> block keeps all nine"
+
+# The user's own conf always wins: no seed, not even when it opts into nothing.
+lp_home7="$(mktemp -d)"; cp -r "$lp_home6/.claude" "$lp_home7/"
+printf '# nothing for me\n' > "$lp_home7/.claude/agent-workflow-partials.conf"
+lp_out7="$(env HOME="$lp_home7" bash "$LINK_PARTIALS" --no-sync 2>&1)"
+assert_not_contains "$lp_out7" "seeded" "existing conf -> no seed"
+assert_equals "$(cat "$lp_home7/.claude/agent-workflow-partials.conf")" "# nothing for me" \
+  "existing conf -> never rewritten"
+assert_not_contains "$(cat "$lp_home7/.claude/CLAUDE.md")" "$LP_P/task-checklist.md" \
+  "comment-only conf -> defaults only"
+
+# A hand-written @-line OUTSIDE the block is not a second opt-in route: it never
+# feeds the seed, and it is still swept.
+lp_home8="$(mktemp -d)"; mkdir -p "$lp_home8/.claude"
+printf 'Notes\n%s/email-style.md\n' "$LP_P" > "$lp_home8/.claude/CLAUDE.md"
+env HOME="$lp_home8" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+assert_equals "$([ -e "$lp_home8/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "stray opt-in line outside block -> no seed"
+assert_not_contains "$(cat "$lp_home8/.claude/CLAUDE.md")" "$LP_P/email-style.md" \
+  "stray opt-in line -> swept"
+
+# A conf that is there but cannot be read as a name list must stop the run. An
+# empty selection would reinstall defaults only and report success, which is the
+# silent loss the conf exists to prevent. A directory at the path covers it
+# regardless of the test user's uid.
+lp_home9="$(mktemp -d)"; mkdir -p "$lp_home9/.claude"
+printf 'keep me\n' > "$lp_home9/.claude/CLAUDE.md"
+mkdir "$lp_home9/.claude/agent-workflow-partials.conf"
+lp_err9="$(env HOME="$lp_home9" bash "$LINK_PARTIALS" --no-sync 2>&1 >/dev/null || true)"
+assert_equals "$(run_capture_ec env HOME="$lp_home9" bash "$LINK_PARTIALS" --no-sync)" "1" \
+  "a directory at the conf path -> exit 1"
+assert_contains "$lp_err9" "cannot read" "unreadable conf -> error says it cannot be read"
+assert_equals "$(cat "$lp_home9/.claude/CLAUDE.md")" "keep me" \
+  "unreadable conf -> CLAUDE.md untouched"
+
+# Same for a regular file the user cannot read. Skipped as root, where mode 000
+# is still readable and the installer would legitimately succeed.
+if [ "$(id -u)" != 0 ]; then
+  lp_home10="$(mktemp -d)"; mkdir -p "$lp_home10/.claude"
+  printf 'german-correspondence\n' > "$lp_home10/.claude/agent-workflow-partials.conf"
+  chmod 000 "$lp_home10/.claude/agent-workflow-partials.conf"
+  assert_equals "$(run_capture_ec env HOME="$lp_home10" bash "$LINK_PARTIALS" --no-sync)" "1" \
+    "conf with no read permission -> exit 1"
+fi
 
 # --- setup/link-commands.sh --------------------------------------------------
 
@@ -4641,7 +4825,7 @@ assert_contains "$bs_out" "normalizing" "bootstrap -> link-partials step ran"
 assert_contains "$bs_out" "installing hooks" "bootstrap -> link-hooks step ran"
 assert_contains "$bs_out" "installing agent-workflow skills" "bootstrap -> link-skills step ran"
 assert_contains "$(cat "$bs_home/.claude/CLAUDE.md")" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
+  "@~/repos/github/freaxnx01/public/agent-workflow/partials/subagent-driven-default.md" \
   "bootstrap -> partials landed in CLAUDE.md"
 
 # Argument passthrough: --link must survive bootstrap -> link-commands.sh and
@@ -4666,6 +4850,23 @@ mkdir -p "$bs_home3/repos/github/freaxnx01/public"
 ln -s "$ROOT" "$bs_home3/repos/github/freaxnx01/public/agent-workflow"
 bs_ec="$(run_capture_ec env HOME="$bs_home3" bash "$BOOTSTRAP" --no-sync --copy)"
 assert_equals "$bs_ec" "0" "--copy accepted end-to-end"
+
+# A stale name in the user-owned conf hard-fails link-partials, and the repo can
+# invalidate that file unilaterally by renaming a partial. The partials step
+# therefore runs LAST, so one bad line can't also block the commands, hooks and
+# skills refresh on an otherwise healthy machine. The run still fails.
+bs_home4="$(mktemp -d)"
+mkdir -p "$bs_home4/repos/github/freaxnx01/public" "$bs_home4/.claude"
+ln -s "$ROOT" "$bs_home4/repos/github/freaxnx01/public/agent-workflow"
+printf 'no-such-partial\n' > "$bs_home4/.claude/agent-workflow-partials.conf"
+bs_ec4="$(run_capture_ec env HOME="$bs_home4" bash "$BOOTSTRAP" --no-sync)"
+assert_equals "$bs_ec4" "1" "a stale conf line still fails the bootstrap"
+assert_equals "$([ -e "$bs_home4/.claude/commands/issues.md" ] && echo yes || echo no)" "yes" \
+  "stale conf line -> commands still installed"
+assert_equals "$([ -e "$bs_home4/.claude/settings.json" ] && echo yes || echo no)" "yes" \
+  "stale conf line -> hooks still wired"
+assert_equals "$([ -d "$bs_home4/.claude/skills" ] && echo yes || echo no)" "yes" \
+  "stale conf line -> skills still installed"
 
 section "link-commands — installs every scripts/lib helper, not just detect-forge"
 
@@ -4927,6 +5128,15 @@ hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{e
 assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
 assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
 
+section "agent-implement.yml — human-merge promotion holds a partial PR (#568)"
+hm568="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hm568" 'plan-coverage-step.sh' "the human-merge gate recomputes plan coverage on the final head"
+assert_contains "$hm568" "if: steps.binding.outputs.bound == 'true' && !inputs.dry-run" "coverage is rechecked only for a bound verdict, never in dry-run"
+assert_contains "$hm568" "(inputs.dry-run || steps.coverage.outputs.coverage != 'partial')" "promotion holds on partial only, so unverifiable still promotes"
+assert_contains "$hm568" "(!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')" "a partial grade marks the issue blocked"
+assert_contains "$hm568" "PLAN_COVERAGE: \${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}" "only a partial grade becomes the refusal reason"
+assert_not_contains "$hm568" "steps.coverage.outputs.coverage == 'complete'" "the human-merge gate never requires complete"
+
 # The self-test stub PR's head SHA must satisfy the gate binding's hex check, or
 # every Layer-2 approve scenario would fail closed (bound=false).
 stub_shas="$(grep -o '"headRefOid":"[^"]*"' "$ROOT/.github/workflows/agent-implement.yml" | sort -u)"
@@ -5051,6 +5261,41 @@ assert_contains "$gate535" 'persist-credentials: false' "the gate's consumer che
 for o in outcome cost-usd num-turns failure-class retry-decision; do
   assert_contains "$(cat "$WF535")" "value: \${{ jobs.implement_gate.outputs.$o }}" "workflow output $o comes from the gate"
 done
+
+section "agent timeout wiring (#567)"
+wf567="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf567" "printf 'started-at=%s\n' \"\$(date +%s)\" >> \"\$GITHUB_OUTPUT\"" \
+  "the pre-agent marker records the start time"
+# shellcheck disable=SC2016  # literal GitHub Actions expressions, not shell
+{
+assert_contains "$wf567" 'agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}' \
+  "the start time is an implement output"
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-agent-timeout.sh' \
+  "the gate runs the timeout detector"
+assert_contains "$gate535" 'AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}' \
+  "the detector gets the start time through env"
+assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}' \
+  "the detector gets the cap through env"
+assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
+  "the PR lookup also runs on a timeout"
+}
+
+# Order, not just presence: the start marker must precede every agent step, and
+# the detector must sit between the import and the classifier. A reordering
+# keeps every assertion above green and silently breaks the feature.
+# first_line <text> <ERE> → line number of the first match (0 if none)
+first_line() { printf '%s\n' "$1" | grep -nEm1 -- "$2" | cut -d: -f1 | grep . || echo 0; }
+impl567="$(awk '/^  implement:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+reached567="$(first_line "$impl567" 'id: agent_reached')"
+code567="$(first_line "$impl567" '- name: Run Claude Code')"
+sdk567="$(first_line "$impl567" '- name: Run Claude Agent SDK')"
+assert_equals "$(( reached567 > 0 && code567 > 0 && sdk567 > 0 && reached567 < code567 && reached567 < sdk567 ? 1 : 0 ))" "1" \
+  "implement: agent_reached precedes Run Claude Code and Run Claude Agent SDK"
+result567="$(first_line "$gate535" 'id: result$')"
+timeout567="$(first_line "$gate535" 'id: agent_timeout')"
+classify567="$(first_line "$gate535" 'id: classify_failure')"
+assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
+  "implement_gate: result, then agent_timeout, then classify_failure"
 
 section "azdo enrichment write-back — the command sections match the library"
 

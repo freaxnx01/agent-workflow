@@ -4,7 +4,7 @@
 #
 # ai-stats.sh answers "how did the dispatches go?". This answers the question
 # that comes before it: "how many issues could be dispatched at all?" On
-# anim-bossinfo-ch/BI-ArchiveUploader on 2026-09-09, only 5 of 30 open
+# work-org/work-uploader on 2026-09-09, only 5 of 30 open
 # milestone issues were dispatchable — every other one was waiting on
 # enrichment. No dispatch-outcome report can see that, because an issue that
 # was never dispatched leaves no dispatch record.
@@ -91,7 +91,7 @@ current_repo() {
 # CLOSED_EVENT is fetched alongside LABELED_EVENT because
 # `closedByPullRequestsReferences` is NOT reliable here: GitHub forms no closing
 # reference for a PR authored by `app/github-actions`, which is every PR this
-# pipeline opens. On BI-ArchiveUploader, #263, #328 and #258 all shipped via a
+# pipeline opens. On work-uploader, #263, #328 and #258 all shipped via a
 # merged agent PR and every one of them reads as an empty
 # closedByPullRequestsReferences. `ClosedEvent.closer` sees all three. Both are
 # collected and unioned: closer catches agent PRs, the reference list catches an

@@ -10,7 +10,7 @@ mirrors `/parked`'s shape rather than merging with it.
 ## Problem
 
 There is no command for the `roadmap` label at all. The label was introduced ad hoc
-in `anim-bossinfo-ch/BI-ArchiveUploader` for *"Planned for future work, not yet
+in `work-org/work-uploader` for *"Planned for future work, not yet
 scheduled to a milestone"*, and [#173](https://github.com/freaxnx01/agent-workflow/issues/173)
 is about to start **hiding** those issues from `/issues`.
 
@@ -74,7 +74,7 @@ automatically: unlike `/parked unpark`, promotion doesn't imply the work starts 
 
 ### The label may not exist
 
-`roadmap` exists in `anim-bossinfo-ch/BI-ArchiveUploader` but **not** in
+`roadmap` exists in `work-org/work-uploader` but **not** in
 `freaxnx01/agent-workflow`. `list` in a repo with no such label must report an empty
 roadmap plainly — not an error, and **not** by creating the label. Creating labels
 is out of scope; `/gh:new` and the forge UI own that.
@@ -125,6 +125,6 @@ for command `.md` files**, so no test file or fixture may be added.
 
 Manual, after merge: `freaxnx01/agent-workflow` has **no** `roadmap` label, so run
 `/roadmap` here and confirm it reports an empty roadmap without creating anything.
-Then run it in `anim-bossinfo-ch/BI-ArchiveUploader`, which has the label and
+Then run it in `work-org/work-uploader`, which has the label and
 issue **#164** carrying it — confirm #164 lists, then `promote` it to a milestone
 and confirm it disappears from `/roadmap` and appears under `/milestone list`.

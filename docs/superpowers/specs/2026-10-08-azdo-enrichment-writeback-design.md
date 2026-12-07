@@ -186,7 +186,7 @@ a description on any of them corrupts the rig. Create the probe work item once
 (the live run's was **#6** — the service assigns the id), keep it, and add it to
 the do-not-delete list in the ADO record.
 
-**Never write to the `bossinfo` organization.** The PAT reaches it and it is
+**Never write to the `work-org` organization.** The PAT reaches it and it is
 production.
 
 **Live runs source the repository's `scripts/lib/azdo.sh`**, not

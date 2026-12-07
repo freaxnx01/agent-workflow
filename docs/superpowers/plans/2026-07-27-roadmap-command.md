@@ -24,7 +24,7 @@
   promotion doesn't imply work starts now.
 - **Every write reported from a read-back, never the exit code.**
 - **The label is bare lowercase `roadmap`** — no emoji prefix, unlike `🧊 parked`.
-  Verified in `anim-bossinfo-ch/BI-ArchiveUploader`:
+  Verified in `work-org/work-uploader`:
   `roadmap | Planned for future work, not yet scheduled to a milestone | #0e8a16`.
 - **`tea api` has no `--jq`** — pipe into `python3 -c`. **`tea` is always invoked
   with `--login git-home`.** `tea` 0.14.1 is installed locally: **verify every flag
@@ -44,7 +44,7 @@ Run on 2026-07-27:
 
 - In `freaxnx01/agent-workflow` (**no** `roadmap` label): the list query returns
   empty output and **exit 0** — the empty-roadmap path needs no special-casing.
-- In `anim-bossinfo-ch/BI-ArchiveUploader` (label present): returns issue **#164**
+- In `work-org/work-uploader` (label present): returns issue **#164**
   with `—` for the reason, as designed.
 
 ## File Structure
@@ -425,7 +425,7 @@ git commit -m "docs: changelog for /roadmap (#175)"
 the roadmap is empty and that `gh label list` still shows no `roadmap` label
 afterwards (it must not have been created).
 
-[ ] **2.** `/roadmap` in `anim-bossinfo-ch/BI-ArchiveUploader` — confirm issue
+[ ] **2.** `/roadmap` in `work-org/work-uploader` — confirm issue
 **#164** lists with `—` for the reason.
 
 [ ] **3.** `/roadmap defer 164 "waiting on the dedupe spike"` — confirm the reason

@@ -15,7 +15,7 @@
 #
 # Output (stdout one line; GITHUB_OUTPUT key=value when set):
 #   class=success | out_of_credits | model_not_found | rate_limit | api_auth |
-#         transient | task_failure | bug
+#         transient | task_failure | agent_timeout | bug
 #
 #   - success      → no retry, post-run-report handles it
 #   - out_of_credits → the provider refused its OWN call AND the budget check
@@ -33,6 +33,7 @@
 #   - transient    → 5xx / network / timeout, or an opencode run cut off after
 #                    a tool-calls step (#558) — retry with exponential backoff
 #   - task_failure → max-turns or similar Claude-side failure — at most one retry
+#   - agent_timeout → no retry: the agent step hit its wall-clock cap (#567)
 #   - bug          → unclassified is_error=true — no retry, ping operator
 #
 # Exit codes:
@@ -109,6 +110,12 @@ elif [[ "$subtype" == "error_agent_cut_off" ]]; then
   # weigh. Keyed on the structural subtype, never on result text (#521). A
   # hiccup, not a verdict on the issue: retry within the transient cap.
   class=transient
+elif [[ "$subtype" == "error_agent_timeout" ]]; then
+  # The agent step used its whole wall-clock cap (#567). detect-agent-timeout.sh
+  # writes this subtype in the gate from trusted inputs only. Not retried: a
+  # retry is a second full-length run that starts from the issue, while the
+  # first run's work already sits on the PR.
+  class=agent_timeout
 elif provider_refused_payment && ! budget_confirms_refusal; then
   # The provider refused its own call, but the budget does not confirm it.
   # Matched BEFORE rate_limit and api_auth, which would otherwise claim these

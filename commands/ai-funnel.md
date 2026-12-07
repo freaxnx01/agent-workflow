@@ -55,7 +55,7 @@ Nothing extra is tracked. Labels, the issue body, and the timeline:
   **`ClosedEvent.closer`** with `closedByPullRequestsReferences` as a second source.
   Both are needed: GitHub forms **no closing reference** for a PR authored by
   `app/github-actions`, which is every PR this pipeline opens. On
-  `BI-ArchiveUploader`, #263, #328 and #258 all shipped via a merged agent PR and all
+  `work-uploader`, #263, #328 and #258 all shipped via a merged agent PR and all
   three read as an empty `closedByPullRequestsReferences`. `closer` sees them.
 
   `/ai-stats` reads the same union (it did not, until #319 — it read the reference list

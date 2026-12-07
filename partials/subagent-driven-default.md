@@ -41,7 +41,7 @@ lands.
 
 Enrichment is the throughput bottleneck, not the pipeline. A backlog that has been
 triaged but not enriched will have very few dispatchable issues: on
-`anim-bossinfo-ch/BI-ArchiveUploader` on 2026-09-09 it was **5 of 30** open
+`work-org/work-uploader` on 2026-09-09 it was **5 of 30** open
 milestone issues, every other one carrying `needs-enrichment`. Sequential
 "dispatch → watch → report → enrich" wastes the whole run window, every run.
 

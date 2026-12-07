@@ -18,7 +18,7 @@
 - **Do not change** these, all verified correct: the `workitemtypes` resource name and `--api-version 7.1`; the `.value[].states[]` shape; deriving closed states from `category ∈ {Completed, Removed}`; `az repos pr list --query '[].pullRequestId'`; `az repos pr work-item list --query '[].id'`; the `--status active/completed/abandoned/all` values; the single backslash in `'Project\Repo'`; the `--depth` default-of-1 warning.
 - **No state name may appear as a literal** anywhere in Step 2 after Task 1.
 - `markdownlint` stays clean. Run it after every task.
-- Writes to the sandbox are fine; **never** write to any project in the `bossinfo` org, which is a production organization the PAT can also reach.
+- Writes to the sandbox are fine; **never** write to any project in the `work-org` org, which is a production organization the PAT can also reach.
 
 ---
 

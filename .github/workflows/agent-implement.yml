@@ -378,7 +378,7 @@ on:
         description: Number of conversation turns the run took.
         value: ${{ jobs.implement_gate.outputs.num-turns }}
       failure-class:
-        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | model_not_found | rate_limit | api_auth | transient | task_failure | bug).'
+        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | model_not_found | rate_limit | api_auth | transient | agent_timeout | task_failure | bug).'
         value: ${{ jobs.implement_gate.outputs.failure-class }}
       retry-decision:
         description: '"retry" or "stop" from retry-dispatch.sh. Empty when class=success (retry-dispatch is skipped).'
@@ -473,6 +473,7 @@ jobs:
       has-api-key:         ${{ steps.api_key.outputs.has-api-key }}
       attempt:             ${{ steps.attempt_cap.outputs.attempt }}
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
+      agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}
       # Evidence: produced after the agent ran, re-validated by implement_gate.
       result-json:         ${{ steps.export_result.outputs.result-json }}
       execution-usage:     ${{ steps.export_result.outputs.execution-usage }}
@@ -817,7 +818,11 @@ jobs:
         # #535: its output is captured before any agent runs, so the gate can
         # trust "an agent was due" even when no result comes back.
         id: agent_reached
-        run: printf 'reached=true\n' >> "$GITHUB_OUTPUT"
+        # #567: the start time is trusted for the same reason — written before
+        # any agent runs. implement_gate measures the wall clock from it.
+        run: |
+          printf 'reached=true\n' >> "$GITHUB_OUTPUT"
+          printf 'started-at=%s\n' "$(date +%s)" >> "$GITHUB_OUTPUT"
 
       - name: Detect API key
         # #752: picks the runtime for the implement step. A step's `if:` cannot
@@ -1438,6 +1443,21 @@ jobs:
           EXECUTION_USAGE_FILE: ${{ runner.temp }}/evidence-usage.raw
         run: bash .claude-pipeline/scripts/import-result-output.sh
 
+      - name: Detect an agent wall-clock timeout
+        # #567: a killed agent step leaves no result, which import turns into
+        # error_invalid_evidence. With the Claude agent and the full cap spent
+        # since the trusted start marker, it is a timeout: rewrite the result so
+        # classify, coverage and the report treat it as one.
+        id: agent_timeout
+        if: always() && steps.result.outputs.result-file != ''
+        env:
+          RESULT_FILE: ${{ steps.result.outputs.result-file }}
+          EVIDENCE_VALID: ${{ steps.result.outputs.valid }}
+          AGENT: ${{ needs.implement.outputs.agent }}
+          AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}
+          AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}
+        run: bash .claude-pipeline/scripts/detect-agent-timeout.sh
+
       - name: Classify failure
         id: classify_failure
         if: always() && steps.result.outputs.result-file != ''
@@ -1542,8 +1562,9 @@ jobs:
         # The gate's own lookup (#535). verify-or-recover-pr.sh ran in the
         # implement job and may have opened the PR, but its outputs are evidence.
         # Mirrors its IS_ERROR short-circuit: a failed run reports no PR.
+        # #567: also on a timeout, so coverage grades the work the agent pushed.
         id: find_pr
-        if: always() && !inputs.dry-run && steps.outputs.outputs.outcome == 'success'
+        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true')
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
@@ -2613,8 +2634,25 @@ jobs:
           GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
         run: bash .claude-pipeline/scripts/check-verdict-binding.sh
 
+      - name: Recheck plan coverage on the final head
+        # #568: an approve verdict judges the diff it was shown; it does not
+        # notice a plan task that never reached the branch (game-rhyflitzer
+        # #389 → PR #459 was promoted without its tests.yml task). Graded on
+        # the final head because self-fix may have pushed after implement_gate.
+        # Only `partial` holds promotion: `unverifiable` is a parser blind spot,
+        # and a human merges in this lane anyway.
+        id: coverage
+        continue-on-error: true
+        if: steps.binding.outputs.bound == 'true' && !inputs.dry-run
+        env:
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .claude-pipeline/scripts/plan-coverage-step.sh
+
       - name: Promote draft to ready (human-merge — no auto-merge)
-        if: steps.binding.outputs.bound == 'true'
+        if: steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage != 'partial')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -2631,6 +2669,7 @@ jobs:
           needs.ai_review_human_merge.outputs.found != 'true'
           || steps.verdict.outputs.value != 'approve'
           || steps.binding.outputs.bound != 'true'
+          || (!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -2643,6 +2682,8 @@ jobs:
           BINDING_REASON: ${{ steps.binding.outputs.reason }}
           SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}
+          # #568: only a partial grade is a reason; unverifiable never is.
+          PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}
           MODE: human-merge
         run: bash .claude-pipeline/scripts/post-auto-review-block.sh
 

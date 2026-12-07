@@ -17,7 +17,7 @@ subscription, your model choices, and your existing `dotnet-ai-instructions` con
 
 ## Scope
 
-- **Personal repos only.** Work repos (`anim-bossinfo-ch`) are out of scope for now.
+- **Personal repos only.** Work repos (`work-org`) are out of scope for now.
 - **CI side *and* operator console.** This repo owns both the CI implementation
   (`.github/workflows`, `scripts`, fixtures) **and** the user-level slash-command
   console (`commands/`) you drive the pipeline with — forge-agnostic across GitHub
