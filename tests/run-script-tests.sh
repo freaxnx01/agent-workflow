@@ -3509,6 +3509,11 @@ assert_contains "$out" 'class=task_failure' "max-turns fixture → task_failure"
 out="$(RESULT_FILE="$FIXTURES/result-max-turns-unflagged.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=task_failure' "max-turns with is_error=false → task_failure"
 
+# #567: a wall-clock timeout is its own class — never a retry, and keyed on
+# the structural subtype, not on the word in the text.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_timeout"
+
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
@@ -3732,6 +3737,10 @@ out="$(CLASS=task_failure ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RE
 assert_contains "$out" 'decision=retry' "task_failure attempt=1 → retry once"
 out="$(CLASS=task_failure ATTEMPT=2 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
 assert_contains "$out" 'decision=stop'  "task_failure attempt=2 → stop"
+
+out="$(CLASS=agent_timeout ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
+assert_contains "$out" 'decision=stop' "agent_timeout attempt=1 → stop (#567)"
+assert_not_contains "$out" 'unknown CLASS' "agent_timeout is a known class, not the default branch"
 
 # operator-intervention classes never auto-retry
 out="$(CLASS=api_auth ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
@@ -4345,6 +4354,41 @@ out="$(verify_stdout env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=
 assert_contains "$out" 'pr-present=false'  "failed pr create → pr-present=false"
 assert_contains "$out" 'pr-number='        "failed pr create → pr-number key emitted"
 assert_not_contains "$out" 'pr-number=not' "failed pr create → error prose is not a PR number"
+
+section "agent wall-clock timeout (#567)"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=11 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":warning: timed out at the agent's 100-minute wall-clock cap: plan task(s) 11 have no file in the PR" \
+  "timeout with a partial PR names the cap and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with a PR labels ai:partial"
+assert_contains "$out" '101m 30s' "the duration is the measured elapsed time"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "timeout with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=unverifiable \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'work was pushed to the PR; plan coverage unverifiable' \
+  "timeout with unverifiable coverage says so"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":x: failed: timed out at the agent's 100-minute wall-clock cap before a PR was opened" \
+  "timeout without a PR is a failure (Review Focus 5)"
+assert_contains "$out" 'LABELS: ai:failed' "timeout without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "timeout without a PR is never ai:partial"
 
 section "check-attempt-cap — stop redispatching an issue forever"
 

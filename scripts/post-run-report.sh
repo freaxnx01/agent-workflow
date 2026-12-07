@@ -51,6 +51,10 @@
 #                       would spend the issue's budget on an empty key (#517).
 #                       `model_not_found` (#518) renders `failed: model_not_found`
 #                       plus a block naming the model and the fix.
+#                       `error_agent_timeout` (#567) renders `:warning: timed out at
+#                       the agent's N-minute wall-clock cap` + ai:partial when a PR
+#                       exists, `failed: timed out ... before a PR was opened` +
+#                       ai:failed when not.
 #   MISSING_TASKS       Comma-separated plan task numbers; read when partial.
 #   PLAN_COVERAGE_REASON
 #                       Why coverage could not be checked; read when unverifiable.
@@ -460,6 +464,24 @@ elif [[ "$FAILURE_CLASS" == "model_not_found" ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT='failed: model_not_found'
   STATUS_LABEL='ai:failed'
+elif [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
+  # #567: the agent step hit its wall-clock cap. Grade what it pushed rather
+  # than calling it a plain failure: a PR with work on it is partial.
+  timeout_minutes="$(jq -r '.timeout_minutes // empty' "$RESULT_FILE")"
+  cap_text="the agent's ${timeout_minutes:+${timeout_minutes}-minute }wall-clock cap"
+  if [[ "${PR_PRESENT:-}" == "true" ]]; then
+    STATUS_EMOJI=':warning:'
+    STATUS_LABEL='ai:partial'
+    case "$PLAN_COVERAGE" in
+      partial)  STATUS_TEXT="timed out at ${cap_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      complete) STATUS_TEXT="timed out at ${cap_text}: every plan task has a file in the PR, but the run did not finish" ;;
+      *)        STATUS_TEXT="timed out at ${cap_text}: work was pushed to the PR; plan coverage unverifiable" ;;
+    esac
+  else
+    STATUS_EMOJI=':x:'
+    STATUS_TEXT="failed: timed out at ${cap_text} before a PR was opened"
+    STATUS_LABEL='ai:failed'
+  fi
 elif [[ "$IS_ERROR" == "true" || "$SUBTYPE" == error_* ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT="failed: ${SUBTYPE}"
