@@ -5105,6 +5105,24 @@ for o in outcome cost-usd num-turns failure-class retry-decision; do
   assert_contains "$(cat "$WF535")" "value: \${{ jobs.implement_gate.outputs.$o }}" "workflow output $o comes from the gate"
 done
 
+section "agent timeout wiring (#567)"
+wf567="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf567" "printf 'started-at=%s\n' \"\$(date +%s)\" >> \"\$GITHUB_OUTPUT\"" \
+  "the pre-agent marker records the start time"
+# shellcheck disable=SC2016  # literal GitHub Actions expressions, not shell
+{
+assert_contains "$wf567" 'agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}' \
+  "the start time is an implement output"
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-agent-timeout.sh' \
+  "the gate runs the timeout detector"
+assert_contains "$gate535" 'AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}' \
+  "the detector gets the start time through env"
+assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}' \
+  "the detector gets the cap through env"
+assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
+  "the PR lookup also runs on a timeout"
+}
+
 section "azdo enrichment write-back — the command sections match the library"
 
 AZDO_LIB="$ROOT/scripts/lib/azdo.sh"
