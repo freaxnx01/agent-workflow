@@ -29,7 +29,7 @@ az boards query --org … --project … --output json \
 
 Not `[]` — **zero bytes**. Reproduced across:
 
-- **two independent organizations** (`bossinfo`, `<personal-org>`)
+- **two independent organizations** (`work-org`, `<personal-org>`)
 - **three projects**, including one with four known work items
 - **all four output formats** (`json`, `table`, `tsv`, `yaml`)
 
@@ -49,13 +49,13 @@ It does not return zero rows. It errors:
 
 ```
 ERROR: TF51011: The specified area path does not exist.
-       The error is caused by «'bossDMS\knowledge-base'».
+       The error is caused by «'work-project\knowledge-base'».
 ```
 
 So the guard waits for a condition that never arrives and **never fires**; the
 command hits an unhandled error instead. The guard is still wanted — the danger it
 protects against (silently widening to project scope and presenting other repos'
-work as this repo's) is real, and confirmed real: `Boss Core` is a genuine
+work as this repo's) is real, and confirmed real: `work-project-b` is a genuine
 multi-repo project where 7 of 10 repos have a matching area and 3 do not.
 
 ### D3/D4 — two `--query` paths return nothing
@@ -63,7 +63,7 @@ multi-repo project where 7 of 10 repos have a matching area and 3 do not.
 Both classification-node listings return a **single root object**, not an array:
 
 ```json
-{ "name": "bossDMS", "path": "\\bossDMS\\Area",
+{ "name": "work-project", "path": "\\work-project\\Area",
   "hasChildren": false, "children": null, "structureType": "area" }
 ```
 
@@ -84,7 +84,7 @@ genuinely different process templates:
 
 | Project | Template | Derived closed states |
 |---|---|---|
-| `bossDMS` (+3 others) | Agile-derived (inherited) | `Closed, Completed, Inactive, Removed` |
+| `work-project` (+3 others) | Agile-derived (inherited) | `Closed, Completed, Inactive, Removed` |
 | `agent-workflow-sandbox` | Basic | `Closed, Completed, `**`Done`**`, Inactive, Removed` |
 
 The literal is wrong on **both**: it misses `Completed` and `Inactive` everywhere,

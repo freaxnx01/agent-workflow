@@ -5,7 +5,7 @@
 Issue #737 merged as `940182a`. The issue covers the feature; below is only the host
 state and what the first dry run showed.
 
-- [ ] **Autopilot lane on srvdmsk8s01: config only, no real run, no timer.**
+- [ ] **Autopilot lane on devhost01: config only, no real run, no timer.**
       `~/.config/agent-workflow/autopilot.conf` (0600) holds
       `enrich=freaxnx01/bridge` and `enrich=freaxnx01/agent-workflow`, and the
       dry run exits 0. Still missing: `~/.config/agent-workflow/autopilot.env`
@@ -139,8 +139,8 @@ they do **not** record is below.
       this is the part #355 does not record:
       - `51026ce1` "GitHub PAT freaxnx01" — right account, but `read:project`
         only (read-only). Insufficient.
-      - `6684328d` "anim-bossinfo-ch CLI+CI" — has `project` **write**, but is
-        account `anim-bossinfo-ch`; project 5 is `users/freaxnx01/projects/5`.
+      - `6684328d` "work-org CLI+CI" — has `project` **write**, but is
+        account `work-org`; project 5 is `users/freaxnx01/projects/5`.
       - `c458813c` "agent-action-sandbox GH Runner PAT" — freaxnx01,
         fine-grained, capability **untested** (scope probing was blocked, and it
         is the wrong credential to couple this workflow to anyway).
@@ -212,7 +212,7 @@ Reasoning and caveats are in **ADR-012**; these are the follow-ups it names.
 ## Azure DevOps — manual test plan (needs a live org; nothing here can be faked)
 
 > **RUN 2026-09-22/23 — every section has now met a live organization.**
-> Read pass against `bossinfo`; write pass (§7–§9) against a purpose-made
+> Read pass against `work-org`; write pass (§7–§9) against a purpose-made
 > `agent-workflow-sandbox` project (Basic template) in the personal org
 > `<personal-org>`, which is **left in place** so a fix can be verified.
 > Full results, per checkbox, in

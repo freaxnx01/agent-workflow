@@ -11,11 +11,11 @@
 Azure DevOps manual test plan (`docs/ai-notes/2026-09-22-ado-manual-test-run.md`).
 
 ```
-ssh://git@ssh.dev.azure.com:22/v3/bossinfo/bossDMS/knowledge-base
+ssh://git@ssh.dev.azure.com:22/v3/work-org/work-project/knowledge-base
   → AZDO_ORG=[22]  AZDO_PROJECT=[v3]  AZDO_REPO=[knowledge-base]
 ```
 
-Expected `bossinfo / bossDMS / knowledge-base`. Every field is shifted by one.
+Expected `work-org / work-project / knowledge-base`. Every field is shifted by one.
 
 ### Cause
 
@@ -28,10 +28,10 @@ s#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^[^@/]*@##; s#^[^:/]+[:/]##
 Applied to the failing remote:
 
 ```
-ssh://git@ssh.dev.azure.com:22/v3/bossinfo/…
-  → (scheme)    git@ssh.dev.azure.com:22/v3/bossinfo/…
-  → (userinfo)      ssh.dev.azure.com:22/v3/bossinfo/…
-  → (host)                          22/v3/bossinfo/…      ← port kept as a path segment
+ssh://git@ssh.dev.azure.com:22/v3/work-org/…
+  → (scheme)    git@ssh.dev.azure.com:22/v3/work-org/…
+  → (userinfo)      ssh.dev.azure.com:22/v3/work-org/…
+  → (host)                          22/v3/work-org/…      ← port kept as a path segment
 ```
 
 `resolve_azdo_context` then runs `path=${path#v3/}`, which no longer matches

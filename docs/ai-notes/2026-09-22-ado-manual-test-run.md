@@ -4,9 +4,9 @@ Ran §1–§6, §9 (partial) and §10 of `TODO.md`'s "Azure DevOps — manual te
 against a **live organization** for the first time. Sections §7, §8 and the write
 half of §9 are still open — they need a sandbox project.
 
-- **Org:** `bossinfo` (Boss Info AG production). **Projects used:** `bossDMS`,
-  `Boss Core`, `Boss Info Internal Actions`, `DMS Release Management`.
-- **Clone:** `/home/admin/repos/ado/bossDMS/knowledge-base`.
+- **Org:** `work-org` (the production organization). **Projects used:** `work-project`,
+  `work-project-b`, `work-project-c`, `work-project-d`.
+- **Clone:** `/home/admin/repos/ado/work-project/knowledge-base`.
 - **Toolchain:** `az` 2.87.0, `azure-devops` extension 1.0.4.
 - **Auth:** PAT from the allowed `.envrc` at `/home/admin/repos/ado/.envrc`,
   reached with `direnv exec /home/admin/repos/ado …`.
@@ -40,7 +40,7 @@ fail *quietly*.
 ## 1 — Detection and context
 
 `detect_forge` → `azdo dev.azure.com`, and `resolve_azdo_context` yields
-`bossinfo / bossDMS / knowledge-base` on the real clone. Remote-form matrix
+`work-org / work-project / knowledge-base` on the real clone. Remote-form matrix
 (synthetic throwaway repos, no network):
 
 | Form | Result |
@@ -50,13 +50,13 @@ fail *quietly*.
 | `git@ssh.dev.azure.com:v3/o/p/r` | pass |
 | `ssh://git@ssh.dev.azure.com/v3/o/p/r` | pass |
 | `https://o.visualstudio.com/p/_git/r` | pass |
-| `%20` in project name (https **and** ssh) | pass — decodes to `ONLY Stores AG` |
+| `%20` in project name (https **and** ssh) | pass — decodes to `Example Store AG` |
 | **`ssh://git@ssh.dev.azure.com:22/v3/o/p/r`** | **FAIL** |
 
 ### Finding 6 — the port breaks the parse, silently
 
 ```
-ssh://git@ssh.dev.azure.com:22/v3/bossinfo/bossDMS/knowledge-base
+ssh://git@ssh.dev.azure.com:22/v3/work-org/work-project/knowledge-base
   → org=[22] project=[v3] repo=[knowledge-base]      # every field shifted
 ```
 
@@ -88,7 +88,7 @@ This is the design's strongest claim and it **holds**.
 - The response really does carry `.value[].states[]`, and each state has exactly
   `{name, category, color}`. Categories seen: `Proposed`, `InProgress`,
   `Resolved`, `Completed`, `Removed`.
-- Across four projects, state **names** differ (`bossDMS` alone has `Groomed`,
+- Across four projects, state **names** differ (`work-project` alone has `Groomed`,
   `Offered`, `Cust Approved`, `Risk Estimation`, `Specified`, `Waiting`;
   `Internal Actions` adds `In Review`, `Ready to Work`) while the derived closed
   set is **identical everywhere**: `Closed, Completed, Inactive, Removed`.
@@ -120,7 +120,7 @@ beneath it does not. The example is what gets copied, so the example is the bug.
 ### Finding 1 (blocker) — `az boards query` produces nothing
 
 ```
-az boards query --org … --project bossDMS --output json \
+az boards query --org … --project work-project --output json \
   --wiql "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
 → exit 0, 0 bytes
 ```
@@ -130,7 +130,7 @@ formats (`json`, `table`, `tsv`, `yaml`). It is not auth and not the query: the
 same WIQL through the REST escape hatch works and returns rows —
 
 ```
-az devops invoke --area wit --resource wiql --route-parameters project=bossDMS \
+az devops invoke --area wit --resource wiql --route-parameters project=work-project \
   --http-method POST --in-file … --api-version 7.1
 → {"workItems":[{"id":120867,…},{"id":120871,…}, …]}
 ```
@@ -148,7 +148,7 @@ It does not fail silently. A missing area is a hard error:
 
 ```
 ERROR: TF51011: The specified area path does not exist.
-       The error is caused by «'bossDMS\knowledge-base'».
+       The error is caused by «'work-project\knowledge-base'».
 ```
 
 The guard therefore **never fires as written** — it waits for an empty result
@@ -157,7 +157,7 @@ still wanted, but it has to catch **TF51011**, not emptiness.
 
 Silver lining, and its own checkbox: the **single backslash survived** bash → `az`
 → REST → the WIQL parser intact — the error quotes it back as
-`'bossDMS\knowledge-base'`. That one passes.
+`'work-project\knowledge-base'`. That one passes.
 
 ### What the query response actually contains
 
@@ -194,14 +194,14 @@ note predicted, and it predicted it correctly.
 Both return one root node, not a list:
 
 ```json
-{ "name": "bossDMS", "path": "\\bossDMS\\Area",
+{ "name": "work-project", "path": "\\work-project\\Area",
   "hasChildren": false, "children": null, "structureType": "area", … }
 ```
 
 `[].name` against an object yields **nothing at all** — exit 0, no output, no
 error. The corrected paths are `children[].name` and
 `children[].{name:name,path:path}`, which return the real data
-(`Boss Core` → 7 areas: ObservabilityServices, LightweightDMS, EmailServices,
+(`work-project-b` → 7 areas: ObservabilityServices, LightweightDMS, EmailServices,
 Types, AuditService, SagaEngine, ServiceRegistry).
 
 Guard when correcting: `children` is `null` on a childless project, so
@@ -211,16 +211,16 @@ Guard when correcting: `children` is `null` on a childless project, so
 
 ## 6 — Area Path guard, both cases
 
-- **Negative — `bossDMS`:** `hasChildren: false`, no child areas at all. It does
+- **Negative — `work-project`:** `hasChildren: false`, no child areas at all. It does
   **not** mirror repo names. This is the case the guard exists for, and per
   Finding 2 it arrives as TF51011, not as an empty list.
-- **Positive — `Boss Core`:** 7 of its 10 repos have an identically-named area
+- **Positive — `work-project-b`:** 7 of its 10 repos have an identically-named area
   (`AuditService`, `SagaEngine`, `ObservabilityServices`, `EmailServices`,
   `ServiceRegistry`, `Types`, `LightweightDMS`). Real-world confirmation that the
   convention does occur — and that it is a convention, not a rule: 3 repos
-  (`Boss Core`, `Common`, `NugetServer`) have no matching area.
+  (`work-project-b`, `Common`, `NugetServer`) have no matching area.
 
-The "never widen automatically" rule is **well motivated**: `Boss Core` is a
+The "never widen automatically" rule is **well motivated**: `work-project-b` is a
 genuine multi-repo project where widening would show six other repos' work items
 as this repo's.
 
@@ -273,7 +273,7 @@ work end to end on a live org.
 # Write pass — sections 7, 8, 9 (2026-09-23)
 
 The read-only pass above left §7, §8 and the write half of §9 open for want of a
-project that could safely be written to. `bossinfo` turned out not to offer one —
+project that could safely be written to. `work-org` turned out not to offer one —
 the org has **no "+ New project" button** for this account, confirming the
 identity lacks org-level project-create rights. Testing moved to the user's own
 organization instead.
@@ -286,7 +286,7 @@ organization instead.
   the repo name so §6's positive case is real rather than incidental.
 - **Work items:** four `Issue`s, ids 1–4.
 - **PAT:** separate token for this org, from Passbolt, in
-  `~/repos/ado/personal/.envrc`. The `bossinfo` PAT is org-scoped and returns
+  `~/repos/ado/personal/.envrc`. The `work-org` PAT is org-scoped and returns
   `requires user authentication` against this org — PATs do not span orgs unless
   explicitly created for all accessible ones.
 
@@ -302,7 +302,7 @@ new behaviours worth documenting, and §3 is now hardened from "supported" to
 | 7b | WIQL `CONTAINS` on tags is **whole-tag**, not substring — the section's stated "cost" does not exist | medium |
 | 8 | `--fields "System.Tags=…"` **appends**; it cannot replace or clear tags | medium |
 | 9 | Tags are stored `; `-separated (semicolon **and space**) | low |
-| 3+ | Basic's derived closed set **differs** from bossDMS's — hardcoding is provably wrong | upgrades Finding 5 |
+| 3+ | Basic's derived closed set **differs** from work-project's — hardcoding is provably wrong | upgrades Finding 5 |
 
 ---
 
@@ -400,13 +400,13 @@ work item has no tags — the key is missing, not null or empty.
 
 ## §3 hardened — the derived closed set genuinely differs by template
 
-The read pass could only compare four `bossinfo` projects, all inherited variants
+The read pass could only compare four `work-org` projects, all inherited variants
 of one template, so all four derived the same closed list and the note recorded
 the claim as *supported but not maximally stressed*. A **Basic** project settles it:
 
 | Project | Template | Derived closed states |
 |---|---|---|
-| `bossDMS` + 3 others | Agile-derived (inherited) | `Closed, Completed, Inactive, Removed` |
+| `work-project` + 3 others | Agile-derived (inherited) | `Closed, Completed, Inactive, Removed` |
 | `agent-workflow-sandbox` | **Basic** | `Closed, Completed, **Done**, Inactive, Removed` |
 
 Basic introduces `To Do / Doing / Done`, and `Done` correctly carries category
@@ -444,13 +444,13 @@ Area-path scoping works when the area exists; per Finding 2 its absence is
 | `--status active` afterwards | `[]` |
 | → work item 1 returns | **as designed** |
 
-Both `--query` paths that the read pass confirmed against `bossinfo` are
+Both `--query` paths that the read pass confirmed against `work-org` are
 re-confirmed here with data this run created. `active`-only WIP semantics behave
 exactly as the section claims: an abandoned PR does not make a work item WIP.
 
 ## 9 — the `--depth` trap is real
 
-The read pass could not settle this, because nothing in `bossinfo` was nested.
+The read pass could not settle this, because nothing in `work-org` was nested.
 Creating `Sprint 1\Week A` settles it:
 
 | Listing | `Sprint 1`'s children |

@@ -10,7 +10,7 @@
 # reference.
 #
 # Both consequences were silent before this check. Observed on
-# anim-bossinfo-ch/BI-ArchiveUploader: three pipeline PRs each carried `Closes #N`
+# work-org/work-uploader: three pipeline PRs each carried `Closes #N`
 # and had zero closing references, and the issues stayed open after their PRs were
 # approved and promoted to ready.
 #
