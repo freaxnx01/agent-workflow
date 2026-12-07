@@ -440,6 +440,40 @@ azdo_active_pr_work_items() {
 # The PAT is passed via a curl config on stdin (`-K -`), never on the command
 # line, so it does not appear in `ps` output or a process listing.
 #
+# _azdo_patch_item <caller> <id> <json-patch-body>  PATCHes a work item.
+#
+# Shared by every write function so the json-patch `test`-on-/rev conflict
+# mapping lives in exactly one place (#500). <caller> names the function in
+# any error message, since this one is private and a caller-facing message
+# naming it would be confusing.
+#
+# Exit 0 (response JSON on stdout); 64 revision conflict (the leading `test`
+# op on /rev failed -- nothing was applied, nothing is echoed); 1 any other
+# failure (transport error, or a response without `fields`).
+#
+# The library never retries: the caller decides (#500).
+_azdo_patch_item() {
+  local caller="${1-}" id="${2-}" body="${3-}"
+  : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
+  local url out
+  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
+  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
+    | curl -sS -K - \
+        -H 'Content-Type: application/json-patch+json' \
+        -X PATCH "$url" -d "$body") || return 1
+  printf '%s' "$out" | python3 -c '
+import sys, json
+caller = sys.argv[1]
+d = json.load(sys.stdin)
+if d.get("typeKey") == "TestPatchOperationFailedException":
+    sys.stderr.write("%s: revision conflict: %s\n" % (caller, d.get("message", "")))
+    sys.exit(64)
+if "fields" not in d:
+    sys.stderr.write("%s: unexpected response: %s\n" % (caller, str(d)[:200]))
+    sys.exit(1)
+print(json.dumps(d))' "$caller"
+}
+
 # Exit codes: 0 replaced (tags echoed); 1 the request failed; 2 usage (including
 # a non-integer expected-rev, rejected before any request); 64 revision conflict.
 azdo_set_tags() {
@@ -451,9 +485,7 @@ azdo_set_tags() {
     echo "azdo_set_tags: expected revision must be an integer, got '$rev'" >&2
     return 2
   fi
-  local url body out
-  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
-
+  local body
   body=$(python3 -c '
 import json, sys
 ops = [{"op": "replace", "path": "/fields/System.Tags", "value": sys.argv[1]}]
@@ -461,20 +493,11 @@ if sys.argv[2]:
     ops.insert(0, {"op": "test", "path": "/rev", "value": int(sys.argv[2])})
 print(json.dumps(ops))' "$tags" "$rev")
 
-  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
-    | curl -sS -K - \
-        -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" -d "$body") || return 1
-
-  printf '%s' "$out" | python3 -c '
+  local resp
+  resp=$(_azdo_patch_item azdo_set_tags "$id" "$body") || return $?
+  printf '%s' "$resp" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-if d.get("typeKey") == "TestPatchOperationFailedException":
-    sys.stderr.write("azdo_set_tags: revision conflict: %s\n" % d.get("message", ""))
-    sys.exit(64)
-if "fields" not in d:
-    sys.stderr.write("azdo_set_tags: unexpected response: %s\n" % str(d)[:200])
-    sys.exit(1)
 tags = d["fields"].get("System.Tags", "")
 if not isinstance(tags, str):
     # Printed as a repr it would read to a caller as "no such tag".
