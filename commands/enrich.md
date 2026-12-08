@@ -350,6 +350,18 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 After brainstorming exits, invoke **superpowers:writing-plans** to produce the
 full task-by-task plan at `<plans-dir>/YYYY-MM-DD-<topic>.md` and commit it.
 
+**Every task carries a `**Files:**` line — the pipeline grades the PR against it.**
+Directly under each `### Task N` heading, write one line naming the files the task
+changes, as backticked paths: ``**Files:** `game.js`, `tests/test_x.py` ``. A task
+that changes nothing (a verification, a render check, a hand-off) says so:
+`**Files:** none (verification only)`. The merge gate's plan-coverage check
+(`scripts/check-plan-coverage.sh`) reads only these lines: a task with no `**Files:**`
+line, or one that names files only in its step prose, makes the whole plan
+`unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
+unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
+writing-plans this rule explicitly.
+
+
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -514,6 +526,17 @@ line, retains every `user-attachments` image reference the original had, and
 contains the `## Acceptance Criteria` heading (plus `## Implementation Plan` /
 `## Spec` as applicable). Prefer `--body-file` over `--body` — a 40 KB inlined plan
 does not belong on a command line.
+
+Also assert that every plan task has its `**Files:**` line (see Step 4). This
+prints the headings of tasks without one; it must print nothing:
+
+```bash
+awk '/^## Implementation Plan/{p=1} p && /^###? Task [0-9]+/{if (t && !f) print t; t=$0; f=0; next}
+     p && t && /^\*\*Files:\*\*/{f=1} END{if (t && !f) print t}' <composed-body-file>
+```
+
+If it prints a task, add the line to the plan file and the composed body before
+writing.
 
 ```bash
 gh issue edit $ISSUE --body-file <composed-body-file>
@@ -770,6 +793,18 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 
 After brainstorming exits, invoke **superpowers:writing-plans** to produce the full
 task-by-task plan in a tracked plans dir and commit it.
+
+**Every task carries a `**Files:**` line — the pipeline grades the PR against it.**
+Directly under each `### Task N` heading, write one line naming the files the task
+changes, as backticked paths: ``**Files:** `game.js`, `tests/test_x.py` ``. A task
+that changes nothing (a verification, a render check, a hand-off) says so:
+`**Files:** none (verification only)`. The merge gate's plan-coverage check
+(`scripts/check-plan-coverage.sh`) reads only these lines: a task with no `**Files:**`
+line, or one that names files only in its step prose, makes the whole plan
+`unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
+unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
+writing-plans this rule explicitly.
+
 
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
