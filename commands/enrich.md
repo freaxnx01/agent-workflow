@@ -350,6 +350,17 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 After brainstorming exits, invoke **superpowers:writing-plans** to produce the
 full task-by-task plan at `<plans-dir>/YYYY-MM-DD-<topic>.md` and commit it.
 
+**Every task carries a `**Files:**` line — the pipeline grades the PR against it.**
+Directly under each `### Task N` heading, write one line naming the files the task
+changes, as backticked paths: ``**Files:** `game.js`, `tests/test_x.py` ``. A task
+that changes nothing (a verification, a render check, a hand-off) says so:
+`**Files:** none (verification only)`. The merge gate's plan-coverage check
+(`scripts/check-plan-coverage.sh`) reads only these lines: a task with no `**Files:**`
+line, or one that names files only in its step prose, makes the whole plan
+`unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
+unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
+writing-plans this rule explicitly.
+
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -471,7 +482,8 @@ step) and links `docs/PIPELINE-APP-SETUP.md`.
 The implementing agent should be able to work from the issue body alone — no
 extra file reads to orient itself. Replace the issue body with:
 
-1. The original description (keep it — context for humans)
+1. The original description with any previous enrichment stripped — `kept-body.md`
+   below (keep it — context for humans)
 2. An `## Acceptance Criteria` section with the approved AC as a `- [ ]` checklist
 3. When `$QUICK` is `yes`, an `## Assumptions` section and a `## Consequences`
    section, before the implementation plan.
@@ -509,11 +521,44 @@ done
 [ -s orig-body.md ] || { echo "could not read issue body — aborting"; exit 1; }
 ```
 
-Assert on the composed body before writing it: it starts with the original's first
-line, retains every `user-attachments` image reference the original had, and
-contains the `## Acceptance Criteria` heading (plus `## Implementation Plan` /
-`## Spec` as applicable). Prefer `--body-file` over `--body` — a 40 KB inlined plan
-does not belong on a command line.
+**Then strip any previous enrichment from what you just read.** On a re-run the
+"original" description *is* the previous run's output — it already carries that
+run's `## Acceptance Criteria`, `## Assumptions`, `## Consequences`,
+`## Implementation Plan` and `## Spec`. Prepending it unfiltered is what gave
+issues two AC blocks, two plans, and no way to tell which was current (#499).
+The filter cuts from the first enrich-owned heading to the end of the body, so
+those sections are **replaced** and everything above them is kept:
+
+```bash
+source "$HOME/.claude/scripts/lib/enrich-body.sh"
+enrich_body_strip_markdown < orig-body.md > kept-body.md \
+  || { echo "could not strip the previous enrichment — aborting"; exit 1; }
+```
+
+Compose from `kept-body.md`, not `orig-body.md`. **`kept-body.md` may legitimately
+be empty** — an issue whose entire body was a previous enrichment has nothing of
+its own above the first owned heading. That is not an error, and unlike the read
+above it must not abort: the test is on the *read*, which is the step that can
+fail silently.
+
+Assert on the composed body before writing it: it starts with `kept-body.md`'s
+first line, retains every `user-attachments` image reference **`kept-body.md`** had,
+and contains the `## Acceptance Criteria` heading (plus `## Implementation Plan` /
+`## Spec` as applicable). The assertion compares against the stripped prefix on
+purpose — an image referenced only inside a previous run's sections is cut with
+them, so demanding it survive would fail every re-run. Prefer `--body-file` over
+`--body` — a 40 KB inlined plan does not belong on a command line.
+
+Also assert that every plan task has its `**Files:**` line (see Step 4). This
+prints the headings of tasks without one; it must print nothing:
+
+```bash
+awk '/^## Implementation Plan/{p=1} p && /^###? Task [0-9]+/{if (t && !f) print t; t=$0; f=0; next}
+     p && t && /^\*\*Files:\*\*/{f=1} END{if (t && !f) print t}' <composed-body-file>
+```
+
+If it prints a task, add the line to the plan file and the composed body before
+writing.
 
 ```bash
 gh issue edit $ISSUE --body-file <composed-body-file>
@@ -771,6 +816,17 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 After brainstorming exits, invoke **superpowers:writing-plans** to produce the full
 task-by-task plan in a tracked plans dir and commit it.
 
+**Every task carries a `**Files:**` line — the pipeline grades the PR against it.**
+Directly under each `### Task N` heading, write one line naming the files the task
+changes, as backticked paths: ``**Files:** `game.js`, `tests/test_x.py` ``. A task
+that changes nothing (a verification, a render check, a hand-off) says so:
+`**Files:** none (verification only)`. The merge gate's plan-coverage check
+(`scripts/check-plan-coverage.sh`) reads only these lines: a task with no `**Files:**`
+line, or one that names files only in its step prose, makes the whole plan
+`unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
+unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
+writing-plans this rule explicitly.
+
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -812,10 +868,26 @@ done
 [ -s orig-body.md ] || { echo "could not read issue body — aborting"; exit 1; }
 ```
 
-Assert on the composed `bodyfile.md` before writing it: it starts with the
-original's first line, retains every image/attachment reference the original had,
-and contains the `## Acceptance Criteria` heading (plus `## Spec & Implementation
-Plan` as applicable).
+**Then strip any previous enrichment from what you just read**, exactly as in the
+GitHub Step 6 above — on a re-run the "original" already holds that run's
+`## Acceptance Criteria`, `## Assumptions`, `## Consequences` and
+`## Spec & Implementation Plan`, and prepending it unfiltered appends a second
+copy of each (#499):
+
+```bash
+source "$HOME/.claude/scripts/lib/enrich-body.sh"
+enrich_body_strip_markdown < orig-body.md > kept-body.md \
+  || { echo "could not strip the previous enrichment — aborting"; exit 1; }
+```
+
+Compose `bodyfile.md` from `kept-body.md`, not `orig-body.md`. An empty
+`kept-body.md` is legitimate — the issue had no description of its own above the
+first owned heading.
+
+Assert on the composed `bodyfile.md` before writing it: it starts with
+`kept-body.md`'s first line, retains every image/attachment reference
+`kept-body.md` had, and contains the `## Acceptance Criteria` heading (plus
+`## Spec & Implementation Plan` as applicable).
 
 Replace the issue body via API PATCH — use the **typed** field `-F` so it reads the
 file (`-f` would store the literal string `@bodyfile.md`; `tea issues edit` has no
@@ -827,7 +899,8 @@ tea api -X PATCH "repos/$repo/issues/$ISSUE" -F body=@bodyfile.md
 
 The new body has:
 
-1. The original description (keep it — context for humans)
+1. The original description with any previous enrichment stripped — `kept-body.md`
+   above (keep it — context for humans)
 2. An `## Acceptance Criteria` section with the approved AC as a `- [ ]` checklist
 3. When `$QUICK` is `yes`, an `## Assumptions` section and a `## Consequences`
    section, before the plan references.
@@ -1042,6 +1115,8 @@ criteria, then pointers — not the inlined plan:
 row="$(azdo_description_row "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
 orig="$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')"
 rev="$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')"
+source "$HOME/.claude/scripts/lib/enrich-body.sh"
+orig="$(printf '%s' "$orig" | enrich_body_strip_html)" || { echo "strip failed — not writing"; exit 1; }
 ac=$(printf '%s\n' "$AC_TEXT" | python3 -c '
 import html, re, sys
 for line in sys.stdin:
@@ -1070,6 +1145,24 @@ window above, not just the write itself. Exit 64 means someone edited the item
 after that read (even a comment counts: it bumps `rev`). Stop and report it —
 re-read and re-compose; never retry the same body. If you stop, release the
 enrichment lock with the bounded release loop shown below.
+
+`enrich_body_strip_html` is what keeps a re-run from appending a second
+`<h2>Acceptance Criteria</h2>` below the first — on a re-run `$orig` *is* the
+previous run's output. It cuts at the first enrich-owned `<h2>`, matched on
+normalised text (inner tags stripped, unescaped, whitespace collapsed,
+case-insensitive) rather than literally, because the service rewrites stored
+markup and the `<h2>` read back is not necessarily the one written. This is the
+same replacement the GitHub and Forgejo Step 6 blocks do, as #499 requires.
+
+**The read and the strip are deliberately separate statements.** Piping
+`azdo_description_row` straight into the filter would make the result take the
+*filter's* exit status, so a failed read would yield an empty `$orig` with
+status 0 — and the write would then replace the stored description with nothing
+but the new sections. The guard on the read exists for exactly that; keep the
+read, its guard, and the guarded strip as separate statements rather than one
+pipeline. The strip applies to `$orig` only: `$rev` stays the one from the same
+`azdo_description_row` read, so the expected-rev still covers the content the
+strip's output was composed from.
 
 **Release the lock.** Retry on a revision conflict rather than giving up, per
 the guidance above:

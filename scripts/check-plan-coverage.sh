@@ -38,7 +38,8 @@
 #   - file lines are `- Create|Modify|Test|Delete|Rename: ...`; each backticked
 #     token on the line counts when it is path-shaped (contains `/` or ends in
 #     a `.ext`), with a trailing `:<digit>...` line range stripped. A Rename
-#     line contributes both paths.
+#     line contributes both paths. A one-line `**Files:** ...` (with or
+#     without a verb in front of the paths) is read the same way.
 #
 # Env (required):
 #   ISSUE_BODY_FILE     the issue body
@@ -100,12 +101,11 @@ parse_plan() {
     /^## / && task != "" { exit }
     task != "" && tolower($0) ~ /^\*\*files:\*\*[[:space:]]*none/ { print "N\t" task; next }
     task != "" && /^- (Create|Modify|Test|Delete|Rename): / { paths($0, task); next }
-    # One-line form, as headless /enrich writes it in some repos (game-rhyflitzer #454):
-    #   **Files:** modify `game.js` (line 1987, ...) and create `docs/x.md`
-    # The prose after the verb is free; only backticked tokens that look like paths count.
-    task != "" && tolower($0) ~ /^\*\*files:\*\*[[:space:]]*(create|modify|test|delete|rename)[[:space:]]/ {
-      paths($0, task); next
-    }
+    # One-line forms, as headless /enrich writes them in some repos:
+    #   **Files:** modify `game.js` (line 1987, ...) and create `docs/x.md`   (game-rhyflitzer #454)
+    #   **Files:** `world.js` (`cutNetwork`, `world.js:425-431`), `tests/x.mjs` (#147, #449)
+    # The prose is free; only backticked tokens that look like paths count.
+    task != "" && tolower($0) ~ /^\*\*files:\*\*/ { paths($0, task); next }
   ' "$ISSUE_BODY_FILE"
 }
 
