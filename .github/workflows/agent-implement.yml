@@ -2025,9 +2025,12 @@ jobs:
       outcome-label:   ${{ steps.verify_mock.outputs.outcome-label }}
     steps:
       - name: Mint pipeline App token (optional)
-        # The gate never pushes. The App token is used only for the reads that
+        # The gate never pushes. The App token is used for the reads that
         # github.token cannot do: required checks for the plan-coverage recheck
-        # and the merge envelope (#482). The merge itself runs on github.token.
+        # and the merge envelope (#482). It also arms the auto-merge, so the
+        # merge closes the PR's linked issue (game-rhyflitzer #1554); the merge
+        # still waits for the required checks, and the App must not be a bypass
+        # actor on the consumer's main.
         # Each job mints its own: an installation token must never travel
         # between jobs through a job output, which is not secret-masked.
         id: app_token
