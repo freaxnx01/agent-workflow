@@ -970,13 +970,36 @@ sessions can both pass detection before either tags the item, and nothing in
 this section re-verifies after acquiring — treat the window between detect and
 acquire as unprotected.
 
+`azdo_add_tag` and `azdo_remove_tag` guard their write with the revision they
+just read, so exit 64 means someone edited the item between that read and this
+call. The library never retries internally — what the caller does next
+depends on which one it is:
+
+- **Acquiring the lock** (`azdo_add_tag` above): stop and report it — re-run
+  the detect step rather than retrying the same call. Two sessions racing to
+  acquire is exactly the unprotected window called out above; only a fresh
+  detect can tell whether the other session now holds the lock.
+- **Releasing the lock** (`azdo_remove_tag`, both at the format-read failure
+  below and at the end of the run): retry instead of stopping. Removing a tag
+  is idempotent, so re-read the tags and remove again, bounded, the way
+  `scripts/azdo-tag-guard.sh`'s own tag-removal loop does (read latest rev,
+  attempt the guarded remove, retry on 64, give up after a few attempts).
+  Treating a release's exit 64 as fatal leaves `enrichment-ongoing` on the
+  item with no way to clear it short of a human, blocking every later
+  enrichment run.
+
 **Write the description** once the spec and plan are committed and pushed.
 First read the item's description format. A failed read stops the run and
 releases the lock — never fall through to the HTML path:
 
 ```bash
 fmt="$(azdo_description_format "$ISSUE")" || {
-  azdo_remove_tag "$ISSUE" enrichment-ongoing
+  rc=64
+  for _ in 1 2 3; do
+    rc=0; azdo_remove_tag "$ISSUE" enrichment-ongoing >/dev/null || rc=$?
+    [[ $rc -eq 64 ]] || break
+  done
+  [[ $rc -eq 0 ]] || echo "could not release the enrichment lock — it may still be held and has to be removed by hand"
   echo "format read failed — not writing"; exit 1
 }
 ```
@@ -993,10 +1016,19 @@ order — and write it verbatim:
 - `## Spec`, a link to the committed spec
 
 ```bash
-orig="$(azdo_description "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+row="$(azdo_description_row "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+orig="$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')"
+rev="$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')"
 # Build "$BODY_FILE" from "$orig" plus the three sections above, then:
-azdo_set_markdown_description "$ISSUE" "$BODY_FILE"
+azdo_set_markdown_description "$ISSUE" "$BODY_FILE" "$rev"
 ```
+
+`$rev` is read together with `$orig`, before composing the body, and passed as
+`azdo_set_markdown_description`'s expected-rev — covering the whole
+read-compose-write window, not just the write itself, the same way the HTML
+branch below does. Exit 64 means someone edited the item after that read.
+Stop and report it — re-read and re-compose; never retry the same body. If you
+stop, release the enrichment lock with the bounded release loop shown below.
 
 `azdo_set_markdown_description` prints the stored description; assert that the
 read-back contains all three headings. Azure DevOps long-text fields hold far
@@ -1007,7 +1039,9 @@ characters. Above that, stop and say so.
 criteria, then pointers — not the inlined plan:
 
 ```bash
-orig="$(azdo_description "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+row="$(azdo_description_row "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+orig="$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')"
+rev="$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')"
 ac=$(printf '%s\n' "$AC_TEXT" | python3 -c '
 import html, re, sys
 for line in sys.stdin:
@@ -1019,7 +1053,7 @@ plan_path="$(printf '%s' "$PLAN_PATH" | azdo_html_escape)"
 azdo_set_description "$ISSUE" "$orig<h2>Acceptance Criteria</h2><ul>$ac</ul>
 <h2>Spec &amp; Plan</h2><ul><li><code>$spec_path</code></li>
 <li><code>$plan_path</code></li></ul>
-<p>Read the plan before writing any code.</p>"
+<p>Read the plan before writing any code.</p>" "$rev"
 ```
 
 Every value this command adds is HTML-escaped before it lands in the markup —
@@ -1030,9 +1064,27 @@ or `&` in a value this command adds still breaks the stored markup. Assert the
 read-back contains the heading and both paths rather than comparing bytes:
 Azure DevOps sanitizes stored HTML.
 
-**Release the lock** with `azdo_remove_tag "$ISSUE" enrichment-ongoing`. The
-lock comment stays as an audit trail. There is no readiness tag to clear — per
-ADR-017 nothing on this forge dispatches, so `/new` never applies one.
+`$rev` is read together with `$orig`, before composing the body, and passed as
+`azdo_set_description`'s expected-rev — covering the whole read-compose-write
+window above, not just the write itself. Exit 64 means someone edited the item
+after that read (even a comment counts: it bumps `rev`). Stop and report it —
+re-read and re-compose; never retry the same body. If you stop, release the
+enrichment lock with the bounded release loop shown below.
+
+**Release the lock.** Retry on a revision conflict rather than giving up, per
+the guidance above:
+
+```bash
+rc=64
+for _ in 1 2 3; do
+  rc=0; azdo_remove_tag "$ISSUE" enrichment-ongoing >/dev/null || rc=$?
+  [[ $rc -eq 64 ]] || break
+done
+[[ $rc -eq 0 ]] || { echo "could not release the enrichment lock"; exit 1; }
+```
+
+The lock comment stays as an audit trail. There is no readiness tag to clear —
+per ADR-017 nothing on this forge dispatches, so `/new` never applies one.
 
 **Do not claim the item is dispatchable.** There is no `ai-implement` here;
 report the paths and stop.
