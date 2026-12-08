@@ -1862,6 +1862,15 @@ for step in 'Wait for required checks' 'Check merge envelope'; do
     "'$step' reads checks with the App token, falling back to github.token (#482)"
 done
 
+# A merge that github.token arms is carried out as github-actions[bot], and
+# GitHub then leaves the PR's `Closes #N` issue open (game-rhyflitzer #1554 →
+# #1088): bridge would dispatch the finished issue again the next night. The
+# App token arms it, so the merge closes the issue like any other.
+block="$(awk -v s="      - name: Promote draft to ready + enable auto-merge" 'index($0,s)==1{on=1;next} on&&/^      - name: /{on=0} on' "$ROOT/.github/workflows/agent-implement.yml")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$block" 'GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}' \
+  "AI merge arms auto-merge with the App token, so the linked issue closes"
+
 # Envelope wait: every approve that reaches the envelope waits for required
 # checks (not only post self-fix), never fails the job, and the gate job's cap
 # leaves room for the 50-minute wait on a GitHub-hosted runner only.
@@ -5126,8 +5135,8 @@ assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secre
   "all five jobs declare PIPELINE_APP_ID at job level"
 
 # self-fix pushes; it must not be handed the ambient token.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "16" \
-  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 3 AI-merge gate: checks readers + coverage (#482, #535, #752)"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "17" \
+  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge (#482, #535, #752, #1554)"
 
 section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
 aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
