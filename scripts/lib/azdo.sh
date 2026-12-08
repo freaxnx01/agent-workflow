@@ -26,6 +26,9 @@
 #                       writes System.Description as Markdown, echoes it back;
 #                       guarded by the revision it reads unless [expected_rev]
 #                       overrides it (exit 64 if the item has moved on)
+#   azdo_description_row <id>
+#                       echoes {"rev": N, "description": "..."} from ONE read, so
+#                       a caller can guard its write with the rev it composed from
 #   azdo_closed_states  echoes "'A','B'" — the project's closed state names
 #   azdo_wiql <query>   echoes matching work-item ids, one per line
 #   azdo_tag_adder <id> <tag>
@@ -48,7 +51,8 @@
 #
 # Exit codes:
 #   0  success, including a query that legitimately matched nothing
-#   1  error (the underlying az stderr is passed through)
+#   1  error (the underlying az stderr is passed through); for azdo_description_row
+#      also a response without `fields` or an integer `rev`
 #   2  meaning depends on the function:
 #        - azdo_wiql: the Area Path in the query does not exist (TF51011)
 #        - azdo_set_description, azdo_set_markdown_description,
@@ -881,8 +885,14 @@ print(json.dumps({
   # A single JSON object on one line, not two positional lines: a tag value
   # containing a newline (a server-side oddity, but observed) would otherwise
   # push part of the tag set onto a third line and silently drop it.
-  read_rev=$(printf '%s' "$parsed" | python3 -c 'import sys,json; r=json.load(sys.stdin)["rev"]; print(r if r is not None else "")')
-  next=$(printf '%s' "$parsed" | python3 -c 'import sys,json; print(json.load(sys.stdin)["tags"])')
+  read_rev=$(printf '%s' "$parsed" | python3 -c 'import sys,json; r=json.load(sys.stdin)["rev"]; print(r if r is not None else "")') || {
+    echo "_azdo_edit_tags: could not read the revision for work item $id — refusing to write" >&2
+    return 1
+  }
+  next=$(printf '%s' "$parsed" | python3 -c 'import sys,json; print(json.load(sys.stdin)["tags"])') || {
+    echo "_azdo_edit_tags: could not read the new tag set for work item $id — refusing to write" >&2
+    return 1
+  }
 
   if [[ -z "$rev" ]]; then
     if [[ ! "$read_rev" =~ ^[0-9]+$ ]]; then

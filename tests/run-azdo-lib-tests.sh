@@ -380,10 +380,12 @@ assert_eq "set_description: an explicit rev wins" "99" \
 import json,sys
 print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["value"])' "$sd_dir/body.txt")"
 
+rm -f "$sd_dir/argv.txt"
 rc=0; out=$(run_desc azdo-workitem-with-description.json azdo-set-tags-rev-conflict.json \
   azdo_set_description 5 '<p>new</p>' 2>/dev/null) || rc=$?
 assert_eq "set_description lost race exits 64" "64" "$rc"
 assert_eq "set_description lost race prints nothing" "" "$out"
+assert_eq "set_description lost race is not retried" "1" "$(wc -l < "$sd_dir/argv.txt" | tr -d ' ')"
 
 # A read without an integer rev refuses the write (exit 1, no PATCH).
 printf '{"id": 5, "fields": {"System.Id": 5}}' > "$sd_dir/no-rev.json"
@@ -574,6 +576,36 @@ if [[ -s "$tg_dir/body.txt" ]]; then
 else
   pass "a read without a rev sends no PATCH"
 fi
+
+# A failing python3 extraction of the new tag set must refuse the write, not
+# PATCH an empty set (which would clear every tag). The shim fails only the
+# extraction of "tags" from the parsed JSON; every other python3 call is real.
+py_dir="$(mktemp -d)"
+real_py="$(command -v python3)"
+cat > "$py_dir/python3" <<PYEOF
+#!/usr/bin/env bash
+if [[ "\${2-}" == *'json.load(sys.stdin)["tags"]'* ]]; then exit 1; fi
+exec "$real_py" "\$@"
+PYEOF
+chmod +x "$py_dir/python3"
+rm -f "$tg_dir/body.txt"
+rc=0; (
+  # shellcheck disable=SC2030,SC2031
+  export PATH="$py_dir:$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-fields-tagged.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-tags-replaced.json" \
+         CURL_MOCK_BODY_LOG="$tg_dir/body.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_remove_tag 5 enrichment-ongoing >/dev/null 2>&1
+) || rc=$?
+assert_eq "a failed tag-set extraction exits 1" "1" "$rc"
+if [[ -s "$tg_dir/body.txt" ]]; then
+  fail "a failed tag-set extraction sends no PATCH" "a request body was recorded"
+else
+  pass "a failed tag-set extraction sends no PATCH"
+fi
+rm -rf "$py_dir"
 
 # Lost race: the server answers with the conflict; the library reports 64, no retry.
 rm -f "$tg_dir/body.txt" "$tg_dir/argv.txt"
