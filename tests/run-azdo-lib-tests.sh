@@ -1017,6 +1017,64 @@ assert_eq "azdo_set_markdown_description_UsageUnreadableFile" "2" \
        azdo_set_markdown_description 7 "$df_dir/nope.md" >/dev/null 2>&1 || rc=$?
      printf '%s' "$rc" )"
 
+# #500 -- the Markdown write is guarded exactly like azdo_set_description.
+first_op() {
+  python3 -c '
+import json, sys
+b = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
+print(b[0]["op"], b[0]["path"], b[0]["value"])' "$df_dir/body.txt"
+}
+: > "$df_dir/body.txt"
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" >/dev/null
+assert_eq "set_markdown leads with a test on the rev it read" "test /rev 3" "$(first_op)"
+
+: > "$df_dir/body.txt"
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" 99 >/dev/null
+assert_eq "set_markdown: an explicit rev wins" "test /rev 99" "$(first_op)"
+
+: > "$df_dir/argv.txt"
+rc=0; out="$(run_fmt azdo-workitem-with-description.json azdo-set-tags-rev-conflict.json \
+  azdo_set_markdown_description 7 "$md_desc_file" 2>/dev/null)" || rc=$?
+assert_eq "set_markdown lost race exits 64" "64" "$rc"
+assert_eq "set_markdown lost race prints nothing" "" "$out"
+assert_eq "set_markdown lost race is not retried" "1" \
+  "$(wc -l < "$df_dir/argv.txt" | tr -d ' ')"
+
+rc=0
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" abc >/dev/null 2>&1 || rc=$?
+assert_eq "set_markdown rejects a non-integer expected rev" "2" "$rc"
+
+# A read without an integer rev refuses the write.
+printf '{"id": 7, "fields": {"System.Id": 7}}' > "$df_dir/no-rev.json"
+: > "$df_dir/body.txt"
+rc=0
+# shellcheck disable=SC2030,SC2031
+(
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$df_dir/no-rev.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-markdown-description-stored.json" \
+         CURL_MOCK_BODY_LOG="$df_dir/body.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_set_markdown_description 7 "$md_desc_file" >/dev/null 2>&1
+) || rc=$?
+assert_eq "set_markdown without a read rev refuses (exit 1)" "1" "$rc"
+assert_eq "set_markdown without a read rev sends no PATCH" "0" \
+  "$(wc -c < "$df_dir/body.txt" | tr -d ' ')"
+
+# A non-JSON response (proxy interstitial) is a generic failure, no traceback.
+rc=0; err="$(run_fmt azdo-workitem-with-description.json azdo-response-not-json.html \
+  azdo_set_markdown_description 7 "$md_desc_file" 2>&1 >/dev/null)" || rc=$?
+assert_eq "patch helper: non-JSON response exits 1" "1" "$rc"
+case "$err" in
+  *Traceback*) fail "patch helper: non-JSON response has no traceback" "$err" ;;
+  *"unparseable response"*) pass "patch helper: non-JSON response reports unparseable" ;;
+  *) fail "patch helper: non-JSON response names the problem" "$err" ;;
+esac
+
 if grep -q 's3cr3t' "$df_dir/argv.txt"; then
   fail "azdo_markdown_helpers_PatNotInArgv" "found the PAT in argv"
 else
