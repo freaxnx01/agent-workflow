@@ -361,7 +361,6 @@ line, or one that names files only in its step prose, makes the whole plan
 unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
 writing-plans this rule explicitly.
 
-
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -804,7 +803,6 @@ line, or one that names files only in its step prose, makes the whole plan
 `unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
 unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
 writing-plans this rule explicitly.
-
 
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
