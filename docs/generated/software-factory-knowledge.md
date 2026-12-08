@@ -738,7 +738,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@929c7ed)
+# FILE: agent-workflow/docs/DECISIONS.md (@c0691b9)
 
 # Architecture Decisions
 
@@ -1209,6 +1209,8 @@ completion before the envelope check, scoped to the self-fix-approved
 path specifically) is tracked as a follow-up: [#238](https://github.com/freaxnx01/agent-workflow/issues/238).
 
 **Resolved (2026-08-04):** A bounded wait — `gh pr checks --required --watch`, capped at 3 minutes via `continue-on-error: true` + the step's own `timeout-minutes` — now runs after a self-fix approve and before this envelope re-check, giving required checks on the fresh commit a real chance to finish. Gate 5's semantics are unchanged (pending still fails); the wait just buys the pending state more time to resolve before the decision is made. On timeout, execution falls through to the same envelope re-check and block path described above, unchanged. Scoped to the post-self-fix approve path only — the plain (non-self-fix) approve path is untouched.
+
+**Widened (2026-12-08):** The plain approve path raced too. On game-rhyflitzer the required `tests` check takes ~20 min while review finishes ~7 min after the PR opens, so every approve reached gate 5 with `tests` pending and the envelope never merged a PR. The wait now runs on every approve that reaches the envelope, via `scripts/wait-required-checks.sh`: it reads the required context names from the base branch (classic protection and rulesets) and waits until each is present and completed on the PR head, because a required job that `needs:` others has no check run yet and `gh pr checks --required --watch` returned at once. It waits up to 50 min on a GitHub-hosted gate runner (gate job cap raised to 65 min) and keeps the 3-min window on a self-hosted one, which may be the runner a required check needs. Gate 5's semantics are unchanged: the script never decides, a failed check ends the wait early, and on timeout the envelope fails gate 5 as before.
 
 ---
 
@@ -6283,7 +6285,7 @@ rejected for any other agent.
 5. Open the page and enter the token once with the 🔑 button.
 6. Click Enrich on one GitHub issue and check that a session card appears under Running.
 
-# FILE: bridge/docs/dispatch.md (@53ef9c5)
+# FILE: bridge/docs/dispatch.md (@df4658e)
 
 # bridge dispatch
 
@@ -6357,7 +6359,7 @@ An issue is eligible for dispatch if it passes these checks in order (this is th
 4. **Not parked** — The issue must not be labeled `parked` (the legacy spelling `🧊 parked` is still read). The agent-workflow pipeline parks an issue when it reaches its attempt cap; a parked issue is skipped until the label is removed by hand. Reason string: `parked`.
 5. **Not already dispatched** — The issue must not already carry the `ai-implement` label. This guards against re-labeling/re-commenting an issue on every tick when a prior dispatch failed without producing a PR (see "When a run fails" below) — the open-PR check alone can't catch that case, since no PR exists.
 6. **Implementation plan** — The body must contain an `## Implementation Plan` heading, matched by `(?im)^#{2,6}\s*implementation plan\s*$`: h2 to h6, case-insensitive, nothing after the title on that line. Reason string: `no implementation plan`.
-7. **No open PR** — The issue must not have an open pull request that closes it (detected by matching closing keywords in the PR body: "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"). A hand-written PR never consumes a dispatch slot.
+7. **No open PR** — The issue must not have an open pull request that closes it (detected by matching closing keywords in the PR body: "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved"). This holds for a hand-written PR too: an issue someone is fixing by hand is not dispatched on top. A hand-written PR does not hold a WIP slot, though (see "Caps").
 8. **Milestone membership** — If the repo has an open milestone with a due date, the issue must belong to that milestone. Undated milestones are treated as inactive (setting a due date is how the operator marks a milestone active for dispatch).
 
 The first failure reason is returned; dry-run uses this to explain every skip.
@@ -6394,6 +6396,8 @@ Four independent bounds limit dispatch, checked in this order:
 2. **Nightly cap** — Bounds unattended spend. Prevents a spike of dispatches with no human oversight. Default: 5 dispatches. It applies **only while the covering window has `budget_rung: false`** — during a rung window the budget itself is the bound, and applying both would refuse daytime work using the night's spent counter. The counter resets at the start of the covering window's own occurrence (for `18:00`–`07:00`, the 18:00 boundary), so a 02:00 retry still belongs to the evening that preceded it.
 3. **Global open-PR cap** — Limits the operator's review capacity across all repos. Default: 3 open agent PRs total. Once reached, no further dispatch until some close.
 4. **Per-repo WIP cap** — Prevents conflicting concurrent PRs in one repo by limiting open agent PRs per repo. Default: 1 per repo. Configured per-repo via overrides in `dispatch.json`. Example: `"overrides": {"quotes": 2}` allows 2 concurrent PRs in the `quotes` repo.
+
+An **open agent PR**, for both the global and the per-repo cap, is an open PR that closes one of the repo's open issues **and** was opened by a trusted pipeline identity — the logins in `BRIDGE_PIPELINE_BOTS`, the same list the attempt cap and the merge card use (unset means `github-actions[bot]` alone). A PR the operator wrote by hand never holds a slot, whatever its body says. A repo whose pipeline opens PRs under its own GitHub App must list that App's bot login (REST form, e.g. `freaxnx01-pipeline[bot]`), or its PRs do not count and the repo can get a second concurrent PR. An agent PR whose **required** checks (branch protection or ruleset) have concluded red does not hold a slot either: it stays open for review, but no longer blocks the rest of the night. A required check still running keeps the slot, as does a PR whose checks could not be read. This costs one GraphQL call per open agent PR per tick; the cockpit preview reads the same, so its badges match the tick.
 
 All four must pass before an issue is dispatched. Dry-run shows which bound (if any) caused a skip (the first one that was exceeded in the order above). An autonomous lane's candidates skip the nightly and global caps entirely (see "Autonomy lanes" below) but still respect a lane cap and the per-repo WIP cap.
 
