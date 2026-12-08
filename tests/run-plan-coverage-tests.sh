@@ -216,6 +216,34 @@ printf 'docs/notes/flicker.md\ntests/test_hideout.py\ngame.js\n' > "$T/changed-i
 out="$(grade "$T/body-inline.md" "$T/changed-inline-second.txt")"
 assert_eq "inline Files: every path on the line counts" "complete" "$(field "$out" coverage)"
 
+section "format: inline **Files:** line without a verb (game-rhyflitzer #449/#147 plans)"
+
+cat > "$T/body-bare.md" <<'EOF'
+## Implementation Plan
+
+### Task 1: String (TDD, node)
+
+**Files:** `strings.js`, `tests/debug.test.mjs`
+
+### Task 2: the main cut runs out too
+
+**Files:** `game.js` (import on line 6; `makeCut`, `game.js:899`), `tests/test_underpass.py` (new test)
+
+### Task 3: changelog
+
+**Files:** `CHANGELOG.md`
+EOF
+printf 'strings.js\ngame.js\nCHANGELOG.md\n' > "$T/changed-bare.txt"
+out="$(grade "$T/body-bare.md" "$T/changed-bare.txt")"
+assert_eq "bare Files lines grade complete" "complete" "$(field "$out" coverage)"
+printf 'strings.js\ngame.js\n' > "$T/changed-bare-partial.txt"
+out="$(grade "$T/body-bare.md" "$T/changed-bare-partial.txt")"
+assert_eq "bare Files: a missing task is still caught" "partial" "$(field "$out" coverage)"
+assert_eq "bare Files: names the missing task" "3" "$(field "$out" missing-tasks)"
+printf 'tests/test_underpass.py\nstrings.js\nCHANGELOG.md\n' > "$T/changed-bare-range.txt"
+out="$(grade "$T/body-bare.md" "$T/changed-bare-range.txt")"
+assert_eq "bare Files: a later path on the line counts" "complete" "$(field "$out" coverage)"
+
 section "per-task grading (#457 review)"
 
 cat > "$T/body-mixed.md" <<'EOF'
