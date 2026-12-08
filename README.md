@@ -1,8 +1,8 @@
 # agent-workflow
 
-The personal Issue→PR pipeline, end to end: the **CI side** that runs Claude Code
-in GitHub Actions, and the **operator console** — the user-level slash commands you
-drive it with.
+An Issue→PR pipeline, end to end: the **CI side** that runs Claude Code in
+GitHub Actions and opens a draft PR, and the **operator console** — the
+user-level slash commands you drive it with.
 
 Two halves, one repo (see [ADR-005](docs/DECISIONS.md)):
 
@@ -13,9 +13,28 @@ Two halves, one repo (see [ADR-005](docs/DECISIONS.md)):
 
 Design notes: [`docs/DESIGN.md`](docs/DESIGN.md) · decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md) · consumer onboarding: [`docs/CONSUMER-SETUP.md`](docs/CONSUMER-SETUP.md) · glossary: [`docs/glossary.md`](docs/glossary.md) · unattended enrich lane + kill switch: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md)
 
+## Getting started
+
+New machine, one line — it installs the console into `~/.claude/`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/freaxnx01/agent-workflow/main/setup/bootstrap.sh | bash
+```
+
+Then start a **new** Claude Code session: `/commands` should list the console.
+
+[**`docs/GETTING-STARTED.md`**](docs/GETTING-STARTED.md) has the rest — the
+[prerequisites](docs/GETTING-STARTED.md#prerequisites) and how to verify each,
+what the bootstrap does and where it clones to, and a first-hour walkthrough
+from onboarding a repo to reviewing the pipeline's first draft PR.
+
 ---
 
 ## Diagram
+
+The diagram below shows the owner's full setup; the components a new operator
+won't have are listed under
+[Owner-specific — skip these](docs/GETTING-STARTED.md#owner-specific--skip-these).
 
 Source of truth: [`docs/FACTORY-MAP.md`](docs/FACTORY-MAP.md). Use the pan/zoom
 controls in the top-right corner of the diagram to view it fullscreen, or open the
