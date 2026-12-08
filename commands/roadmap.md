@@ -358,11 +358,11 @@ resolve_azdo_context || { echo "not an Azure DevOps remote"; exit 1; }
 emoji in tag names (`TF401407`), so the GitHub and Forgejo spelling cannot exist
 here. See **ADR-016**; this is a per-forge difference, not a typo to "fix".
 
-**Write tags with `azdo_set_tags`, never with `--fields`.**
+**Write tags with `azdo_add_tag` / `azdo_remove_tag`, never with `--fields`.**
 `az boards work-item update --fields "System.Tags=..."` **appends** — successive
 calls accumulate — and an empty value is a silent **no-op**, so removing a tag is
-impossible through it. `azdo_set_tags` does a json-patch `replace`, which both
-shrinks and clears.
+impossible through it. Both helpers write through `azdo_set_tags`, a json-patch
+`replace`, which both shrinks and clears.
 
 Tags come back separated by a **semicolon *and* a space**, not a bare `;`.
 Splitting on `;` alone leaves leading whitespace on every tag after the first.
@@ -380,8 +380,10 @@ ORDER BY [System.CreatedDate] DESC" | tr '\n' ',' | sed 's/,$//') || rc=$?
 
 ### promote `<n>` to `<milestone>`
 
-Drop the `roadmap` tag with `azdo_set_tags` — reading the current tags and
-writing back the remainder, as `/parked`'s unpark does — then set the iteration:
+Drop the `roadmap` tag with `azdo_remove_tag "<n>" roadmap` — guarded by the
+revision it reads itself, as `/parked`'s unpark does — then set the iteration.
+Exit 64 means the item changed under us and nothing is echoed: re-run the
+command, and don't report from the echoed tag string in that case.
 
 ```bash
 az boards work-item update --id "<n>" --org "$(azdo_org_url)" \
@@ -396,9 +398,10 @@ than creating one implicitly.
 
 ### defer `<n>` "<reason>"
 
-Add `roadmap` to the existing tags via `azdo_set_tags`, post the reason with
-`--discussion`, then move the item to the project **root iteration**, this
-forge's `backlog`:
+Add `roadmap` to the existing tags via `azdo_add_tag "<n>" roadmap` — same
+guard; exit 64 means the item changed, so re-run it and don't report from the
+echoed tag string — post the reason with `--discussion`, then move the item to the
+project **root iteration**, this forge's `backlog`:
 
 ```bash
 az boards work-item update --id "<n>" --org "$(azdo_org_url)" \

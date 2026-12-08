@@ -22,8 +22,13 @@
 #   azdo_description_format <id>
 #                       echoes `markdown` or `html` — the stored format of the
 #                       item's System.Description
-#   azdo_set_markdown_description <id> <body-file>
-#                       writes System.Description as Markdown, echoes it back
+#   azdo_set_markdown_description <id> <body-file> [expected_rev]
+#                       writes System.Description as Markdown, echoes it back;
+#                       guarded by the revision it reads unless [expected_rev]
+#                       overrides it (exit 64 if the item has moved on)
+#   azdo_description_row <id>
+#                       echoes {"rev": N, "description": "..."} from ONE read, so
+#                       a caller can guard its write with the rev it composed from
 #   azdo_closed_states  echoes "'A','B'" — the project's closed state names
 #   azdo_wiql <query>   echoes matching work-item ids, one per line
 #   azdo_tag_adder <id> <tag>
@@ -32,9 +37,13 @@
 #   azdo_latest_rev <id>
 #                       echoes the highest revision number of the work item
 #   azdo_set_tags <id> <tags> [expected_rev]
-#   azdo_remove_tag <id> <tag> [expected_rev]
 #                       with [expected_rev] the write is conditional on that
-#                       revision (exit 64 if the item has moved on)
+#                       revision (exit 64 if the item has moved on); opt-in,
+#                       since this function has no read of its own
+#   azdo_add_tag <id> <tag> [expected_rev]
+#   azdo_remove_tag <id> <tag> [expected_rev]
+#                       guarded by the revision THEY READ unless [expected_rev]
+#                       overrides it (exit 64 if the item has moved on)
 #   azdo_editors_since_tag <id> <tag>
 #                       echoes the unique identities of every revision after
 #                       that addition, one per line (exit 64 if no revision has
@@ -42,7 +51,8 @@
 #
 # Exit codes:
 #   0  success, including a query that legitimately matched nothing
-#   1  error (the underlying az stderr is passed through)
+#   1  error (the underlying az stderr is passed through); for azdo_description_row
+#      also a response without `fields` or an integer `rev`
 #   2  meaning depends on the function:
 #        - azdo_wiql: the Area Path in the query does not exist (TF51011)
 #        - azdo_set_description, azdo_set_markdown_description,
@@ -50,9 +60,12 @@
 #          azdo_remove_tag, _azdo_edit_tags, azdo_tag_adder,
 #          azdo_editors_since_tag: a usage error (missing/malformed arguments)
 #   64 azdo_tag_adder, azdo_editors_since_tag: the tag is in no revision of the
-#      work item. azdo_set_tags, azdo_remove_tag, _azdo_edit_tags: a revision
-#      conflict (TestPatchOperationFailedException) when an expected revision
-#      is given.
+#      work item. azdo_set_tags (when given an expected revision), azdo_add_tag,
+#      azdo_remove_tag, _azdo_edit_tags, azdo_set_description,
+#      azdo_set_markdown_description: a revision conflict
+#      (TestPatchOperationFailedException) -- the item moved on since the
+#      revision the write guarded against. Never retried internally; the
+#      caller decides (#500).
 #
 # Callers must CAPTURE the status rather than calling bare. Sourcing this file
 # applies `set -e` to the caller (as detect-forge.sh already does), so a bare
@@ -305,7 +318,7 @@ for t in json.load(sys.stdin).get("value", []):
 }
 
 # azdo_fields <ids-csv>  echoes one JSON object per work item, one per line,
-# with keys: id, title, state, tags, iteration.
+# with keys: id, title, state, tags, iteration, rev.
 #
 # This second call is not optional. WIQL returns IDS ONLY -- the SELECTTed
 # columns come back as a `columns[]` description of the fields, not their
@@ -314,6 +327,11 @@ for t in json.load(sys.stdin).get("value", []):
 # System.Tags is ABSENT from the response when a work item has no tags: the key
 # is missing, not null and not an empty string. Defaulted here so callers never
 # have to remember.
+#
+# `rev` is the work item's revision number, taken from the batch response
+# (top-level, not under `fields`), NOT defaulted -- `null` when absent, so a
+# caller guarding a write can tell "no revision was read" from "revision 0"
+# (#500). _azdo_edit_tags refuses to write rather than guess.
 azdo_fields() {
   local ids="${1:?azdo_fields requires a comma-separated id list}"
   : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
@@ -338,6 +356,7 @@ for w in json.load(sys.stdin).get("value", []):
         "state":     f.get("System.State", ""),
         "tags":      f.get("System.Tags", ""),
         "iteration": f.get("System.IterationPath", ""),
+        "rev":       w.get("rev"),
     }))'
 }
 
@@ -434,6 +453,55 @@ azdo_active_pr_work_items() {
 # The PAT is passed via a curl config on stdin (`-K -`), never on the command
 # line, so it does not appear in `ps` output or a process listing.
 #
+# _azdo_patch_item <caller> <id> <json-patch-body>  PATCHes a work item.
+#
+# Shared by every write function so the json-patch `test`-on-/rev conflict
+# mapping lives in exactly one place (#500). <caller> names the function in
+# any error message, since this one is private and a caller-facing message
+# naming it would be confusing.
+#
+# The body goes to curl as a FILE (`--data-binary @`), not an argument: a
+# Markdown description runs to tens of kilobytes, and Linux caps a single argv
+# entry at 128 KiB (see azdo_create_markdown_item).
+#
+# Exit 0 (response JSON on stdout); 64 revision conflict (the leading `test`
+# op on /rev failed -- nothing was applied, nothing is echoed); 1 any other
+# failure (transport error, an unparseable response, or a response without
+# `fields`).
+#
+# The library never retries: the caller decides (#500).
+_azdo_patch_item() {
+  local caller="${1-}" id="${2-}" body="${3-}"
+  : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
+  local url out body_file
+  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
+
+  # Removed on both paths rather than with a `trap ... EXIT`: this file is
+  # SOURCED, so a trap here would replace the calling script's own.
+  body_file="$(mktemp)"
+  printf '%s' "$body" > "$body_file"
+  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
+    | curl -sS -K - \
+        -H 'Content-Type: application/json-patch+json' \
+        -X PATCH "$url" --data-binary "@$body_file") || { rm -f "$body_file"; return 1; }
+  rm -f "$body_file"
+  printf '%s' "$out" | python3 -c '
+import sys, json
+caller = sys.argv[1]
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.stderr.write("%s: unparseable response\n" % caller)
+    sys.exit(1)
+if d.get("typeKey") == "TestPatchOperationFailedException":
+    sys.stderr.write("%s: revision conflict: %s\n" % (caller, d.get("message", "")))
+    sys.exit(64)
+if "fields" not in d:
+    sys.stderr.write("%s: unexpected response: %s\n" % (caller, str(d)[:200]))
+    sys.exit(1)
+print(json.dumps(d))' "$caller"
+}
+
 # Exit codes: 0 replaced (tags echoed); 1 the request failed; 2 usage (including
 # a non-integer expected-rev, rejected before any request); 64 revision conflict.
 azdo_set_tags() {
@@ -445,9 +513,7 @@ azdo_set_tags() {
     echo "azdo_set_tags: expected revision must be an integer, got '$rev'" >&2
     return 2
   fi
-  local url body out
-  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
-
+  local body
   body=$(python3 -c '
 import json, sys
 ops = [{"op": "replace", "path": "/fields/System.Tags", "value": sys.argv[1]}]
@@ -455,20 +521,11 @@ if sys.argv[2]:
     ops.insert(0, {"op": "test", "path": "/rev", "value": int(sys.argv[2])})
 print(json.dumps(ops))' "$tags" "$rev")
 
-  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
-    | curl -sS -K - \
-        -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" -d "$body") || return 1
-
-  printf '%s' "$out" | python3 -c '
+  local resp
+  resp=$(_azdo_patch_item azdo_set_tags "$id" "$body") || return $?
+  printf '%s' "$resp" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-if d.get("typeKey") == "TestPatchOperationFailedException":
-    sys.stderr.write("azdo_set_tags: revision conflict: %s\n" % d.get("message", ""))
-    sys.exit(64)
-if "fields" not in d:
-    sys.stderr.write("azdo_set_tags: unexpected response: %s\n" % str(d)[:200])
-    sys.exit(1)
 tags = d["fields"].get("System.Tags", "")
 if not isinstance(tags, str):
     # Printed as a repr it would read to a caller as "no such tag".
@@ -510,7 +567,35 @@ if "fields" not in d:
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
-# azdo_set_description <id> <html>  writes System.Description, echoes it back.
+# azdo_description_row <id>  echoes {"rev": N, "description": "..."} -- ONE
+# read returning both, so a caller composing a body from the current
+# description can guard its write with the same revision it read (#500), the
+# way azdo_set_description and azdo_set_markdown_description do internally.
+# Public so a command doc doesn't have to reach past an underscore-prefixed
+# name to get (description, rev) together. Deliberately a separate
+# `az boards work-item show` call rather than reusing azdo_description, which
+# #498 edits independently -- duplicated for now, foldable once that lands.
+#
+# Exit 0; 1 on a read failure or a response without `fields` or an integer
+# `rev` -- the write must never fall back to an unguarded one.
+azdo_description_row() {
+  local id="${1:?azdo_description_row requires a work-item id}"
+  : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
+  az boards work-item show --id "$id" --org "$(azdo_org_url)" \
+      --output json --only-show-errors \
+  | python3 -c '
+import sys, json
+d = json.load(sys.stdin)
+rev = d.get("rev")
+if "fields" not in d or not isinstance(rev, int) or isinstance(rev, bool):
+    sys.stderr.write("azdo_description_row: unexpected response shape\n")
+    sys.exit(1)
+print(json.dumps({"rev": rev,
+                  "description": d["fields"].get("System.Description", "")}))'
+}
+
+# azdo_set_description <id> <html> [expected-rev]  writes System.Description,
+# echoes it back.
 #
 # WARNING -- the id is ORG-SCOPED. This PATCH goes to the same project-less URL
 # as azdo_set_tags, so the note above that function applies here in full --
@@ -532,43 +617,55 @@ sys.stdout.write(d["fields"].get("System.Description", ""))'
 # whole write path rests on it. The service does rewrite the stored markup
 # (`<p>x</p>` comes back `<p>x </p>`), so never compare a round trip with `==`.
 #
-# Exit 0 success, 1 read or write failure, 2 usage.
+# The write is guarded by a json-patch `test` on /rev (#500), taken from the
+# same read that chooses `add` vs `replace` unless [expected-rev] overrides it
+# -- the override is what lets a caller cover a read-compose-write window wider
+# than this function's own read (e.g. /enrich composing the body in between).
+# Live evidence that the op works and is atomic -- a stale rev is rejected and
+# the replace does NOT apply: docs/ai-notes/2026-10-08-azdo-writeback-live-run.md,
+# Step 5.
+#
+# Exit 0 success, 1 read or write failure (including a read without an integer
+# rev), 2 usage, 64 revision conflict (never retried; the caller decides).
 azdo_set_description() {
-  local id="${1-}" html="${2-}"
+  local id="${1-}" html="${2-}" rev="${3-}"
   if [[ -z "$id" || $# -lt 2 ]]; then
-    echo "usage: azdo_set_description <id> <html>" >&2
+    echo "usage: azdo_set_description <id> <html> [expected-rev]" >&2
+    return 2
+  fi
+  if [[ -n "$rev" && ! "$rev" =~ ^[0-9]+$ ]]; then
+    echo "azdo_set_description: expected revision must be an integer, got '$rev'" >&2
     return 2
   fi
   : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
 
-  local current rc=0
-  current="$(azdo_description "$id")" || rc=$?
-  if [[ $rc -ne 0 ]]; then
+  local row rc=0
+  row="$(azdo_description_row "$id")" || rc=$?
+  if [[ $rc -ne 0 || -z "$row" ]]; then
     echo "azdo_set_description: could not read work item $id — refusing to write" >&2
     return 1
   fi
 
+  local current read_rev
+  current=$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')
+  read_rev=$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')
+  [[ -n "$rev" ]] || rev="$read_rev"
+
   local op=add
   [[ -n "$current" ]] && op=replace
 
-  local url body out
-  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
+  local body
   body=$(python3 -c '
 import json, sys
-print(json.dumps([{"op": sys.argv[1], "path": "/fields/System.Description",
-                   "value": sys.argv[2]}]))' "$op" "$html")
+print(json.dumps([{"op": "test", "path": "/rev", "value": int(sys.argv[3])},
+                  {"op": sys.argv[1], "path": "/fields/System.Description",
+                   "value": sys.argv[2]}]))' "$op" "$html" "$rev")
 
-  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
-    | curl -sS -K - \
-        -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" -d "$body") || return 1
-
-  printf '%s' "$out" | python3 -c '
+  local resp
+  resp=$(_azdo_patch_item azdo_set_description "$id" "$body") || return $?
+  printf '%s' "$resp" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
-if "fields" not in d:
-    sys.stderr.write("azdo_set_description: unexpected response: %s\n" % str(d)[:200])
-    sys.exit(1)
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
@@ -620,8 +717,8 @@ fmt = (d.get("multilineFieldsFormat") or {}).get("System.Description") or "html"
 print(str(fmt).lower())'
 }
 
-# azdo_set_markdown_description <id> <body-file>  writes System.Description as
-# Markdown and echoes the stored value back (#683).
+# azdo_set_markdown_description <id> <body-file> [expected-rev]  writes
+# System.Description as Markdown and echoes the stored value back (#683).
 #
 # The counterpart of azdo_set_description for an item whose description format
 # is `markdown` -- ask azdo_description_format first, never guess. The body is
@@ -631,69 +728,69 @@ print(str(fmt).lower())'
 # in azdo_create_markdown_item. The format is a property of the item, and the
 # service rejects a format change sent on its own.
 #
-# The body comes from a FILE and the serialised patch goes to curl as a file,
-# for the reason spelled out on azdo_create_markdown_item: an enriched body runs
-# to tens of kilobytes and one argv entry cannot hold it.
+# The body is read from a FILE inside python and the serialised patch is
+# captured into a shell variable, never passed as a python argv entry -- for
+# the reason spelled out on azdo_create_markdown_item: an enriched body runs to
+# tens of kilobytes and one argv entry cannot hold it. _azdo_patch_item in turn
+# writes that variable to a file before handing it to curl, so the same limit
+# is never hit on that side either.
 #
 # The op is chosen from a read, exactly as azdo_set_description chooses it, and
 # a failed read refuses the write -- composing from an empty read would pick
-# `add`, which appends to the body it meant to replace. The PATCH URL is the
-# same org-scoped one azdo_set_description uses, so the warning on that function
-# about passing an id read back from the project you mean to touch applies here
-# in full.
+# `add`, which appends to the body it meant to replace. The write is guarded by
+# a json-patch `test` on /rev (#500), taken from that same read unless
+# [expected-rev] overrides it -- the override is what lets a caller cover a
+# read-compose-write window wider than this function's own read, exactly as it
+# does for azdo_set_description. The PATCH URL is the same org-scoped one
+# azdo_set_description uses, so the warning on that function about passing an
+# id read back from the project you mean to touch applies here in full.
 #
-# Exit 0 success, 1 read or write failure, 2 usage.
+# Exit 0 success, 1 read or write failure, 2 usage, 64 revision conflict
+# (never retried; the caller decides).
 azdo_set_markdown_description() {
-  local id="${1-}" body_file="${2-}"
+  local id="${1-}" body_file="${2-}" rev="${3-}"
   if [[ $# -lt 2 || -z "$id" || ! -r "$body_file" ]]; then
-    echo "usage: azdo_set_markdown_description <id> <body-file>" >&2
+    echo "usage: azdo_set_markdown_description <id> <body-file> [expected-rev]" >&2
+    return 2
+  fi
+  if [[ -n "$rev" && ! "$rev" =~ ^[0-9]+$ ]]; then
+    echo "azdo_set_markdown_description: expected revision must be an integer, got '$rev'" >&2
     return 2
   fi
   : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
 
-  local current rc=0
-  current="$(azdo_description "$id")" || rc=$?
-  if [[ $rc -ne 0 ]]; then
+  local row rc=0
+  row="$(azdo_description_row "$id")" || rc=$?
+  if [[ $rc -ne 0 || -z "$row" ]]; then
     echo "azdo_set_markdown_description: could not read work item $id — refusing to write" >&2
     return 1
   fi
 
+  local current read_rev
+  current=$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')
+  read_rev=$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')
+  [[ -n "$rev" ]] || rev="$read_rev"
+
   local op=add
   [[ -n "$current" ]] && op=replace
 
-  local url patch_file out
-  url="$(azdo_org_url)/_apis/wit/workitems/${id}?api-version=7.1"
-
-  # Removed on both paths rather than with a `trap ... EXIT`: this file is
-  # SOURCED, so a trap here would replace the calling script's own.
-  patch_file="$(mktemp)"
-  python3 -c '
+  local body
+  body=$(python3 -c '
 import json, sys
-op, path = sys.argv[1:3]
+op, rev, path = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(path, encoding="utf-8") as fh:
     description = fh.read()
 print(json.dumps([
+    {"op": "test", "path": "/rev", "value": int(rev)},
     {"op": op, "path": "/fields/System.Description", "value": description},
     {"op": "add", "path": "/multilineFieldsFormat/System.Description", "value": "Markdown"},
-]))' "$op" "$body_file" > "$patch_file" \
-    || { rm -f "$patch_file"; return 1; }
+]))' "$op" "$rev" "$body_file") || return 1
 
-  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
-    | curl -sS -K - \
-        -H 'Content-Type: application/json-patch+json' \
-        -X PATCH "$url" --data-binary "@$patch_file") || { rm -f "$patch_file"; return 1; }
-  rm -f "$patch_file"
-
-  printf '%s' "$out" | python3 -c '
+  local resp
+  resp=$(_azdo_patch_item azdo_set_markdown_description "$id" "$body") || return $?
+  printf '%s' "$resp" | python3 -c '
 import sys, json
-try:
-    d = json.load(sys.stdin)
-except ValueError:
-    sys.stderr.write("azdo_set_markdown_description: unparseable response\n")
-    sys.exit(1)
-if "fields" not in d:
-    sys.stderr.write("azdo_set_markdown_description: unexpected response: %s\n" % str(d)[:200])
-    sys.exit(1)
+d = json.load(sys.stdin)
 sys.stdout.write(d["fields"].get("System.Description", ""))'
 }
 
@@ -745,8 +842,13 @@ for c in comments:
 # The transform's status is checked explicitly: callers invoke with `||`, which
 # suppresses errexit here, and an empty `next` would clear every tag.
 #
-# [expected-rev] is passed to azdo_set_tags unchanged; exit codes are its (64 =
-# the item moved since that revision).
+# The guard is DEFAULT-ON (#500): without [expected-rev] the rev comes from this
+# same read, so a plain caller is covered too, not just one that remembered to
+# pass one. An explicit [expected-rev] wins over the read, which is what lets a
+# caller cover a read-compose-write window wider than this function's own read
+# (e.g. /enrich composing a description between reading it and writing it). A
+# read whose rev is missing or not an integer refuses the write (exit 1, no
+# PATCH) rather than falling back to an unguarded one.
 _azdo_edit_tags() {
   local id="${1-}" mode="${2-}" tag="${3-}" rev="${4-}"
   if [[ -z "$id" || -z "$mode" || -z "$tag" ]]; then
@@ -761,8 +863,8 @@ _azdo_edit_tags() {
     return 1
   fi
 
-  local next
-  next=$(printf '%s' "$row" | python3 -c '
+  local parsed next read_rev
+  parsed=$(printf '%s' "$row" | python3 -c '
 import sys, json
 row = json.loads(sys.stdin.readline())
 mode, tag = sys.argv[1], sys.argv[2]
@@ -772,19 +874,43 @@ if mode == "add":
         tags.append(tag)
 else:
     tags = [t for t in tags if t.lower() != tag.lower()]
-print("; ".join(tags))' "$mode" "$tag") || {
+rev = row.get("rev")
+print(json.dumps({
+    "rev": rev if isinstance(rev, int) and not isinstance(rev, bool) else None,
+    "tags": "; ".join(tags),
+}))' "$mode" "$tag") || {
     echo "_azdo_edit_tags: could not compute the new tag set for work item $id — refusing to write" >&2
     return 1
   }
+  # A single JSON object on one line, not two positional lines: a tag value
+  # containing a newline (a server-side oddity, but observed) would otherwise
+  # push part of the tag set onto a third line and silently drop it.
+  read_rev=$(printf '%s' "$parsed" | python3 -c 'import sys,json; r=json.load(sys.stdin)["rev"]; print(r if r is not None else "")') || {
+    echo "_azdo_edit_tags: could not read the revision for work item $id — refusing to write" >&2
+    return 1
+  }
+  next=$(printf '%s' "$parsed" | python3 -c 'import sys,json; print(json.load(sys.stdin)["tags"])') || {
+    echo "_azdo_edit_tags: could not read the new tag set for work item $id — refusing to write" >&2
+    return 1
+  }
+
+  if [[ -z "$rev" ]]; then
+    if [[ ! "$read_rev" =~ ^[0-9]+$ ]]; then
+      echo "_azdo_edit_tags: work item $id was read without a revision — refusing to write" >&2
+      return 1
+    fi
+    rev="$read_rev"
+  fi
 
   azdo_set_tags "$id" "$next" "$rev"
 }
 
-# azdo_add_tag <id> <tag>  adds one tag, preserving the rest.
-azdo_add_tag() { _azdo_edit_tags "${1-}" add "${2-}"; }
+# azdo_add_tag <id> <tag> [expected-rev]  adds one tag, preserving the rest;
+# guarded by the rev it read unless [expected-rev] is given (exit 64 if stale).
+azdo_add_tag() { _azdo_edit_tags "${1-}" add "${2-}" "${3-}"; }
 
 # azdo_remove_tag <id> <tag> [expected-rev]  removes one tag, preserving the rest;
-# with [expected-rev] the write is conditional on that revision (exit 64 if stale).
+# guarded by the rev it read unless [expected-rev] is given (exit 64 if stale).
 azdo_remove_tag() { _azdo_edit_tags "${1-}" remove "${2-}" "${3-}"; }
 
 # azdo_latest_rev <id>  echoes the highest revision number of the work item.
