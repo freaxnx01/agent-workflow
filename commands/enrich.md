@@ -999,6 +999,7 @@ fmt="$(azdo_description_format "$ISSUE")" || {
     rc=0; azdo_remove_tag "$ISSUE" enrichment-ongoing >/dev/null || rc=$?
     [[ $rc -eq 64 ]] || break
   done
+  [[ $rc -eq 0 ]] || echo "could not release the enrichment lock — it may still be held and has to be removed by hand"
   echo "format read failed — not writing"; exit 1
 }
 ```
@@ -1026,7 +1027,8 @@ azdo_set_markdown_description "$ISSUE" "$BODY_FILE" "$rev"
 `azdo_set_markdown_description`'s expected-rev — covering the whole
 read-compose-write window, not just the write itself, the same way the HTML
 branch below does. Exit 64 means someone edited the item after that read.
-Stop and report it — re-read and re-compose; never retry the same body.
+Stop and report it — re-read and re-compose; never retry the same body. If you
+stop, release the enrichment lock with the bounded release loop shown below.
 
 `azdo_set_markdown_description` prints the stored description; assert that the
 read-back contains all three headings. Azure DevOps long-text fields hold far
@@ -1066,7 +1068,8 @@ Azure DevOps sanitizes stored HTML.
 `azdo_set_description`'s expected-rev — covering the whole read-compose-write
 window above, not just the write itself. Exit 64 means someone edited the item
 after that read (even a comment counts: it bumps `rev`). Stop and report it —
-re-read and re-compose; never retry the same body.
+re-read and re-compose; never retry the same body. If you stop, release the
+enrichment lock with the bounded release loop shown below.
 
 **Release the lock.** Retry on a revision conflict rather than giving up, per
 the guidance above:
