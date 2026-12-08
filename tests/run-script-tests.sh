@@ -1862,6 +1862,21 @@ for step in 'Wait for required checks' 'Check merge envelope'; do
     "'$step' reads checks with the App token, falling back to github.token (#482)"
 done
 
+# Envelope wait: every approve that reaches the envelope waits for required
+# checks (not only post self-fix), never fails the job, and the gate job's cap
+# leaves room for the 50-minute wait on a GitHub-hosted runner only.
+wait_block="$(awk -v s="      - name: Wait for required checks" 'index($0,s)==1{on=1;next} on&&/^      - name: /{on=0} on' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wait_block" 'scripts/wait-required-checks.sh' \
+  "envelope wait runs wait-required-checks.sh"
+assert_not_contains "$wait_block" 'iterations-used' \
+  "envelope wait is not limited to the post-self-fix path"
+assert_contains "$wait_block" 'continue-on-error: true' "envelope wait never fails the job"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$wait_block" "runner.environment == 'github-hosted' && '3000' || '180'" \
+  "envelope wait is 50 min on GitHub-hosted runners, 3 min on self-hosted"
+gate_cap="$(awk '/^  ai_review_ai_merge_gate:/{on=1} on&&/^    timeout-minutes:/{print $2; exit}' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_equals "$gate_cap" "65" "AI-merge gate job cap leaves room for the 50-min wait"
+
 # #474: wiring — both review jobs give the self-fix step a step-level timeout
 # and keep it non-fatal, both job caps leave room for it, and both blocked
 # steps receive the self-fix outcome.
