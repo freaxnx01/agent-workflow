@@ -127,6 +127,18 @@ assert_eq "present tags come through" "alpha; beta; unparked" \
   "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | tail -1 \
      | python3 -c 'import sys,json; print(json.loads(sys.stdin.readline())["tags"])')"
 
+assert_eq "azdo_fields emits the item's rev" "7" \
+  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | tail -1 \
+     | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["rev"])')"
+
+# rev is NOT defaulted: item 1 carries no `rev` in the batch response, and the
+# contract (see azdo_fields's own comment) is that this comes through as JSON
+# null -- distinguishable from "no revision" spelled as "" or 0 -- so a caller
+# guarding a write can tell the two apart.
+assert_eq "azdo_fields leaves rev null (not \"\" or 0) when the batch omits it" "None" \
+  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | head -1 \
+     | python3 -c 'import sys,json; print(json.loads(sys.stdin.readline())["rev"])')"
+
 section "azdo_areas / azdo_iterations — children[] and the null case"
 
 # The response is a SINGLE OBJECT, so a top-level [] query silently returns
@@ -331,14 +343,15 @@ else
   pass "set_description sends no PATCH for an unreadable item"
 fi
 
-# Review Focus 2 — the op is chosen from the read, never fixed.
+# Review Focus 2 — the op is chosen from the read, never fixed. The test op on
+# /rev now leads the body (#500), so the add/replace op is LAST.
 rm -f "$sd_dir/body.txt"
 run_desc azdo-workitem-with-description.json azdo-set-description-stored.json \
   azdo_set_description 5 '<p>new</p>' >/dev/null
 assert_eq "an existing description is REPLACED" "replace" \
   "$(python3 -c '
 import json,sys
-print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["op"])' "$sd_dir/body.txt")"
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[-1]["op"])' "$sd_dir/body.txt")"
 
 rm -f "$sd_dir/body.txt"
 run_desc azdo-workitem-no-description.json azdo-set-description-stored.json \
@@ -346,7 +359,54 @@ run_desc azdo-workitem-no-description.json azdo-set-description-stored.json \
 assert_eq "an absent description is ADDead" "add" \
   "$(python3 -c '
 import json,sys
-print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["op"])' "$sd_dir/body.txt")"
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[-1]["op"])' "$sd_dir/body.txt")"
+
+# #500 -- the write leads with a json-patch `test` on /rev, taken from the same
+# read that chose add vs replace.
+rm -f "$sd_dir/body.txt"
+run_desc azdo-workitem-with-description.json azdo-set-description-stored.json \
+  azdo_set_description 5 '<p>new</p>' >/dev/null
+assert_eq "set_description leads with a test on the rev it read" "test /rev 3" \
+  "$(python3 -c '
+import json,sys
+b = json.loads(open(sys.argv[1]).read().strip().splitlines()[0])
+print(b[0]["op"], b[0]["path"], b[0]["value"])' "$sd_dir/body.txt")"
+
+rm -f "$sd_dir/body.txt"
+run_desc azdo-workitem-with-description.json azdo-set-description-stored.json \
+  azdo_set_description 5 '<p>new</p>' 99 >/dev/null
+assert_eq "set_description: an explicit rev wins" "99" \
+  "$(python3 -c '
+import json,sys
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["value"])' "$sd_dir/body.txt")"
+
+rm -f "$sd_dir/argv.txt"
+rc=0; out=$(run_desc azdo-workitem-with-description.json azdo-set-tags-rev-conflict.json \
+  azdo_set_description 5 '<p>new</p>' 2>/dev/null) || rc=$?
+assert_eq "set_description lost race exits 64" "64" "$rc"
+assert_eq "set_description lost race prints nothing" "" "$out"
+assert_eq "set_description lost race is not retried" "1" "$(wc -l < "$sd_dir/argv.txt" | tr -d ' ')"
+
+# A read without an integer rev refuses the write (exit 1, no PATCH).
+printf '{"id": 5, "fields": {"System.Id": 5}}' > "$sd_dir/no-rev.json"
+rm -f "$sd_dir/body.txt"
+rc=0
+# shellcheck disable=SC2030,SC2031
+(
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$sd_dir/no-rev.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-description-stored.json" \
+         CURL_MOCK_BODY_LOG="$sd_dir/body.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_set_description 5 '<p>new</p>' >/dev/null 2>&1
+) || rc=$?
+assert_eq "set_description: a read without a rev refuses the write" "1" "$rc"
+if [[ -s "$sd_dir/body.txt" ]]; then
+  fail "set_description: no PATCH without a rev" "a request body was recorded"
+else
+  pass "set_description: no PATCH without a rev"
+fi
 
 # Review Focus 1 — a failed read must not become a write.
 rm -f "$sd_dir/body.txt"
@@ -432,7 +492,14 @@ run_tag() {
 sent_value() {
   python3 -c '
 import json,sys
-print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[0]["value"])' "$tg_dir/body.txt"
+print(json.loads(open(sys.argv[1]).read().strip().splitlines()[0])[-1]["value"])' "$tg_dir/body.txt"
+}
+
+sent_test_op() {
+  python3 -c '
+import json,sys
+b = json.loads(open(sys.argv[1]).read().strip().splitlines()[0])
+print(b[0]["op"], b[0]["path"], b[0]["value"])' "$tg_dir/body.txt"
 }
 
 rm -f "$tg_dir/body.txt"
@@ -485,6 +552,105 @@ if [[ -s "$tg_dir/body.txt" ]]; then
 else
   pass "a failed tag transform sends no PATCH"
 fi
+
+# #500 -- the guard is DEFAULT-ON: without an explicit expected-rev the
+# function uses the rev it just read, so a plain caller is covered too.
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged.json azdo_add_tag 5 enrichment-ongoing >/dev/null
+assert_eq "add_tag leads with a test on the rev it read" "test /rev 12" "$(sent_test_op)"
+
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged.json azdo_remove_tag 5 roadmap >/dev/null
+assert_eq "remove_tag leads with a test on the rev it read" "test /rev 12" "$(sent_test_op)"
+
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged.json azdo_add_tag 5 enrichment-ongoing 99 >/dev/null
+assert_eq "an explicit expected rev wins over the read" "test /rev 99" "$(sent_test_op)"
+
+rm -f "$tg_dir/body.txt"
+rc=0
+run_tag azdo-fields-no-rev.json azdo_add_tag 5 enrichment-ongoing >/dev/null 2>&1 || rc=$?
+assert_eq "a read without a rev refuses the write" "1" "$rc"
+if [[ -s "$tg_dir/body.txt" ]]; then
+  fail "a read without a rev sends no PATCH" "a request body was recorded"
+else
+  pass "a read without a rev sends no PATCH"
+fi
+
+# A failing python3 extraction of the new tag set must refuse the write, not
+# PATCH an empty set (which would clear every tag). The shim fails only the
+# extraction of "tags" from the parsed JSON; every other python3 call is real.
+py_dir="$(mktemp -d)"
+real_py="$(command -v python3)"
+cat > "$py_dir/python3" <<PYEOF
+#!/usr/bin/env bash
+if [[ "\${2-}" == *'json.load(sys.stdin)["tags"]'* ]]; then exit 1; fi
+exec "$real_py" "\$@"
+PYEOF
+chmod +x "$py_dir/python3"
+rm -f "$tg_dir/body.txt"
+rc=0; (
+  # shellcheck disable=SC2030,SC2031
+  export PATH="$py_dir:$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-fields-tagged.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-tags-replaced.json" \
+         CURL_MOCK_BODY_LOG="$tg_dir/body.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_remove_tag 5 enrichment-ongoing >/dev/null 2>&1
+) || rc=$?
+assert_eq "a failed tag-set extraction exits 1" "1" "$rc"
+if [[ -s "$tg_dir/body.txt" ]]; then
+  fail "a failed tag-set extraction sends no PATCH" "a request body was recorded"
+else
+  pass "a failed tag-set extraction sends no PATCH"
+fi
+rm -rf "$py_dir"
+
+# Lost race: the server answers with the conflict; the library reports 64, no retry.
+rm -f "$tg_dir/body.txt" "$tg_dir/argv.txt"
+rc=0; out=$(
+  # shellcheck disable=SC2030,SC2031
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-fields-tagged.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-tags-rev-conflict.json" \
+         CURL_MOCK_BODY_LOG="$tg_dir/body.txt" CURL_MOCK_LOG="$tg_dir/argv.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_add_tag 5 enrichment-ongoing 2>/dev/null
+) || rc=$?
+assert_eq "add_tag lost race exits 64" "64" "$rc"
+assert_eq "add_tag lost race prints nothing" "" "$out"
+assert_eq "add_tag lost race is not retried" "1" "$(wc -l < "$tg_dir/argv.txt" | tr -d ' ')"
+
+# Same lost-race path, but for the RELEASE call: azdo_remove_tag is what the
+# enrichment lock release goes through, and it must behave identically to
+# azdo_add_tag's default-on guard rather than falling back to an unguarded
+# write.
+rm -f "$tg_dir/body.txt" "$tg_dir/argv.txt"
+rc=0; out=$(
+  # shellcheck disable=SC2030,SC2031
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-fields-tagged.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-tags-rev-conflict.json" \
+         CURL_MOCK_BODY_LOG="$tg_dir/body.txt" CURL_MOCK_LOG="$tg_dir/argv.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_remove_tag 5 roadmap 2>/dev/null
+) || rc=$?
+assert_eq "remove_tag lost race exits 64" "64" "$rc"
+assert_eq "remove_tag lost race prints nothing" "" "$out"
+assert_eq "remove_tag lost race is not retried" "1" "$(wc -l < "$tg_dir/argv.txt" | tr -d ' ')"
+
+# A tag value with a newline inside it (seen in the wild) must survive the
+# read-modify-write whole: the transform used to hand back the new revision
+# and the new tag set as two positional lines, split with `sed -n Np`, so a
+# newline embedded in the tag value pushed part of the set onto a THIRD line
+# and that line was silently dropped.
+rm -f "$tg_dir/body.txt"
+run_tag azdo-fields-tagged-multiline.json azdo_add_tag 5 enrichment-ongoing >/dev/null
+assert_eq "a newline inside a tag value does not truncate the write" \
+  "$(printf 'parked\nroadmap; enrichment-ongoing')" "$(sent_value)"
 
 # The usage line names what a caller actually types, not the private helper.
 usage_err="$(run_tag azdo-fields-tagged.json azdo_add_tag 5 2>&1 >/dev/null || true)"
@@ -882,6 +1048,64 @@ assert_eq "azdo_set_markdown_description_UsageUnreadableFile" "2" \
   "$( rc=0; run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
        azdo_set_markdown_description 7 "$df_dir/nope.md" >/dev/null 2>&1 || rc=$?
      printf '%s' "$rc" )"
+
+# #500 -- the Markdown write is guarded exactly like azdo_set_description.
+first_op() {
+  python3 -c '
+import json, sys
+b = json.loads(open(sys.argv[1]).read().strip().splitlines()[-1])
+print(b[0]["op"], b[0]["path"], b[0]["value"])' "$df_dir/body.txt"
+}
+: > "$df_dir/body.txt"
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" >/dev/null
+assert_eq "set_markdown leads with a test on the rev it read" "test /rev 3" "$(first_op)"
+
+: > "$df_dir/body.txt"
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" 99 >/dev/null
+assert_eq "set_markdown: an explicit rev wins" "test /rev 99" "$(first_op)"
+
+: > "$df_dir/argv.txt"
+rc=0; out="$(run_fmt azdo-workitem-with-description.json azdo-set-tags-rev-conflict.json \
+  azdo_set_markdown_description 7 "$md_desc_file" 2>/dev/null)" || rc=$?
+assert_eq "set_markdown lost race exits 64" "64" "$rc"
+assert_eq "set_markdown lost race prints nothing" "" "$out"
+assert_eq "set_markdown lost race is not retried" "1" \
+  "$(wc -l < "$df_dir/argv.txt" | tr -d ' ')"
+
+rc=0
+run_fmt azdo-workitem-with-description.json azdo-set-markdown-description-stored.json \
+  azdo_set_markdown_description 7 "$md_desc_file" abc >/dev/null 2>&1 || rc=$?
+assert_eq "set_markdown rejects a non-integer expected rev" "2" "$rc"
+
+# A read without an integer rev refuses the write.
+printf '{"id": 7, "fields": {"System.Id": 7}}' > "$df_dir/no-rev.json"
+: > "$df_dir/body.txt"
+rc=0
+# shellcheck disable=SC2030,SC2031
+(
+  export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$df_dir/no-rev.json" \
+         CURL_MOCK_FIXTURE="$FIXTURES/azdo-set-markdown-description-stored.json" \
+         CURL_MOCK_BODY_LOG="$df_dir/body.txt" \
+         AZDO_ORG=contoso AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+         AZURE_DEVOPS_EXT_PAT=not-a-real-token
+  # shellcheck disable=SC1090
+  source "$LIB"; azdo_set_markdown_description 7 "$md_desc_file" >/dev/null 2>&1
+) || rc=$?
+assert_eq "set_markdown without a read rev refuses (exit 1)" "1" "$rc"
+assert_eq "set_markdown without a read rev sends no PATCH" "0" \
+  "$(wc -c < "$df_dir/body.txt" | tr -d ' ')"
+
+# A non-JSON response (proxy interstitial) is a generic failure, no traceback.
+rc=0; err="$(run_fmt azdo-workitem-with-description.json azdo-response-not-json.html \
+  azdo_set_markdown_description 7 "$md_desc_file" 2>&1 >/dev/null)" || rc=$?
+assert_eq "patch helper: non-JSON response exits 1" "1" "$rc"
+case "$err" in
+  *Traceback*) fail "patch helper: non-JSON response has no traceback" "$err" ;;
+  *"unparseable response"*) pass "patch helper: non-JSON response reports unparseable" ;;
+  *) fail "patch helper: non-JSON response names the problem" "$err" ;;
+esac
 
 if grep -q 's3cr3t' "$df_dir/argv.txt"; then
   fail "azdo_markdown_helpers_PatNotInArgv" "found the PAT in argv"

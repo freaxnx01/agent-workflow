@@ -1,1 +1,1 @@
-{"count": 1, "value": [{"id": 5, "fields": {"System.Id": 5, "System.Title": "write probe", "System.State": "New", "System.Tags": "parked; roadmap", "System.IterationPath": "MyProject"}}]}
+{"count": 1, "value": [{"id": 5, "rev": 12, "fields": {"System.Id": 5, "System.Title": "write probe", "System.State": "New", "System.Tags": "parked; roadmap", "System.IterationPath": "MyProject"}}]}
