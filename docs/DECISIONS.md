@@ -468,6 +468,8 @@ path specifically) is tracked as a follow-up: [#238](https://github.com/freaxnx0
 
 **Resolved (2026-08-04):** A bounded wait — `gh pr checks --required --watch`, capped at 3 minutes via `continue-on-error: true` + the step's own `timeout-minutes` — now runs after a self-fix approve and before this envelope re-check, giving required checks on the fresh commit a real chance to finish. Gate 5's semantics are unchanged (pending still fails); the wait just buys the pending state more time to resolve before the decision is made. On timeout, execution falls through to the same envelope re-check and block path described above, unchanged. Scoped to the post-self-fix approve path only — the plain (non-self-fix) approve path is untouched.
 
+**Widened (2026-12-08):** The plain approve path raced too. On game-rhyflitzer the required `tests` check takes ~20 min while review finishes ~7 min after the PR opens, so every approve reached gate 5 with `tests` pending and the envelope never merged a PR. The wait now runs on every approve that reaches the envelope, via `scripts/wait-required-checks.sh`: it reads the required context names from the base branch (classic protection and rulesets) and waits until each is present and completed on the PR head, because a required job that `needs:` others has no check run yet and `gh pr checks --required --watch` returned at once. It waits up to 50 min on a GitHub-hosted gate runner (gate job cap raised to 65 min) and keeps the 3-min window on a self-hosted one, which may be the runner a required check needs. Gate 5's semantics are unchanged: the script never decides, a failed check ends the wait early, and on timeout the envelope fails gate 5 as before.
+
 ---
 
 ## ADR-003 — Issue-chain dispatch on auto-merge (2026-05-24)
