@@ -74,7 +74,7 @@ assert_before() {
 # assert_contains <name> <text> <fixed-string>
 assert_contains() {
   local name="$1" text="$2" needle="$3"
-  if printf '%s\n' "$text" | grep -qF -- "$needle"; then
+  if grep -qF -- "$needle" <<< "$text"; then
     pass "$name"
   else
     fail "$name" "expected to find: $needle"
@@ -125,13 +125,37 @@ assert_before "Forgejo Step 6 strips before the write" "$fj_step6" \
 section "enrich.md — Azure DevOps"
 
 assert_contains "ADO block sources the strip library" "$azdo" 'enrich-body.sh'
-assert_before "ADO read guard precedes the strip" "$azdo" \
-  'orig="\$\(azdo_description.*\|\| \{' 'enrich_body_strip_html'
-# shellcheck disable=SC2016  # the regexes are the doc's literal text, not expansions
-assert_before "ADO strip precedes the write" "$azdo" \
-  'enrich_body_strip_html' 'azdo_set_description "\$ISSUE"'
+# The HTML branch only: the Markdown branch above it has its own guarded read,
+# and matching that one would hide a missing guard on the HTML path.
+azdo_html="$(slice "$azdo" '^\*\*HTML item' '^\*\*Release the lock')"
+[[ -n "$azdo_html" ]] \
+  || { printf 'could not slice the Azure DevOps HTML branch of %s\n' "$ENRICH" >&2; exit 1; }
 
-if printf '%s\n' "$azdo" | grep -E -- 'enrich_body_strip_html' | grep -qF -- '|| {'; then
+# The read is ONE call returning description + rev, guarded so a failed read stops
+# before anything is written; orig and rev are then taken from that one row.
+# shellcheck disable=SC2016  # the regexes are the doc's literal text, not expansions
+assert_before "ADO read guard precedes the strip" "$azdo_html" \
+  'row="\$\(azdo_description_row "\$ISSUE"\)" \|\| \{' 'enrich_body_strip_html'
+# shellcheck disable=SC2016
+assert_before "ADO orig is extracted from the row before the strip" "$azdo_html" \
+  'orig="\$\(printf .%s. "\$row"' 'enrich_body_strip_html'
+# shellcheck disable=SC2016
+assert_before "ADO rev is extracted from the same row before the strip" "$azdo_html" \
+  'rev="\$\(printf .%s. "\$row"' 'enrich_body_strip_html'
+# shellcheck disable=SC2016  # the regexes are the doc's literal text, not expansions
+assert_before "ADO strip precedes the write" "$azdo_html" \
+  'enrich_body_strip_html' 'azdo_set_description "\$ISSUE"'
+# The strip takes "$orig" only; piping the row (or a fresh read) into it would
+# lose the guard or desynchronise rev from the stripped content.
+# shellcheck disable=SC2016  # the needles are the doc's literal text, not expansions
+assert_contains "ADO strip is fed from orig" "$azdo_html" \
+  'orig="$(printf '"'%s'"' "$orig" | enrich_body_strip_html)"'
+# shellcheck disable=SC2016
+assert_contains "ADO write passes the rev from the same read" "$azdo_html" \
+  'code.</p>" "$rev"'
+
+strip_lines="$(grep -E -- 'enrich_body_strip_html' <<< "$azdo" || true)"
+if grep -qF -- '|| {' <<< "$strip_lines"; then
   pass "ADO strip is guarded"
 else
   fail "ADO strip is guarded" "no 'enrich_body_strip_html ... || {' line"
@@ -139,7 +163,7 @@ fi
 
 # A pipeline would take the filter's exit status, so a failed read would compose
 # an empty description and the write would destroy the stored body.
-if printf '%s\n' "$azdo" | grep -qE -- 'azdo_description[^|]*\|[^|]'; then
+if grep -qE -- 'azdo_description[^|]*\|[^|]' <<< "$azdo"; then
   fail "ADO strip is not piped off the read" \
     "found an azdo_description pipeline — read and strip must be separate statements"
 else
@@ -171,7 +195,7 @@ assert_contains "Forgejo issue phase strips" "$ph_fj_issue" 'enrich_body_strip_m
 for forge in GitHub Forgejo; do
   if [[ $forge == GitHub ]]; then text="$ph_gh_issue"; else text="$ph_fj_issue"; fi
   assert_contains "$forge issue phase reads through the guarded fetch" "$text" 'kept-body.md'
-  if printf '%s\n' "$text" | grep -qiE 'pipe[[:space:]]+the[[:space:]]+re-read'; then
+  if grep -qiE 'pipe[[:space:]]+the[[:space:]]+re-read' <<< "$text"; then
     fail "$forge issue phase does not invite piping the read" "found 'pipe the re-read'"
   else
     pass "$forge issue phase does not invite piping the read"
