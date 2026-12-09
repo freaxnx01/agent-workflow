@@ -3496,7 +3496,7 @@ Before any `game-*` repo is allowlisted it needs re-onboarding with
 pinned at `@v2` with a deprecated `pre-preview: true` and a stub still named
 `name: Claude` / `jobs: claude`. Tracked under freaxnx01/bridge#218.
 
-# FILE: agent-workflow/docs/ALARMS.md (@a829f6c)
+# FILE: agent-workflow/docs/ALARMS.md (@3176fe1)
 
 # Pipeline alarms — what pauses the pipeline, and how to resume it
 
@@ -3567,17 +3567,24 @@ REPO=<owner>/<repo> bash scripts/pipeline-resume.sh
 sent while the alarm is still open is stopped by the gate.
 
 The script re-dispatches the **open issues labelled `ai:paused`**. For each one
-it removes the label **first** and dispatches second, so an issue that is in
-flight is never still on the list a later resume reads (#536). If the label
-cannot be removed, the issue is not dispatched this time and the script says
-so — run it again. If the dispatch fails, the label is put back, so running the
-script again retries it; if even that fails, the script names the issue so it
-can be re-dispatched by hand. One that lost its `ai-implement` label in the
-meantime is not dispatched and only loses `ai:paused`. Closing the alarm by
-hand first is fine — the script still finds the labelled issues. Nothing is
-dispatched with `-f attempt=`, so each one runs as attempt 1 on the default
-agent — a paused run did no work, and nothing was learned that would justify
-escalating the next one.
+it removes `ai:paused` **first**, then removes `ai-implement` and adds it again:
+the `labeled` event starts the run, the one trigger every consumer stub has
+(#684). So an issue that is in flight is never still on the list a later resume
+reads (#536). If `ai:paused` cannot be removed, the issue is not dispatched this
+time and the script says so. If the re-label fails, `ai:paused` is put back; if
+`ai-implement` is then missing, re-add it by hand. One that lost its
+`ai-implement` label in the meantime is not dispatched and only loses
+`ai:paused`. Closing the alarm by hand first is fine — the script still finds
+the labelled issues. A label event carries no attempt input, so each one runs
+as attempt 1 on the default agent — a paused run did no work, and nothing was
+learned that would justify escalating the next one.
+
+If any issue could not be re-dispatched, the script **reopens the alarm it
+closed**, names the issues and exits 1: the pause stays visible instead of a
+silent "resumed 0". Fix the cause and run it again.
+
+Run it with a login or PAT, not a workflow's default `GITHUB_TOKEN`: events
+caused by that token start no runs, so the re-label would do nothing.
 
 ### The manual switch
 
