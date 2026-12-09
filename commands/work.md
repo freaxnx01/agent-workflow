@@ -88,11 +88,12 @@ az boards work-item show --id <id> --org "$(azdo_org_url)" \
 **One thing this command does on GitHub that it cannot do here — say so plainly
 rather than half-doing it:**
 
-- **No pipeline dispatch.** agent-workflow's pipeline is GitHub-only (ADR-017),
-  so there is no `ai-implement` label to apply and no draft PR to wait on.
-  `/enrich` can now write acceptance criteria and plan pointers onto the work
-  item (ADR-017), but nothing here picks the item up afterwards, so this
-  command's Azure DevOps path stays local execution only.
+- **No pipeline dispatch from this command.** It never applies `ai-implement`
+  and has no draft PR to wait on, so its Azure DevOps path is local execution
+  only. `/enrich` writes acceptance criteria and plan pointers onto the work item
+  (ADR-017); where the Azure Pipeline is installed, tagging the item
+  `ai-implement` dispatches it separately (ADR-017, amended 2026-11-02). That is
+  a step for the user, not for this command.
 
 What does work end to end: read the item, write the spec and plan, implement,
 open a PR with `az repos pr create --work-items <id>` so the item is linked, and
