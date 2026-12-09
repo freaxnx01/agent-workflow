@@ -1,5 +1,29 @@
 # TODO
 
+## Session 2026-12-09 (Azure DevOps cutover of a work repo) — cutover done; six template/driver gaps to file
+
+A consumer repo was moved from GitHub to Azure DevOps using `docs/AZDO-CUTOVER.md`.
+The run is finished; these gaps in agent-workflow's ADO templates and driver came up
+and are not yet filed as issues. File each one without work org, repo or host names
+(leak-grep first, see the private term list).
+
+- [ ] **Template default webhook name is org-wide.** The default `aiImplementHook`
+      collides as soon as a second repo in the same org uses it, and the driver has no
+      area-path check to tell the runs apart. Make the name per repo, add an area check.
+- [ ] **Webhook trigger not registered if the YAML lands first.** If the pipeline YAML
+      reaches the default branch before its service connection exists, the webhook
+      trigger stays unregistered until another push. Document it in the cutover runbook or
+      order the steps so the connection exists first.
+- [ ] **Driver feed-restore config trips NU1507** under central package management with
+      warnings-as-errors, and the error text wrongly blames missing Feed Reader rights.
+- [ ] **Every tag change re-fires the hook**, so one tagging produces extra no-op
+      implement runs. Filter on the tag that was actually added.
+- [ ] **Empty `System.Tags` is ignored by ADO** — clearing tags needs a JSON-patch
+      `remove` op, not an empty `add`/`replace`.
+- [ ] **A GitHub→ADO mirror goes red once the target has a PR** (`refs/pull/*` cannot be
+      pruned). Scope the mirror push to `refs/heads/*` + `refs/tags/*` and limit `--prune`
+      to those.
+
 ## Session 2026-12-02 (#737 enrich-only autopilot) — shipped (PR #740), lane configured but not running
 
 Issue #737 merged as `940182a`. The issue covers the feature; below is only the host
