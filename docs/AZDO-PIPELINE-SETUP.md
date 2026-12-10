@@ -6,6 +6,8 @@ hash-verified agent version. Replace `<org>`, `<pool>`, `<project>`, `<name>`,
 `<volume>`, `<image>` and `<agent-host>` throughout. To move a repository that
 runs the GitHub pipeline today, follow the [cutover runbook](AZDO-CUTOVER.md),
 which orders these sections against the GitHub-side steps.
+For how issues, milestones, labels and PRs map between the two forges, see
+[GITHUB-VS-AZDO.md](GITHUB-VS-AZDO.md).
 
 ## 1. Build the image
 
