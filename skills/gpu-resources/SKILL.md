@@ -12,20 +12,26 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
 
 ## Background
 
-- **GPU browser (local sessions):** an always-on Chrome in a homelab container with a
-  CDP relay (Vega 11 iGPU). Its endpoint is `PW_CDP_ENDPOINT`, exported by direnv.
+- **GPU browsers (local sessions):** always-on Chromes in homelab containers with a CDP
+  relay. The main one (Vega 11 iGPU) is `PW_CDP_ENDPOINT`; a second (Intel UHD 600) is
+  `PW_CDP_ENDPOINT_FUTRO`; both exported by direnv and both have Uptime Kuma monitors.
+  Repos like game-rhyflitzer read a comma-separated fallback list `PW_CDP_FALLBACKS`
+  and switch to it when the primary is down, never to SwiftShader.
 - **Linux CI runners** (label `gpu-browser`, plus one per host): `gpu-cirrus` (Vega 11),
   `gpu-odroid` (Intel UHD), `gpu-futro` (UHD 600). Always on.
-- **Windows CI runners** (label `gpu-windows`): `gpu-desktop-1..3` on the maintainer's
-  desktop (RX 7700 XT). Online only while that PC is on.
+- **Windows CI runners** (labels `gpu-browser` + `gpu-windows`): `gpu-desktop-1..3` on
+  the maintainer's desktop (RX 7700 XT). Online only while that PC is on. They are
+  persistent and PR code is untrusted, so workflows route only `schedule` /
+  `workflow_dispatch` to them, never `pull_request` (game-rhyflitzer `tests.yml`).
 
 ## Guardrails
 
 - GitHub only through `direnv exec <public-root> gh ...` (the PAT lives in direnv; a
   plain `gh` uses a forbidden fallback login). On 401 / "Bad credentials": stop and
   report; never use another credential.
-- Read the endpoint with `direnv exec <public-root> printenv PW_CDP_ENDPOINT`. Never
-  print the IP into a repo file, issue, PR or chat reply: show it as `<endpoint>`.
+- Read the endpoints with `direnv exec <public-root> printenv PW_CDP_ENDPOINT
+  PW_CDP_FALLBACKS`. Never print an IP into a repo file, issue, PR or chat reply: show
+  them as `<endpoint>`, `<fallback-1>`, ...
 - Convert all times to Europe/Zurich (`TZ=Europe/Zurich date -d ...`).
 - Every probe is best effort: a failing probe is a table cell ("unreachable",
   "unknown"), not an abort.
@@ -34,7 +40,9 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
 
 ## What to collect
 
-1. **GPU browser.** `curl -s -m5 <endpoint>/json/version` gives reachable or not and
+1. **GPU browsers.** Probe `PW_CDP_ENDPOINT` plus every endpoint in `PW_CDP_FALLBACKS`
+   (split on commas, trim, dedupe), one table row each. If `PW_CDP_FALLBACKS` is empty
+   or unset, flag "no fallback configured". Per endpoint, `curl -s -m5 <endpoint>/json/version` gives reachable or not and
    the Chrome version. If reachable, use Playwright (`connect_over_cdp`, python3 with the
    user's Playwright install; not `-I`, isolated mode hides user site-packages) to open a page and read
    `WEBGL_debug_renderer_info` UNMASKED_RENDERER from a `webgl2` context on a canvas.
@@ -65,7 +73,7 @@ One table, a row per resource, then at most three lines of flags:
 
 | Resource | Kind | State | Detail |
 |---|---|---|---|
-| GPU browser | local CDP | up / unreachable | Chrome version, renderer (GPU or SOFTWARE), WebGPU: not checked |
+| GPU browser (primary / fallback N) | local CDP | up / unreachable | Chrome version, renderer (GPU or SOFTWARE), WebGPU: not checked |
 | gpu-cirrus-... | Linux runner | online, idle | labels |
 | last Tests run | nightly / PR | success / failure | date (Zurich), jobs per runner |
 
