@@ -215,10 +215,13 @@ The routing judgement itself is forge-independent — size, clarity, blast radiu
 whether acceptance criteria exist — so apply the same rubric the GitHub section
 uses. Two differences in the inputs:
 
-- **There is no `ai-implement` dispatch here.** agent-workflow's pipeline is
-  GitHub-only (ADR-017), so the "hand it to the pipeline" route is unavailable.
-  Recommend local execution instead, and say why rather than silently dropping
-  the option.
+- **`ai-implement` dispatch depends on the Azure Pipeline being installed.**
+  Tagging a work item `ai-implement` dispatches agent-workflow's pipeline where
+  that pipeline is set up (ADR-017, amended 2026-11-02; setup in
+  `docs/AZDO-PIPELINE-SETUP.md`). You cannot tell from here whether this project
+  has it, so offer the "hand it to the pipeline" route for an enriched item as
+  conditional on that, and recommend local execution otherwise. Say why rather
+  than silently dropping either option. Do not apply the tag before I confirm.
 - **Complexity signals come from the work-item *type*, not labels.** Azure DevOps
   has no `bug` / `chore` labels; it has `Bug`, `Task`, `Epic` types — and which
   of those exist is template-specific. Use `azdo_work_item_types` rather than
