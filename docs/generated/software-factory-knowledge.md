@@ -9,7 +9,7 @@
 > Each section starts with `# FILE: <repo>/<path> (@<sha>)`: the source file and
 > the last commit that touched it.
 
-# FILE: agent-workflow/README.md (@fb34b36)
+# FILE: agent-workflow/README.md (@82731ae)
 
 # agent-workflow
 
@@ -311,6 +311,7 @@ will only ever remove names listed there; a hand-written skill is never touched.
 skills/
   processing-test-feedback/SKILL.md   → /processing-test-feedback
   reclaim-memory/SKILL.md             → /reclaim-memory
+  gpu-resources/SKILL.md              → /gpu-resources
   retitle/SKILL.md                    → /retitle
 ```
 
@@ -3693,7 +3694,7 @@ An alarm raised before this change lists its issues only in its body. The
 resume no longer reads that list: add `ai:paused` to those issues by hand
 before running `pipeline-resume.sh`, or re-dispatch them by hand.
 
-# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@c842dbb)
+# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@49f97f1)
 
 # Azure DevOps Pipeline Agent Setup
 
@@ -3703,6 +3704,8 @@ hash-verified agent version. Replace `<org>`, `<pool>`, `<project>`, `<name>`,
 `<volume>`, `<image>` and `<agent-host>` throughout. To move a repository that
 runs the GitHub pipeline today, follow the [cutover runbook](AZDO-CUTOVER.md),
 which orders these sections against the GitHub-side steps.
+For how issues, milestones, labels and PRs map between the two forges, see
+[GITHUB-VS-AZDO.md](GITHUB-VS-AZDO.md).
 
 ## 1. Build the image
 
