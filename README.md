@@ -298,6 +298,7 @@ will only ever remove names listed there; a hand-written skill is never touched.
 skills/
   processing-test-feedback/SKILL.md   → /processing-test-feedback
   reclaim-memory/SKILL.md             → /reclaim-memory
+  gpu-resources/SKILL.md              → /gpu-resources
   retitle/SKILL.md                    → /retitle
 ```
 
