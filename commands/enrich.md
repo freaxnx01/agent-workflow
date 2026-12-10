@@ -1177,10 +1177,13 @@ done
 ```
 
 The lock comment stays as an audit trail. There is no readiness tag to clear —
-per ADR-017 nothing on this forge dispatches, so `/new` never applies one.
+on this forge the dispatch trigger is the `ai-implement` tag and nothing reads a
+readiness tag, so `/new` never applies one (ADR-017).
 
-**Do not claim the item is dispatchable.** There is no `ai-implement` here;
-report the paths and stop.
+**Do not apply `ai-implement`, and do not claim the item was dispatched.**
+Where the Azure Pipeline is installed an enriched item is dispatchable
+(ADR-017, amended 2026-11-02): report the paths, say the user can tag it
+`ai-implement` to dispatch it, and stop.
 
 ## Unknown host
 

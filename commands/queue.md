@@ -301,8 +301,9 @@ Resolve fields with `azdo_fields "$ids"` and show id, title, state, iteration an
 an in-flight marker. Order as the other forges do; the ordering rules are
 forge-independent.
 
-There is no `ai-implement` dispatch on this forge — the pipeline is GitHub-only —
-so report readiness, and don't offer to dispatch.
+Dispatch on this forge depends on the Azure Pipeline being installed: tagging a
+work item `ai-implement` triggers it (ADR-017, amended 2026-11-02). This command
+does not apply the tag, so report readiness, and don't offer to dispatch.
 
 ## Unknown host
 

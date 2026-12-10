@@ -295,8 +295,9 @@ and this create sets only Area Path and description, so the `backlog` fallback
 `/new` applies on GitHub and Forgejo does not apply to a work item.
 
 **Do not apply `needs-enrichment`.** That tag exists to gate GitHub's
-`/gh:implement`, and there is no pipeline dispatch on this forge (ADR-017), so it
-would signal a readiness state nothing here acts on.
+`/gh:implement`. On this forge the dispatch trigger is the `ai-implement` tag
+(ADR-017, amended 2026-11-02) and nothing reads `needs-enrichment`, so it would
+signal a readiness state nothing here acts on.
 
 ### Tags afterwards
 

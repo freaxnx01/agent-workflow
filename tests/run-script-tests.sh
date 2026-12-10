@@ -5346,6 +5346,14 @@ done
 assert_equals "$(grep -cm1 'ADR-017' "$ROOT/docs/DECISIONS.md" || true)" "1" \
   "the divergence is recorded as an ADR"
 
+# The "pipeline is GitHub-only" claim went stale with the ADR-017 amendment (#573, #616).
+for f in new.md route.md work.md enrich.md queue.md; do
+  assert_equals "$(grep -cE 'GitHub-only \(ADR-017\)|no pipeline dispatch on this forge|nothing on this forge dispatches|nothing here picks the item up|There is no .ai-implement. here|the pipeline is GitHub-only' "$ROOT/commands/$f" || true)" "0" \
+    "$f no longer says the pipeline is GitHub-only on Azure DevOps"
+  assert_equals "$([[ "$(grep -c 'ADR-017' "$ROOT/commands/$f")" -ge 1 ]] && echo yes || echo no)" "yes" \
+    "$f still cites ADR-017"
+done
+
 # --- summary ----------------------------------------------------------------
 
 END_TS="$(date +%s%N 2>/dev/null || date +%s)"
