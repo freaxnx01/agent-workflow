@@ -9,7 +9,7 @@
 > Each section starts with `# FILE: <repo>/<path> (@<sha>)`: the source file and
 > the last commit that touched it.
 
-# FILE: agent-workflow/README.md (@82731ae)
+# FILE: agent-workflow/README.md (@0bb842a)
 
 # agent-workflow
 
@@ -24,7 +24,7 @@ Two halves, one repo (see [ADR-005](docs/DECISIONS.md)):
 | **CI pipeline** | `.github/workflows/`, `.github/actions/`, `scripts/`, `gate-tests/` | Reusable workflows a consumer repo calls with a ~15-line stub, plus the quality gates and their self-tests |
 | **Operator console** | `commands/`, `skills/`, `hooks/`, `setup/` | 45 forge-agnostic slash commands, the user-level skills, and the `handoff-resume` hook — installed once into `~/.claude/` and available in every repo |
 
-Design notes: [`docs/DESIGN.md`](docs/DESIGN.md) · decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md) · consumer onboarding: [`docs/CONSUMER-SETUP.md`](docs/CONSUMER-SETUP.md) · glossary: [`docs/glossary.md`](docs/glossary.md) · unattended enrich lane + kill switch: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md)
+Design notes: [`docs/DESIGN.md`](docs/DESIGN.md) · decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md) · consumer onboarding: [`docs/CONSUMER-SETUP.md`](docs/CONSUMER-SETUP.md) · glossary: [`docs/glossary.md`](docs/glossary.md) · unattended enrich lane + kill switch: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md) · browser-game release on every push: [`docs/GAME-RELEASE.md`](docs/GAME-RELEASE.md)
 
 ## Getting started
 
@@ -7183,7 +7183,7 @@ bridge and the Claude Agents view are complementary, not overlapping. **bridge i
 | Replicating session transcript/interrupt in bridge | **No** — Agents view owns this |
 | More forges, more clone targets, multi-base improvements | **Yes** — pure local-first value |
 
-# FILE: ai-instructions/README.md (@5850ff4)
+# FILE: ai-instructions/README.md (@4e7f9d0)
 
 # AI Coding Agent Instructions
 
@@ -7316,7 +7316,7 @@ Idempotent: safe to run for first-time setup **or** to refresh an already-initia
 | `flutter` | `.ai/stacks/flutter.md` | Flutter / Dart |
 | `go` | `.ai/stacks/go.md` | Go (modules) · Cobra CLI · Bubble Tea / Bubbles / Lipgloss TUI · stdlib `net/http` ServeMux · `log/slog` · stdlib `testing` + hand-rolled fakes · `golangci-lint` · `govulncheck` · ldflags version injection |
 | `ci` | `.ai/stacks/ci.md` | Bash · GitHub Actions reusable workflows + composite actions · `actionlint` + `shellcheck` · `act` |
-| `browser-game` | `.ai/stacks/browser-game.md` | Vanilla HTML/CSS/JS browser games · static GitHub Pages · `<canvas>` + rAF game loop · manual-WebRTC P2P · git-tag + `version.js` versioning · git-cliff changelog · buildless (manual playtest gate) |
+| `browser-game` | `.ai/stacks/browser-game.md` | Vanilla HTML/CSS/JS browser games · static GitHub Pages · `<canvas>` + rAF game loop · manual-WebRTC P2P · release on every live push (`release.json` beta/stable, tag + `version.js` at deploy) · hand-written bilingual changelog + in-game release notes · buildless (manual playtest gate) |
 | `gdscript-godot` | `.ai/stacks/gdscript-godot.md` | Godot Engine 4.x · typed GDScript · scene/script pairing · Input Map actions · GUT for pure-logic tests · manual playtest gate · headless export CI |
 | `shell-scripts` | `.ai/stacks/shell-scripts.md` | Personal Bash/PowerShell automation script collections · no build step · Windows PowerShell 5.1 compatibility by default · shellcheck / PSScriptAnalyzer · Bats / Pester where logic justifies it |
 
