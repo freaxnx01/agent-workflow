@@ -206,7 +206,7 @@ cat > "$HEAD_MD" <<'EOF'
 
 ### Added
 
-- `2026-12-12 12:30` Die **Niederdorfstrasse** ist neu.
+- `2026-12-12 12:30` Die **Niederdorfstrasse** leuchtet.
   - en: The **Niederdorfstrasse** is new.
 
 - `2026-12-01 10:00` Eintrag A.
@@ -221,7 +221,7 @@ cat > "$HEAD_MD" <<'EOF'
 - `2026-09-01 08:00` Alter Eintrag D.
 EOF
 body="$(gr_release_body "$HEAD_MD" "$PREV")"
-assert_contains "$body" '- `2026-12-12 12:30` Die **Niederdorfstrasse** ist neu.' "gr_release_body_newEntry_included"
+assert_contains "$body" '- `2026-12-12 12:30` Die **Niederdorfstrasse** leuchtet.' "gr_release_body_newEntry_included"
 assert_contains "$body" '  - en: The **Niederdorfstrasse** is new.' "gr_release_body_enLine_kept"
 assert_contains "$body" '- `2026-12-11 09:00` Eintrag C ohne Englisch.' "gr_release_body_fixedEntry_included"
 assert_contains "$body" '### Added' "gr_release_body_addedHeading_kept"
@@ -262,7 +262,7 @@ cat > "$RELEASES" <<'EOF'
   {"tag_name":"sub-v0.9.0","draft":false,"published_at":"2026-12-10T08:00:00Z",
    "body":"- `2026-12-10 08:00` Andere Spiel."},
   {"tag_name":"v0.10.0","draft":false,"published_at":"2026-12-11T23:30:00Z",
-   "body":"### Added\n\n- `2026-12-12 00:20` Die **Brücke** ist neu.\n  - en: The **bridge** is new.\n\n… and 3 more entries: see [CHANGELOG.md](x)"},
+   "body":"### Added\n\n- `2026-12-12 00:20` Die **Brücke** leuchtet.\n  - en: The **bridge** is new.\n\n… and 3 more entries: see [CHANGELOG.md](x)"},
   {"tag_name":"v0.11.0","draft":true,"published_at":null,"body":"- `2026-12-12 13:00` Entwurf."}
 ]
 EOF
@@ -273,7 +273,7 @@ assert_eq "$(jq -r '.releases[0].version' <<< "$notes")" 0.10.0 "gr_notes_json_v
 assert_eq "$(jq -r '.releases[0].date' <<< "$notes")" 2026-12-12 "gr_notes_json_date_europeZurich"
 assert_eq "$(jq -r '.releases[0].entries | length' <<< "$notes")" 1 "gr_notes_json_moreLine_ignored"
 assert_eq "$(jq -r '.releases[0].entries[0].time' <<< "$notes")" "2026-12-12 00:20" "gr_notes_json_entry_time"
-assert_eq "$(jq -r '.releases[0].entries[0].de' <<< "$notes")" "Die **Brücke** ist neu." "gr_notes_json_entry_de"
+assert_eq "$(jq -r '.releases[0].entries[0].de' <<< "$notes")" "Die **Brücke** leuchtet." "gr_notes_json_entry_de"
 assert_eq "$(jq -r '.releases[0].entries[0].en' <<< "$notes")" "The **bridge** is new." "gr_notes_json_entry_en"
 assert_eq "$(jq -r '.releases[1].entries[0] | .de == .en' <<< "$notes")" true "gr_notes_json_legacyEntry_deEqualsEn"
 assert_eq "$(jq -r '.releases[1].entries[0].de' <<< "$notes")" "Alter Eintrag." "gr_notes_json_crlf_stripped"
