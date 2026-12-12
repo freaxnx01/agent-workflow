@@ -8,6 +8,8 @@
 #
 # Usage: tests/run-game-release-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.
+# Changelog fixtures carry literal backticks in single quotes on purpose.
+# shellcheck disable=SC2016
 set -euo pipefail
 IFS=$'\n\t'
 
