@@ -39,7 +39,8 @@ consumer's `main`; dates in Europe/Zurich.
   - `gr_release_body`: previous changelog has entry A; head has A, B (with
     `  - en:` line) under `### Added` and C under `### Fixed` -> body has B
     with its en line and C, both headings, not A. No previous -> all.
-    Nothing new -> `No player-visible changes.`
+    Nothing new -> `No player-visible changes.` 3000 entries of 60 chars ->
+    body <= 100,000 chars, ends with `… and N more entries`.
   - `gr_notes_json` from a fixture `GR_RELEASES_JSON` (2 releases, one
     bilingual entry, one legacy entry): `.current`, `.releases[0].version`,
     `.releases[0].entries[0].de/.en`, legacy entry has `de == en`, `notes=1`
@@ -68,7 +69,8 @@ consumer's `main`; dates in Europe/Zurich.
     ``^- `[0-9-]+ [0-9:]+` ``, continues over indented lines; `unreleased`
     limits to the `## [Unreleased]` section and prefixes each with its
     `###` group.
-  - `gr_release_body HEAD_FILE PREV_FILE_OR_EMPTY`.
+  - `gr_release_body HEAD_FILE PREV_FILE_OR_EMPTY [CHANGELOG_URL]` — caps
+    at 100,000 chars on an entry boundary (spec step 5).
   - `gr_notes_json PREFIX NOTES` -> reads `GR_RELEASES_JSON` file or
     `gh api repos/$GITHUB_REPOSITORY/releases --paginate`, filters by tag
     regex, sorts by version desc, parses bodies, prints the JSON.

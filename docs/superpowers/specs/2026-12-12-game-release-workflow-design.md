@@ -22,6 +22,10 @@ On every push to a game repo's `main`, for each game folder listed in the
    `[Unreleased]` at `HEAD` whose main line is absent from `CHANGELOG.md` at the
    previous tag; `### Added/Changed/Fixed` groups kept; empty -> one line
    "No player-visible changes."), `--latest` only when `prefix == "v"`.
+   GitHub caps a Release body at 125,000 characters: a body over 100,000
+   is cut at an entry boundary and ends with `… and N more entries: see
+   CHANGELOG.md` linking the file at the tag (game-rhyflitzer's first release
+   carries ~162 KB of `[Unreleased]`).
 6. Build: rewrite the first string literal in `<dir>/version.js` to the latest
    tag's version (no tag -> leave it) and write `<dir>/release-notes.json` from
    the last `notes` GitHub Releases of that prefix (newest first; date =
