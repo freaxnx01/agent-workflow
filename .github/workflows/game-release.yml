@@ -1,0 +1,127 @@
+# Game release (reusable) — release a browser game on every push to main and
+# deploy it to GitHub Pages (#813).
+#
+# Consumers call this from a `push: branches: [main]` stub; setup and the stub
+# are in docs/GAME-RELEASE.md. For each folder in `games`,
+# scripts/game-release.sh reads its release.json, tags HEAD and creates a
+# GitHub Release when the commits since the game's last tag warrant one, then
+# writes version.js and release-notes.json into the checkout. The checkout is
+# then the Pages artifact.
+#
+# It NEVER commits to the consumer's main (protected; the App must not be a
+# bypass actor there): the only things pushed are tags. The version comes from
+# the tag at deploy time. Contract: freaxnx01/ai-instructions
+# .ai/references/browser-game/release.md.
+#
+# It deploys on every push, release or not: once a repo's Pages source is
+# "GitHub Actions", this is that repo's only deploy.
+#
+# SECURITY: `games` comes from the caller's own workflow file and reaches the
+# script through env, never interpolated into a `run:` line.
+name: Game release (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      games:
+        description: Newline-separated game folders (repo-relative), each with a release.json. `.` is the repo root.
+        type: string
+        default: .
+      pipeline-repo:
+        description: Repo holding the shared scripts.
+        type: string
+        default: freaxnx01/agent-workflow
+      pipeline-ref:
+        description: Ref of `pipeline-repo` to check out. Pin the caller's moving major tag.
+        type: string
+        default: v2
+      local-scripts:
+        description: Use the caller repo's own scripts/ (agent-workflow self-test).
+        type: boolean
+        default: false
+
+permissions: {}
+
+# Two quick pushes must release in order, and neither may be dropped: the
+# second one computes its bump from the tag the first one pushed.
+concurrency:
+  group: game-release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout the game repo (full history and tags)
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          sparse-checkout: scripts
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: mkdir -p .claude-pipeline/scripts && cp -r scripts/. .claude-pipeline/scripts/
+
+      - name: Release each game and write its Pages files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GAMES: ${{ inputs.games }}
+        run: |
+          set -euo pipefail
+          found=0
+          while IFS= read -r dir || [[ -n "$dir" ]]; do
+            dir="$(printf '%s' "$dir" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')"
+            [[ -n "$dir" ]] || continue
+            if [[ "$dir" == /* || "$dir" == *..* ]]; then
+              echo "::error::games: '$dir' must be a folder inside the repo"
+              exit 1
+            fi
+            found=1
+            echo "::group::$dir"
+            bash .claude-pipeline/scripts/game-release.sh "$dir"
+            echo "::endgroup::"
+          done <<< "$GAMES"
+          if (( found == 0 )); then
+            echo "::error::games lists no folder"
+            exit 1
+          fi
+
+      - name: Drop the scripts checkout from the artifact
+        run: rm -rf .claude-pipeline
+
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d  # v6.0.0
+
+      - name: Upload the Pages artifact
+        # Excludes .git, .github and every other dot-path by default.
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: .
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
