@@ -176,17 +176,41 @@ gr_release_body() {
   ' "$prev" "$head"
 }
 
+# gr_fetch_releases — every release of $GITHUB_REPOSITORY as one JSON array.
+gr_fetch_releases() {
+  gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[]' | jq -s .
+}
+
+# gr_releases_with [TAG] — gr_fetch_releases, polled until TAG is in the list
+# (see gr_notes_json); without TAG a single fetch.
+gr_releases_with() {
+  local tag="${1:-}" tries="${GR_NOTES_TRIES:-10}" wait="${GR_NOTES_WAIT:-3}" releases i
+  for ((i = 1; i <= tries; i++)); do
+    releases="$(gr_fetch_releases)"
+    if [[ -z "$tag" ]] || jq -e --arg t "$tag" 'any(.[]; .tag_name == $t)' <<< "$releases" > /dev/null; then
+      printf '%s\n' "$releases"
+      return 0
+    fi
+    ((i < tries)) && sleep "$wait"
+  done
+  printf 'Release %s not in the releases list after %s tries; writing the notes without it.\n' "$tag" "$tries" >&2
+  printf '%s\n' "$releases"
+}
+
 # gr_notes_json PREFIX NOTES [CURRENT] — release-notes.json for one game: the
 # newest NOTES non-draft GitHub Releases tagged <PREFIX>X.Y.Z, parsed back into
 # entries. Reads GR_RELEASES_JSON (a file holding the releases array) when set,
-# otherwise the GitHub API for $GITHUB_REPOSITORY.
+# otherwise the GitHub API for $GITHUB_REPOSITORY. The API's releases list lags a
+# release created a moment ago, so with CURRENT set it polls (GR_NOTES_TRIES,
+# default 10, GR_NOTES_WAIT seconds apart, default 3) until <PREFIX>CURRENT shows,
+# then writes what it has.
 gr_notes_json() {
   local prefix="$1" notes="$2" current="${3:-}" releases
   if [[ -n "${GR_RELEASES_JSON:-}" ]]; then
     releases="$(cat "$GR_RELEASES_JSON")"
   else
     [[ -n "${GITHUB_REPOSITORY:-}" ]] || { gr_die "GITHUB_REPOSITORY is not set"; return 1; }
-    releases="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[]' | jq -s .)"
+    releases="$(gr_releases_with "${current:+$prefix$current}")"
   fi
   TZ=Europe/Zurich jq \
     --arg re "^$(gr_regex_prefix "$prefix")[0-9]+\\.[0-9]+\\.[0-9]+$" \
