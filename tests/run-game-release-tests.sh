@@ -282,6 +282,28 @@ assert_eq "$(jq -r '.releases | length' <<< "$notes")" 1 "gr_notes_json_notes1_k
 notes="$(GR_RELEASES_JSON="$RELEASES" gr_notes_json zuerich-v 10 "")"
 assert_eq "$(jq -c . <<< "$notes")" '{"current":null,"releases":[]}' "gr_notes_json_noReleases_empty"
 
+# The releases list lags a just-created release (rhyflitzer v0.3.0, 2026-12-12: the
+# first deploy shipped "releases": []): the API path polls until the current one shows.
+CALLS="$WORK/fetch-calls"
+: > "$CALLS"
+# shellcheck disable=SC2329  # invoked by gr_notes_json, which the test overrides it for
+gr_fetch_releases() {
+  echo x >> "$CALLS"
+  if [[ "$(wc -l < "$CALLS")" -lt 3 ]]; then echo '[]'; else cat "$RELEASES"; fi
+}
+notes="$(GR_NOTES_WAIT=0 GITHUB_REPOSITORY=o/r gr_notes_json v 10 0.10.0)"
+assert_eq "$(jq -r '.releases[0].version' <<< "$notes")" 0.10.0 "gr_notes_json_listLag_pollsUntilCurrentShows"
+assert_eq "$(wc -l < "$CALLS" | tr -d ' ')" 3 "gr_notes_json_listLag_stopsOnceFound"
+: > "$CALLS"
+# shellcheck disable=SC2329  # invoked by gr_notes_json
+gr_fetch_releases() { echo x >> "$CALLS"; echo '[]'; }
+notes="$(GR_NOTES_WAIT=0 GR_NOTES_TRIES=4 GITHUB_REPOSITORY=o/r gr_notes_json v 10 0.10.0 2>/dev/null)"
+assert_eq "$(wc -l < "$CALLS" | tr -d ' ')" 4 "gr_notes_json_neverShows_givesUpAfterTries"
+assert_eq "$(jq -c .releases <<< "$notes")" '[]' "gr_notes_json_neverShows_writesWhatItHas"
+unset -f gr_fetch_releases
+# shellcheck source=../scripts/lib/game-release.sh disable=SC1091
+source "$LIB"
+
 # --- gr_write_version --------------------------------------------------------
 
 section "gr_write_version"
