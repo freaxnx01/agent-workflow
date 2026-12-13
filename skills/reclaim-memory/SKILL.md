@@ -34,7 +34,14 @@ Sort into groups for the user:
 
 - **Duplicates**: several sessions in the same directory. Keep the newest.
 
-- **Old**: started more than ~2 weeks ago.
+- **Old**: started more than ~2 weeks ago **and** not active lately. The start date alone
+  is misleading: a long-lived session can still be the user's daily driver (2026-12-13:
+  `rhyflitzer [sisseln]`, started 14.11., was `working` that morning with a pipeline
+  monitor running). Check the last activity before calling a session old: the mtime of
+  its transcript (`~/.claude/projects/<cwd-slug>/<session-id>.jsonl`, id from
+  `~/.claude/sessions/<pid>.json`) and whether `herdr agent list` showed it `working`
+  recently. Active in the last ~2 days means **Recent**, whatever the start date.
+  A session with a running monitor or background task also stays.
 
 - **Recent**: leave these to the user.
 
