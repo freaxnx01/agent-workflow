@@ -1,0 +1,14 @@
+[Unit]
+Description=Claude Code context watcher -> ntfy (skill context-usage)
+
+[Service]
+Type=oneshot
+Environment=HERDR_ENV=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=WARN_K=400
+Environment=ACT_K=600
+Environment=WARN_IDLE_MIN=30
+Environment=ACT_IDLE_MIN=5
+Environment=AUTO_RESET=1
+TimeoutStartSec=45min
+ExecStart=/usr/bin/python3 -I %h/.claude/skills/context-usage/scripts/watch.py

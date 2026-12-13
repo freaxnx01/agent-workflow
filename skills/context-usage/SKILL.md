@@ -69,4 +69,27 @@ python3 -I ~/.claude/skills/context-usage/scripts/reset.py <pane>           # fu
 4. Report per pane: handoff file, old → new session id, status after `/pickup`, and
    the new context size (re-run `ctx.py`).
 
+## Watcher (automatic reset)
+
+`scripts/watch.py`, run every 30 min by a systemd user timer, resets sessions on its
+own: for each herdr session at `WARN` that has been quiet for `WARN_IDLE_MIN` (30) min,
+or at `ACT` quiet for `ACT_IDLE_MIN` (5) min, it runs `reset.py` (same prechecks, same
+sequence). It pushes the outcome to ntfy (default topic `pipeline-alerts`, publisher
+token from Passbolt): one message for resets done, one for sessions it can't reset
+(draft, background work, outside herdr, handoff failed), each such session once per
+level. It keeps retrying those silently. A reset gives a new session id, so the session
+starts over at `ok`. State: `~/.local/state/context-usage/state.json`. `AUTO_RESET=0`
+turns it into a pure notifier.
+
+Install (units ship in `systemd/`):
+
+```bash
+cp ~/.claude/skills/context-usage/systemd/context-usage-watch.* ~/.config/systemd/user/
+systemctl --user daemon-reload && systemctl --user enable --now context-usage-watch.timer
+```
+
+Test without resetting or pushing:
+`AUTO_RESET=0 NTFY_URL=http://127.0.0.1:9/x XDG_STATE_HOME=$(mktemp -d) HERDR_ENV=1 python3 -I scripts/watch.py`.
+Never trace it with a `bash -x` wrapper: the ntfy token would be printed.
+
 If you run into blockers, find a solution and update this skill for the future.
