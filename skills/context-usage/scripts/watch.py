@@ -18,6 +18,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV = os.environ.get
@@ -45,29 +46,21 @@ def passbolt_secret(name):
 
 
 def push(title, body, prio):
-    token = passbolt_secret(SECRET)
-    subprocess.run(
-        [
-            "curl",
-            "-s",
-            "-o",
-            "/dev/null",
-            "-m",
-            "20",
-            "-H",
-            f"Authorization: Bearer {token}",
-            "-H",
-            f"Title: {title}",
-            "-H",
-            f"Priority: {prio}",
-            "-H",
-            "Tags: brain",
-            "-d",
-            body,
-            NTFY,
-        ],
-        timeout=30,
+    """POST to ntfy with urllib, so the token never shows up in a process's argv."""
+    request = urllib.request.Request(
+        NTFY,
+        data=body.encode(),
+        headers={
+            "Authorization": f"Bearer {passbolt_secret(SECRET)}",
+            "Title": title.encode().decode("latin-1"),
+            "Priority": prio,
+            "Tags": "brain",
+        },
     )
+    try:
+        urllib.request.urlopen(request, timeout=20).close()
+    except OSError as error:
+        print(f"ntfy push failed: {error}", file=sys.stderr)
 
 
 def main():

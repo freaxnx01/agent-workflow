@@ -9,8 +9,10 @@ pb() { passbolt list resource --json 2>/dev/null \
   | xargs -I{} passbolt get resource --id {} --json 2>/dev/null \
   | python3 -I -c "import sys,json;print(json.load(sys.stdin)['password'])"; }
 KEY=$(pb "$SECRET")
-credits=$(curl -s -m 20 https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $KEY")
-keyinfo=$(curl -s -m 20 https://openrouter.ai/api/v1/key -H "Authorization: Bearer $KEY")
+# The header goes to curl on stdin (-K -), so the key never shows up in argv.
+get() { printf 'header = "Authorization: Bearer %s"\n' "$KEY" | curl -K - -s -m 20 "$1"; }
+credits=$(get https://openrouter.ai/api/v1/credits)
+keyinfo=$(get https://openrouter.ai/api/v1/key)
 unset KEY
 python3 -I - "$credits" "$keyinfo" <<'PY'
 import json, sys
