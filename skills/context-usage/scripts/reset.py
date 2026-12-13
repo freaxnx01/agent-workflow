@@ -8,14 +8,25 @@ Usage:
 Prints one JSON object: {"pane", "ok", "stage", "detail", ...}. Exit 0 on success.
 Only call the full sequence for panes the user confirmed.
 """
-import json, os, re, subprocess, sys, time
+
+import glob
+import json
+import os
+import re
+import subprocess
+import sys
+import time
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-BUSY = re.compile(r"\d+ (shells?|monitors?)\b|background agents?|still running|◯ ", re.I)
+BUSY = re.compile(
+    r"\d+ (shells?|monitors?)\b|background agents?|still running|◯ ", re.I
+)
 
 
 def herdr(*args, timeout=60):
-    r = subprocess.run(["herdr", *args], capture_output=True, text=True, timeout=timeout)
+    r = subprocess.run(
+        ["herdr", *args], capture_output=True, text=True, timeout=timeout
+    )
     return r.stdout or r.stderr
 
 
@@ -35,7 +46,7 @@ def read(pane, ansi=False):
 
 def input_line(pane):
     """Return (text, dimmed) of the prompt line; NBSP/CR/whitespace stripped."""
-    raw = [l for l in read(pane, ansi=True).splitlines() if "❯" in l]
+    raw = [ln for ln in read(pane, ansi=True).splitlines() if "❯" in ln]
     if not raw:
         return "", False
     line = raw[-1].split("❯", 1)[1]
@@ -45,7 +56,12 @@ def input_line(pane):
 
 
 def done(pane, ok, stage, detail, **kw):
-    print(json.dumps({"pane": pane, "ok": ok, "stage": stage, "detail": detail, **kw}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {"pane": pane, "ok": ok, "stage": stage, "detail": detail, **kw},
+            ensure_ascii=False,
+        )
+    )
     sys.exit(0 if ok else 1)
 
 
@@ -69,8 +85,14 @@ def wait_settled(pane, timeout):
 
 def handoff_written(cwd, since):
     try:
-        top = subprocess.run(["git", "-C", cwd, "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True).stdout.strip() or cwd
+        top = (
+            subprocess.run(
+                ["git", "-C", cwd, "rev-parse", "--show-toplevel"],
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+            or cwd
+        )
     except Exception:
         top = cwd
     hits = []
@@ -87,7 +109,7 @@ def handoff_written(cwd, since):
 def session_cwd(sid):
     """The session's own cwd from <config>/sessions/<pid>.json. herdr's cwd/foreground_cwd
     are unreliable: foreground_cwd can be an MCP child's dir (e.g. the telegram plugin)."""
-    import glob
+
     for f in glob.glob(os.path.expanduser("~/.claude*/sessions/*.json")):
         try:
             m = json.load(open(f))
@@ -126,7 +148,12 @@ def main():
     old_sid = (a.get("agent_session") or {}).get("value")
     cwd = session_cwd(old_sid)
     if not cwd:
-        done(pane, False, "precheck", f"no session metadata for {old_sid}; can't verify a handoff")
+        done(
+            pane,
+            False,
+            "precheck",
+            f"no session metadata for {old_sid}; can't verify a handoff",
+        )
     if check_only:
         done(pane, True, "precheck", "eligible", cwd=cwd)
 
@@ -136,14 +163,32 @@ def main():
     a = wait_settled(pane, 900)
     files = handoff_written(cwd, t0)
     if a and a["agent_status"] == "blocked":
-        done(pane, False, "handoff", "handoff asked a question; answer it in the pane", files=files)
+        done(
+            pane,
+            False,
+            "handoff",
+            "handoff asked a question; answer it in the pane",
+            files=files,
+        )
     if not files:
-        done(pane, False, "handoff", "no handoff file newer than the request; not clearing", cwd=cwd)
+        done(
+            pane,
+            False,
+            "handoff",
+            "no handoff file newer than the request; not clearing",
+            cwd=cwd,
+        )
 
     # 2. clear (the line may hold a /clear suggestion or prefill from /handoff: wipe it first)
     text, dim = input_line(pane)
     if text and not dim and text != "/clear":
-        done(pane, False, "clear", f"unexpected text in input after handoff: {text[:80]!r}", files=files)
+        done(
+            pane,
+            False,
+            "clear",
+            f"unexpected text in input after handoff: {text[:80]!r}",
+            files=files,
+        )
     if text and not dim:
         herdr("agent", "send-keys", pane, "ctrl+u")
         time.sleep(1)
@@ -157,14 +202,27 @@ def main():
             new_sid = sid
             break
     if not new_sid:
-        done(pane, False, "clear", "session id unchanged after /clear; check the pane", files=files)
+        done(
+            pane,
+            False,
+            "clear",
+            "session id unchanged after /clear; check the pane",
+            files=files,
+        )
 
     # 3. pickup
     wait_settled(pane, 60)
     herdr("agent", "prompt", pane, "/pickup", timeout=30)
     c = wait_settled(pane, 900)
-    done(pane, True, "pickup", f"status {c['agent_status'] if c else '?'}",
-         files=files, old_session=old_sid, new_session=new_sid)
+    done(
+        pane,
+        True,
+        "pickup",
+        f"status {c['agent_status'] if c else '?'}",
+        files=files,
+        old_session=old_sid,
+        new_session=new_sid,
+    )
 
 
 if __name__ == "__main__":

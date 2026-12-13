@@ -1,6 +1,6 @@
 ---
 name: context-usage
-description: Use when the user asks how full the context of their Claude Code sessions is ("context usage", "wie voll ist der Kontext", "welche Session sollte ich clearen", "ctx über alle Sessions"), or wants sessions over the limit reset. Reports context size of every running claude session on this box, mapped to herdr panes, against a recommended limit; on confirmation resets chosen herdr panes via /handoff → /clear → /pickup.
+description: Use when the user asks how full the context of their Claude Code sessions is ("context usage", "how full are my sessions", "which session should I clear", also asked in German, e.g. "Kontext-Auslastung"), or wants sessions over the limit reset. Reports context size of every running claude session on this box, mapped to herdr panes, against a recommended limit; on confirmation resets chosen herdr panes via /handoff → /clear → /pickup.
 ---
 
 # Context usage across all sessions

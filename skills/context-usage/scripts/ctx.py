@@ -8,7 +8,13 @@ Maps sessions to herdr panes via `herdr agent list` (agent_session.value).
 
 Usage: ctx.py [--warn 400] [--act 600] [--window 1000] [--json]   (values in K tokens)
 """
-import argparse, glob, json, os, subprocess, time
+
+import argparse
+import glob
+import json
+import os
+import subprocess
+import time
 
 HOME = os.path.expanduser("~")
 TAIL_BYTES = 3_000_000
@@ -18,12 +24,17 @@ def herdr_panes():
     if os.environ.get("HERDR_ENV") != "1":
         return {}
     try:
-        out = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True, timeout=15).stdout
+        out = subprocess.run(
+            ["herdr", "agent", "list"], capture_output=True, text=True, timeout=15
+        ).stdout
         agents = json.loads(out)["result"]["agents"]
     except Exception:
         return {}
     return {
-        (a.get("agent_session") or {}).get("value"): (a["pane_id"], a.get("agent_status", ""))
+        (a.get("agent_session") or {}).get("value"): (
+            a["pane_id"],
+            a.get("agent_status", ""),
+        )
         for a in agents
     }
 
@@ -42,7 +53,11 @@ def last_usage(path):
             continue
         u = (r.get("message") or {}).get("usage")
         if u:
-            ctx = u.get("input_tokens", 0) + u.get("cache_read_input_tokens", 0) + u.get("cache_creation_input_tokens", 0)
+            ctx = (
+                u.get("input_tokens", 0)
+                + u.get("cache_read_input_tokens", 0)
+                + u.get("cache_creation_input_tokens", 0)
+            )
             return ctx, r["message"].get("model", "")
     return 0, ""
 
@@ -57,7 +72,9 @@ def main():
 
     panes = herdr_panes()
     self_pid = os.getppid()
-    pids = subprocess.run(["pgrep", "-x", "claude"], capture_output=True, text=True).stdout.split()
+    pids = subprocess.run(
+        ["pgrep", "-x", "claude"], capture_output=True, text=True
+    ).stdout.split()
     rows = []
     for pid in pids:
         meta, base = None, None
@@ -70,8 +87,18 @@ def main():
             cwd = os.readlink(f"/proc/{pid}/cwd").replace(HOME, "~")
         except OSError:
             cwd = "?"
-        row = {"pid": int(pid), "cwd": cwd, "name": "", "session": "", "ctx": 0, "model": "",
-               "idle_min": None, "pane": "", "status": "", "self": False}
+        row = {
+            "pid": int(pid),
+            "cwd": cwd,
+            "name": "",
+            "session": "",
+            "ctx": 0,
+            "model": "",
+            "idle_min": None,
+            "pane": "",
+            "status": "",
+            "self": False,
+        }
         if meta:
             sid = meta["sessionId"]
             row.update(session=sid, name=meta.get("name") or "")
@@ -99,14 +126,24 @@ def main():
         print(json.dumps(rows, indent=1))
         return
     total = sum(r["ctx"] for r in rows)
-    print(f"{len(rows)} sessions, {total/1e6:.2f}M tokens total; warn >= {a.warn:.0f}K, act >= {a.act:.0f}K, window {a.window:.0f}K")
+    print(
+        f"{len(rows)} sessions, {total / 1e6:.2f}M tokens total; warn >= {a.warn:.0f}K, act >= {a.act:.0f}K, window {a.window:.0f}K"
+    )
     for r in rows:
-        idle = "" if r["idle_min"] is None else f"{r['idle_min']//60}h{r['idle_min']%60:02d}" if r["idle_min"] >= 60 else f"{r['idle_min']}m"
+        idle = (
+            ""
+            if r["idle_min"] is None
+            else f"{r['idle_min'] // 60}h{r['idle_min'] % 60:02d}"
+            if r["idle_min"] >= 60
+            else f"{r['idle_min']}m"
+        )
         name = r["name"] or r["cwd"]
         if r["self"]:
             name += "  (this session)"
         where = r["pane"] or "outside herdr"
-        print(f"{r['level']:>4} {r['ctx']/1000:7.1f}K {100*r['ctx']/(a.window*1000):5.1f}%  idle {idle:>6}  {where:<14} {r['status']:<8} {name}")
+        print(
+            f"{r['level']:>4} {r['ctx'] / 1000:7.1f}K {100 * r['ctx'] / (a.window * 1000):5.1f}%  idle {idle:>6}  {where:<14} {r['status']:<8} {name}"
+        )
 
 
 if __name__ == "__main__":
