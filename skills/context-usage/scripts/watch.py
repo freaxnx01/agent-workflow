@@ -10,7 +10,8 @@ a reset session starts over at ok.
 
 Environment: WARN_K / ACT_K (400 / 600), WARN_IDLE_MIN / ACT_IDLE_MIN
 (30 / 5), AUTO_RESET (1; 0 = only notify), NTFY_URL, NTFY_SECRET (Passbolt
-resource name of the publisher token), XDG_STATE_HOME.
+resource name of the publisher token; empty = server without auth, no token),
+XDG_STATE_HOME.
 Never trace this with a shell -x wrapper: the ntfy token would be printed.
 """
 
@@ -47,16 +48,14 @@ def passbolt_secret(name):
 
 def push(title, body, prio):
     """POST to ntfy with urllib, so the token never shows up in a process's argv."""
-    request = urllib.request.Request(
-        NTFY,
-        data=body.encode(),
-        headers={
-            "Authorization": f"Bearer {passbolt_secret(SECRET)}",
-            "Title": title.encode().decode("latin-1"),
-            "Priority": prio,
-            "Tags": "brain",
-        },
-    )
+    headers = {
+        "Title": title.encode().decode("latin-1"),
+        "Priority": prio,
+        "Tags": "brain",
+    }
+    if SECRET:  # empty NTFY_SECRET: a server without auth, send no token
+        headers["Authorization"] = f"Bearer {passbolt_secret(SECRET)}"
+    request = urllib.request.Request(NTFY, data=body.encode(), headers=headers)
     try:
         urllib.request.urlopen(request, timeout=20).close()
     except OSError as error:

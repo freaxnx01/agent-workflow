@@ -88,6 +88,18 @@ cp ~/.claude/skills/context-usage/systemd/context-usage-watch.* ~/.config/system
 systemctl --user daemon-reload && systemctl --user enable --now context-usage-watch.timer
 ```
 
+Another ntfy server, e.g. a business box with its own unauthenticated ntfy, goes in a
+drop-in (`systemctl --user edit context-usage-watch.service`):
+
+```ini
+[Service]
+Environment=NTFY_URL=http://<host>:<port>/<topic>
+Environment=NTFY_SECRET=
+```
+
+An empty `NTFY_SECRET` sends no token. It is also the way out where Passbolt can't
+decrypt without a terminal (`gpg: problem with the agent`): a timer gets no pinentry.
+
 Test without resetting or pushing:
 `AUTO_RESET=0 NTFY_URL=http://127.0.0.1:9/x XDG_STATE_HOME=$(mktemp -d) HERDR_ENV=1 python3 -I scripts/watch.py`.
 Never trace it with a `bash -x` wrapper: the ntfy token would be printed.
