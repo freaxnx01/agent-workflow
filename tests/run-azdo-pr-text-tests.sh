@@ -76,6 +76,14 @@ assert_eq "azdo_pr_title_EmptyTitleNoCommits_Bare" "Implement #7" \
 assert_eq "azdo_pr_title_ControlCharsInTitle_Stripped" "Implement #7: Do the thing" \
   "$(printf '' | azdo_pr_title 7 $'Do\nthe\x07 thing')"
 
+# A Conventional Commits work-item title answers without needing the commit
+# subjects -- but the helper must still drain stdin. The driver pipes `git log`
+# into it under `set -o pipefail`, where a producer killed by SIGPIPE turns a
+# successful title into a failed pipeline (#660, same class as #280 and #547).
+printf 'mock agent change %s\n' 1 2 3 > "$TMP/subjects"
+assert_eq "azdo_pr_title_CcTitle_DrainsStdin" "fix(azdo): richer PR text|leftover:" \
+  "$( { azdo_pr_title 7 'fix(azdo): richer PR text'; printf '|leftover:'; cat; } < "$TMP/subjects" )"
+
 long="feat: $(printf 'a%.0s' {1..500})"
 out="$(printf '' | azdo_pr_title 7 "$long")"
 assert_eq "azdo_pr_title_Long_CutTo400" "400" \

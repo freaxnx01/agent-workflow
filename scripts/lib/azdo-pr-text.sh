@@ -53,11 +53,17 @@ def clean(text):
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
     return " ".join(text.split())
 
+# Read stdin before deciding anything, even when the work-item title already
+# answers: the caller pipes git log in under "set -o pipefail", where a producer
+# killed by SIGPIPE turns a successful title into a failed pipeline (#660, same
+# class as #280 and #547).
+subjects = sys.stdin.read().splitlines()
+
 def chosen():
     work_item = clean(work_item_title)
     if cc.match(work_item):
         return work_item
-    for line in sys.stdin:
+    for line in subjects:
         subject = clean(line)
         if cc.match(subject) and not subject.startswith("test"):
             return subject
