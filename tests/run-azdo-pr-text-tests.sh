@@ -127,5 +127,26 @@ assert_le "azdo_pr_body_MultibyteAtCut_CountsCharacters: length" "4000" \
   "$(printf '%s' "$out" | chars)"
 assert_contains "azdo_pr_body_MultibyteAtCut_CountsCharacters: marker" "truncated;" "$out"
 
+section "review fixes (#823)"
+
+WJ=$'⁠'
+# A Latin-1 commit subject is not UTF-8: the title must still come out.
+out="$(printf 'feat: gr\xe4ss\n' | azdo_pr_title 7 'Do the thing'; printf '|rc=%s' "$?")"
+assert_eq "azdo_pr_title_NonUtf8Subject_StillTitles" "feat: gr�ss|rc=0" "$out"
+out="$(printf '' | azdo_pr_title 7 $'Do the \xe4 thing'; printf '|rc=%s' "$?")"
+assert_eq "azdo_pr_title_NonUtf8WorkItemTitle_StillTitles" "Implement #7: Do the � thing|rc=0" "$out"
+assert_eq "azdo_pr_title_C1AndBidi_Stripped" "Implement #7: Do the thing" \
+  "$(printf '' | azdo_pr_title 7 $'Do\u0085 the‮ thing⁦')"
+assert_eq "azdo_pr_title_MentionAndWorkItemRef_Neutralized" "fix: close #${WJ}4711 for @${WJ}lead" \
+  "$(printf 'fix: close #4711 for @lead\n' | azdo_pr_title 7 'Do the thing')"
+assert_eq "azdo_pr_body_C1AndBidi_Stripped" $'abc\n\nImplements work item #7.' \
+  "$(body_for $'a\u0090b‭c⁩')"
+assert_eq "azdo_pr_body_MentionAndWorkItemRef_Neutralized" \
+  "Fixes #${WJ}4711, ping @${WJ}lead-dev
+## Summary kept
+
+Implements work item #7." \
+  "$(body_for $'Fixes #4711, ping @lead-dev\n## Summary kept')"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf 'Failed: %s\n' "${FAIL_NAMES[*]}"; exit 1; fi

@@ -649,6 +649,8 @@ open_draft_pr() {
   wi_title="$(printf '%s' "$ISSUE_JSON" | jq -r '.title // empty' 2>/dev/null || true)"
   pr_title="$(git log --reverse --format=%s "origin/$DEFAULT_BRANCH..HEAD" |
     azdo_pr_title "$ISSUE_NUMBER" "$wi_title")"
+  # Never open a PR without a title: az refuses it and the commits get no PR.
+  [[ -n "$pr_title" ]] || pr_title="Implement #${ISSUE_NUMBER}"
   pr_body="$(azdo_pr_body "$ISSUE_NUMBER" "$RESULT_FILE")"
 
   if ! PR_ID="$(forge_pr_create_draft "$HEAD_BRANCH" "$DEFAULT_BRANCH" \

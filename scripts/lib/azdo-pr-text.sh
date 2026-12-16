@@ -22,11 +22,21 @@
 # Agent text is untrusted: control characters are stripped before anything
 # reaches `az`. In the body newline and tab survive (it is Markdown); in the
 # title every whitespace run collapses to a single space, so a work-item title
-# written across several lines still yields one line.
+# written across several lines still yields one line. "Control characters"
+# covers C0, DEL, C1 and the bidi overrides/isolates, which can reorder what a
+# reviewer sees. Input that is not UTF-8 is decoded with replacement rather than
+# failing: an empty title would stop the PR from opening at all.
+#
+# Azure DevOps acts on what a PR description says: `@name` notifies people and
+# `#<id>` links (or, with a keyword, transitions) work items. A word joiner
+# (U+2060) after `@` and after a `#` that precedes a digit keeps the text
+# readable but inert. The driver's own `Implements work item #<n>.` line is
+# appended afterwards and keeps its link.
 
 # 4000 chars total, including the work-item line, which is never cut.
 _AZDO_PR_BODY_MAX=4000
 _AZDO_PR_TITLE_MAX=400
+_AZDO_PR_STRIP_RE='[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]'
 _AZDO_PR_CC_RE='^(feat|fix|perf|refactor|docs|test|chore|ci|build|style|revert)(\([^)]+\))?!?: .+'
 
 # azdo_pr_title <issue-number> <work-item-title>
@@ -41,23 +51,26 @@ _AZDO_PR_CC_RE='^(feat|fix|perf|refactor|docs|test|chore|ci|build|style|revert)(
 azdo_pr_title() {
   local issue="${1:?azdo_pr_title requires an issue number}" title="${2-}"
   python3 -c '
-import re, sys
+import os, re, sys
 
-issue, work_item_title, cc_pattern, limit = sys.argv[1:5]
+issue, work_item_title, cc_pattern, limit, strip = sys.argv[1:6]
+# argv arrives surrogate-escaped when it is not UTF-8; writing that out would fail.
+work_item_title = os.fsencode(work_item_title).decode("utf-8", "replace")
 limit = int(limit)
 cc = re.compile(cc_pattern)
 
 def clean(text):
     # Tab, newline and carriage return are whitespace here and collapse below;
     # every other control character is dropped outright.
-    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", text)
+    text = re.sub(strip, "", text)
+    text = re.sub(r"@(?=\w)", "@\u2060", re.sub(r"#(?=\d)", "#\u2060", text))
     return " ".join(text.split())
 
 # Read stdin before deciding anything, even when the work-item title already
 # answers: the caller pipes git log in under "set -o pipefail", where a producer
 # killed by SIGPIPE turns a successful title into a failed pipeline (#660, same
 # class as #280 and #547).
-subjects = sys.stdin.read().splitlines()
+subjects = sys.stdin.buffer.read().decode("utf-8", "replace").splitlines()
 
 def chosen():
     work_item = clean(work_item_title)
@@ -75,7 +88,7 @@ title = chosen()
 if len(title) > limit:
     title = title[:limit - 1] + "…"
 sys.stdout.write(title)
-' "$issue" "$title" "$_AZDO_PR_CC_RE" "$_AZDO_PR_TITLE_MAX"
+' "$issue" "$title" "$_AZDO_PR_CC_RE" "$_AZDO_PR_TITLE_MAX" "$_AZDO_PR_STRIP_RE"
 }
 
 # azdo_pr_body <issue-number> <result-file>
@@ -95,13 +108,16 @@ azdo_pr_body() {
   printf '%s' "$text" | python3 -c '
 import re, sys
 
-issue, limit = sys.argv[1], int(sys.argv[2])
+issue, limit, strip = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 work_item_line = "Implements work item #%s." % issue
 marker = "\n\n_[truncated; the full agent summary is in the pipeline log]_"
 tail = "\n\n" + work_item_line
 
-# Keep tab and newline: the summary is Markdown and its headings matter.
-text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", sys.stdin.buffer.read().decode("utf-8", "replace")).strip()
+# Keep tab and newline: the summary is Markdown and its headings matter. Carriage
+# return is dropped too, as before.
+text = sys.stdin.buffer.read().decode("utf-8", "replace")
+text = re.sub(strip, "", text.replace("\r", "")).strip()
+text = re.sub(r"@(?=\w)", "@\u2060", re.sub(r"#(?=\d)", "#\u2060", text))
 if not text:
     sys.stdout.write(work_item_line)
 elif len(text) + len(tail) <= limit:
@@ -109,5 +125,5 @@ elif len(text) + len(tail) <= limit:
 else:
     keep = limit - len(marker) - len(tail)
     sys.stdout.write(text[:keep] + marker + tail)
-' "$issue" "$_AZDO_PR_BODY_MAX"
+' "$issue" "$_AZDO_PR_BODY_MAX" "$_AZDO_PR_STRIP_RE"
 }
