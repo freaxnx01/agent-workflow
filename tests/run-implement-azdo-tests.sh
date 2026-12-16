@@ -307,6 +307,16 @@ assert_contains "attempt_success: PR in report" "draft PR: !42" "$AZLOG"
 assert_contains "attempt_success: branch pushed" "ai/7-ok-1" "$(git -C "$BARE" branch --list 'ai/7-ok-1')"
 assert_contains "attempt_success: draft PR line" "draft PR  : #42" "$OUT"
 
+# The PR text (#821): neither the work-item title ("Do the thing") nor the mock's
+# commit subject ("mock agent change") is Conventional Commits, so the title
+# falls back; the body carries the agent's closing message from the result JSON.
+assert_contains "attempt_success_PrTitle_FallsBackToWorkItemTitle" \
+  "--title Implement #7: Do the thing" "$AZLOG"
+assert_contains "attempt_success_PrBody_CarriesAgentSummary" \
+  "--description=Added the requested hello.md file at the repo root." "$AZLOG"
+assert_contains "attempt_success_PrBody_EndsWithWorkItemLine" "Implements work item #7." "$AZLOG"
+assert_contains "attempt_success_PrStillLinked" "--work-items 7" "$AZLOG"
+
 run_loop api_auth
 assert_eq "attempt_api_auth: rc" "1" "$RC"
 assert_eq "attempt_api_auth: one report" "1" "$(count_reports "$AZLOG")"

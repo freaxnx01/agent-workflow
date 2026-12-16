@@ -74,6 +74,8 @@ source "$HERE/lib/forge.sh"
 source "$HERE/lib/azdo.sh"
 # shellcheck source=scripts/lib/azdo-plan-pointer.sh
 source "$HERE/lib/azdo-plan-pointer.sh"
+# shellcheck source=scripts/lib/azdo-pr-text.sh
+source "$HERE/lib/azdo-pr-text.sh"
 # shellcheck source=scripts/lib/ci-host.sh
 source "$HERE/lib/ci-host.sh"
 # shellcheck source=scripts/lib/pipeline-file-guard.sh
@@ -640,9 +642,17 @@ open_draft_pr() {
 
   push_for_pr || return 1
 
+  # The PR text (#821). Both come from evidence the driver already holds: the
+  # work-item title, the commits it just verified, and the agent's closing
+  # message in the imported result -- no new channel across the #591 boundary.
+  local wi_title pr_title pr_body
+  wi_title="$(printf '%s' "$ISSUE_JSON" | jq -r '.title // empty' 2>/dev/null || true)"
+  pr_title="$(git log --reverse --format=%s "origin/$DEFAULT_BRANCH..HEAD" |
+    azdo_pr_title "$ISSUE_NUMBER" "$wi_title")"
+  pr_body="$(azdo_pr_body "$ISSUE_NUMBER" "$RESULT_FILE")"
+
   if ! PR_ID="$(forge_pr_create_draft "$HEAD_BRANCH" "$DEFAULT_BRANCH" \
-        "Implement #${ISSUE_NUMBER}" "Implements work item #${ISSUE_NUMBER}." \
-        "$ISSUE_NUMBER")"; then
+        "$pr_title" "$pr_body" "$ISSUE_NUMBER")"; then
     PR_ID=''
     ATTEMPT_ERROR='could not open the draft PR'
     printf 'error: could not open the draft PR\n' >&2

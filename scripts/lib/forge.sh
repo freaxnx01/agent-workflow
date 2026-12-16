@@ -346,7 +346,10 @@ forge_pr_create_draft() {
                   --source-branch "$head" --target-branch "$base"
                   --title "$title" --draft
                   --output tsv --only-show-errors --query pullRequestId)
-      [[ -n "$body" ]] && args+=(--description "$body")
+      # --description=<body>, not two arguments: the body is agent text (#821)
+      # and a summary opening with a bullet starts with "-", which `az` would
+      # otherwise read as an option rather than as this option's value.
+      [[ -n "$body" ]] && args+=("--description=$body")
       # Without this the work item and the PR are unrelated: ADO has no
       # "Closes #N" convention, so the link IS the association.
       [[ -n "$issue" ]] && args+=(--work-items "$issue")
