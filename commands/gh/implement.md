@@ -201,6 +201,42 @@ consumer onboarded before ADR-009 the label only comes into existence once a run
 started — and the run cannot start, because applying the label is what fails. Note the
 error names neither the label nor the reason.
 
+**Apply the host's billing label before the trigger (#824).** A host that sets
+`billing=team` or `billing=personal` in `~/.config/agent-workflow/host.conf` bills its
+dispatches to that Claude subscription: the pipeline picks the OAuth secret from the
+issue's `billing:team` / `billing:personal` label when the run starts, so the label has
+to be on the issue **before** `ai-implement` lands. Resolve it in a subshell — the
+helper sets strict mode, which must not leak into this shell:
+
+```bash
+lib="$HOME/.claude/scripts/lib/host-billing.sh"
+billing=$(bash -c 'source "$1" && host_billing_label' _ "$lib"); rc=$?
+other=$(bash -c 'source "$1" && host_billing_other_label' _ "$lib")
+echo "rc=$rc billing=$billing other=$other"
+```
+
+- **`rc` non-zero** (an invalid value such as `billing=Team`, or an unreadable file) →
+  **stop and report the error.** Do not dispatch: a silent fallback would bill the run
+  to the wrong subscription.
+- **Empty `billing`** (no host.conf, or no `billing` key) → skip this step; the run uses
+  the repo's default token.
+- **Otherwise** → make sure both labels exist, then apply this host's label and remove
+  the opposite one in one call, so an issue re-dispatched from the other host does not
+  carry both:
+
+```bash
+gh label create billing:team --color "C5DEF5" \
+  --description "Bill this run to the team Claude subscription" --force
+gh label create billing:personal --color "C5DEF5" \
+  --description "Bill this run to the personal Claude subscription" --force
+
+gh issue edit <N> --add-label "$billing" --remove-label "$other"
+```
+
+This is its own call, before the trigger, for the same reason the trigger is not
+combined with the review label below: a failure here must not take `ai-implement` down
+with it, and the label must already be on the issue when the run reads it.
+
 So: trigger first, review label second, tolerating both the new and the deprecated
 spelling:
 
@@ -235,6 +271,8 @@ REPO=<owner/repo> bash scripts/ensure-issue-labels.sh
 Print:
 
 - Issue number, title, and URL
+- The billing label applied (`billing:team` / `billing:personal`), or "no billing label
+  (host has no billing setting — repo default token)"
 - "agent-workflow triggered — Claude will open a draft PR shortly"
 - If the human-merge flow is wired: "the pipeline will review its own PR automatically and
   promote it from draft to ready on approve — no `/gh:review` needed unless it

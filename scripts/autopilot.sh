@@ -49,7 +49,8 @@
 #      clean, no-write closed stdout still exits 0 either way)
 #   2  usage error
 #   3  missing dependency (with enrich_runtime=sdk also node or the runner's node_modules)
-#   4  config invalid or unreadable, or enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY
+#   4  config invalid or unreadable, enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY,
+#      or an invalid host.conf billing value (#824)
 #   5  GH_TOKEN is not set (or empty) — launched without direnv, the .envrc is
 #      not allowed, or Passbolt was unreachable (#509)
 set -euo pipefail
@@ -86,6 +87,8 @@ source "$ROOT/scripts/lib/autopilot-candidates.sh"
 source "$ROOT/scripts/lib/autopilot-clone.sh"
 # shellcheck source=scripts/lib/gh-retry.sh disable=SC1091
 source "$ROOT/scripts/lib/gh-retry.sh"
+# shellcheck source=scripts/lib/host-billing.sh disable=SC1091
+source "$ROOT/scripts/lib/host-billing.sh"
 
 DRY_RUN=0
 CONFIG_FILE=''
@@ -101,7 +104,7 @@ AUTOPILOT_STOP=0
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
 
-usage() { sed -n '3,54p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,55p' "$0" | sed 's/^# \{0,1\}//'; }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -173,6 +176,17 @@ require_sdk_runtime() {
   command -v node >/dev/null 2>&1 || die 'missing dependency: node (enrich_runtime=sdk)' 3
   [[ -d "$SDK_RUNNER_DIR/node_modules/@anthropic-ai/claude-agent-sdk" ]] \
     || die "missing dependency: run 'npm ci' in $SDK_RUNNER_DIR (enrich_runtime=sdk)" 3
+}
+
+# The host's billing label and its opposite (#824), resolved once at startup
+# so an invalid host.conf refuses the run before any write — a silent
+# fallback would bill every dispatch of this run to the wrong subscription.
+# Both stay empty on a host without a billing setting.
+BILLING_LABEL=''
+BILLING_OTHER_LABEL=''
+resolve_billing_labels() {
+  BILLING_LABEL="$(host_billing_label)" || die 'invalid host.conf billing setting (see the error above)' 4
+  BILLING_OTHER_LABEL="$(host_billing_other_label)" || die 'invalid host.conf billing setting (see the error above)' 4
 }
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -407,9 +421,23 @@ process_issue() {
   # would otherwise leave the issue fully enriched (needs-enrichment already
   # gone) with no needs-human and no dispatch labels — invisible to both the
   # lane (autopilot_candidates requires needs-enrichment) and a human.
+  #
+  # The host's billing label rides on the same call (#824), and the opposite one
+  # is removed there too: an issue re-dispatched from the other host must not
+  # end up with both. `--remove-label` of a label the issue does not carry is
+  # accepted by gh (documented as "Remove labels by name" in `gh issue edit
+  # --help`; gh resolves the name against the REPO's labels and errors only on
+  # a name the repo lacks, removing an unattached label is a no-op). Not
+  # verified against the live API here; it holds because ensure_repo_labels ran
+  # ensure-issue-labels.sh before this, which creates both billing labels.
+  local dispatch_labels='ai-implement,ai-review-ai-merge' billing_args=()
+  if [[ -n "$BILLING_LABEL" ]]; then
+    dispatch_labels+=",$BILLING_LABEL"
+    billing_args=(--remove-label "$BILLING_OTHER_LABEL")
+  fi
   AUTOPILOT_WROTE=1
   if ! with_backoff gh issue edit "$n" --repo "$repo" \
-        --add-label ai-implement,ai-review-ai-merge >/dev/null 2>&1; then
+        --add-label "$dispatch_labels" "${billing_args[@]}" >/dev/null 2>&1; then
     local dispatch_escalate_rc=0
     with_backoff gh issue edit "$n" --repo "$repo" \
       --add-label needs-human >/dev/null 2>&1 || dispatch_escalate_rc=$?
@@ -451,6 +479,7 @@ main() {
 
   resolve_enrich_cmd
   (( DRY_RUN )) || require_sdk_runtime
+  resolve_billing_labels
 
   export AUTOPILOT_LOG_DIR="${AUTOPILOT_LOG_DIR:-$CACHE_DIR/logs}"
 
