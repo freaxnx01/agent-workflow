@@ -150,6 +150,19 @@ assert_contains 'ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}' "$out" \
 assert_contains 'ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}' "$out_oc" \
   "opencode stub forwards it too"
 
+section "consumer stub — the per-billing OAuth tokens are forwarded (#824)"
+
+# No `secrets: inherit`, so the label-selected tokens only arrive if listed.
+# Emitted for every agent choice, like ANTHROPIC_API_KEY.
+for variant in "$out" "$out_oc"; do
+  # shellcheck disable=SC2016  # `${{ }}` is Actions expression syntax, not shell
+  assert_contains 'CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}' "$variant" \
+    "stub forwards the team token"
+  # shellcheck disable=SC2016  # as above
+  assert_contains 'CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}' "$variant" \
+    "stub forwards the personal token"
+done
+
 section "health stub — the daily budget check (#517)"
 
 health="$(health_stub)"

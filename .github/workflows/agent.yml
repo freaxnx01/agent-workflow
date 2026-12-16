@@ -58,6 +58,10 @@ jobs:
       # billed to the API credit instead of the subscription. Review stays on
       # CLAUDE_CODE_OAUTH_TOKEN.
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      # Optional (#824): selected by the issue's billing:team / billing:personal
+      # label for implement, review and self-fix; absent, CLAUDE_CODE_OAUTH_TOKEN.
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
     with:
       issue-number: ${{ github.event.issue.number }}
       runner-labels: '["ubuntu-latest"]'

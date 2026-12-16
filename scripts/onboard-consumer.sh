@@ -348,6 +348,13 @@ build_agent_yml() {
   # a new secret has to be released before onboarding pins repos to it — see
   # "Release ordering matters" in docs/CONSUMER-SETUP.md.
   secrets_block+=$'\n      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}'
+  # Always emitted, same reasoning as NTFY_* (#824). Optional: the pipeline
+  # picks one by the issue's billing:team / billing:personal label and falls
+  # back to CLAUDE_CODE_OAUTH_TOKEN when the label or the secret is absent.
+  # Like ANTHROPIC_API_KEY above, only valid against a $REF whose
+  # agent-implement.yml declares them — release ordering applies.
+  secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}'
+  secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}'
 
   with_block=$'      issue-number: ${{ github.event.issue.number }}'
   with_block+=$'\n      runner-labels: '"'$RUNNER_LABELS'"
