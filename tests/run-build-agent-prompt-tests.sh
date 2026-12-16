@@ -204,6 +204,16 @@ assert_not_contains "$az_tail" 'open a DRAFT pull' "azdo does not ask the agent 
 assert_contains "$az_tail" 'Do NOT open a pull request yourself' "azdo says who opens it"
 assert_contains "$az_tail" 'push the'            "azdo still requires a branch and push"
 
+# The closing message becomes the PR description on this forge (#821): the driver
+# reads `.result` and opens the PR with it, so the agent has to shape it.
+assert_contains "$az_tail" '## Summary'      "azdo asks for a Summary heading in the closing message"
+assert_contains "$az_tail" '## Changes'      "azdo asks for a Changes heading"
+assert_contains "$az_tail" '## Testing'      "azdo asks for a Testing heading"
+assert_contains "$az_tail" 'PR description'  "azdo says the closing message becomes the PR description"
+assert_contains "$az_tail" '3500 characters' "azdo states the length budget"
+# On GitHub the agent writes the PR body itself, so there is no budget to state.
+assert_not_contains "$gh_tail" '3500 characters' "github states no closing-message budget"
+
 # PROMPT_PUSH=0: in a pipeline run the agent works in its own workspace behind
 # the user boundary (#591), seeded from a bundle. There is no remote there, so
 # telling it to push would send it looking for a credential it does not have.
@@ -216,6 +226,8 @@ nopush_tail="$(cat "$fs_dir/az-nopush.md" 2>/dev/null || true)"
 assert_contains "$nopush_tail" 'Do NOT push'     "prompt_PushOff_SaysDoNotPush"
 assert_not_contains "$nopush_tail" 'push the'    "prompt_PushOff_DropsThePushInstruction"
 assert_contains "$nopush_tail" 'NEW BRANCH'      "prompt_PushOff_StillAsksForABranch"
+assert_contains "$nopush_tail" '## Summary'      "prompt_PushOff_StillAsksForAPrShapedSummary"
+assert_contains "$nopush_tail" '3500 characters' "prompt_PushOff_StatesTheLengthBudget"
 assert_not_contains "$nopush_tail" 'Closes #7'   "prompt_PushOff_KeepsDroppingTheClosesPhrase"
 if cmp -s "$fs_dir/az.md" "$fs_dir/az-push1.md"; then
   pass "prompt_Default_Unchanged"
