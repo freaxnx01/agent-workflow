@@ -480,6 +480,7 @@ main() {
   resolve_enrich_cmd
   (( DRY_RUN )) || require_sdk_runtime
   resolve_billing_labels
+  (( DRY_RUN )) && log "billing label: ${BILLING_LABEL:-none}"
 
   export AUTOPILOT_LOG_DIR="${AUTOPILOT_LOG_DIR:-$CACHE_DIR/logs}"
 

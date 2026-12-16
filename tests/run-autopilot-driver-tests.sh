@@ -1053,6 +1053,18 @@ case "$edits" in
   *) fail "billing=personal: one call adds billing:personal and removes billing:team" "edits were: $edits" ;;
 esac
 
+# --dry-run says which billing label a real run would apply.
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-team.conf" "$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run 2>&1)"
+case "$out" in
+  *"billing label: billing:team"*) pass "dry-run logs the billing label (team)" ;;
+  *) fail "dry-run logs the billing label (team)" "output was: $out" ;;
+esac
+out="$("$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run 2>&1)"
+case "$out" in
+  *"billing label: none"*) pass "dry-run logs billing label none without host.conf" ;;
+  *) fail "dry-run logs billing label none without host.conf" "output was: $out" ;;
+esac
+
 # An invalid value bills nobody silently: exit 4 before any write.
 printf 'billing=Team\n' > "$TMPDIR_T/host-bad.conf"
 rc=0; out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-bad.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)" || rc=$?

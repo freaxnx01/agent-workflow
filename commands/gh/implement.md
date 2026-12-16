@@ -210,11 +210,20 @@ helper sets strict mode, which must not leak into this shell:
 
 ```bash
 lib="$HOME/.claude/scripts/lib/host-billing.sh"
-billing=$(bash -c 'source "$1" && host_billing_label' _ "$lib"); rc=$?
-other=$(bash -c 'source "$1" && host_billing_other_label' _ "$lib")
-echo "rc=$rc billing=$billing other=$other"
+conf="${AGENT_WORKFLOW_HOST_CONF:-$HOME/.config/agent-workflow/host.conf}"
+if [ ! -f "$lib" ]; then
+  [ -f "$conf" ] && echo "lib-missing" || echo "no-host-config"
+else
+  billing=$(bash -c 'source "$1" && host_billing_label' _ "$lib"); rc=$?
+  other=$(bash -c 'source "$1" && host_billing_other_label' _ "$lib")
+  echo "rc=$rc billing=$billing other=$other"
+fi
 ```
 
+- **`no-host-config`** (helper not installed and no host.conf) → skip this step, no label;
+  the run uses the repo's default token.
+- **`lib-missing`** (host.conf exists but the helper is not installed) → **stop** and tell
+  the user to re-run `setup/link-commands.sh`; dispatching would silently drop the label.
 - **`rc` non-zero** (an invalid value such as `billing=Team`, or an unreadable file) →
   **stop and report the error.** Do not dispatch: a silent fallback would bill the run
   to the wrong subscription.

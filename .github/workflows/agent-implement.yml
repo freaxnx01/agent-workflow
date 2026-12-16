@@ -740,8 +740,9 @@ jobs:
 
       # Which OAuth secret every Claude call of this run bills to (#824): the
       # `billing:team` / `billing:personal` label picks the _TEAM / _PERSONAL
-      # secret; no label, both labels, or an unset secret falls back to
-      # CLAUDE_CODE_OAUTH_TOKEN with a warning. Skipped in stub mode, where the
+      # secret. No label falls back to CLAUDE_CODE_OAUTH_TOKEN silently; both
+      # labels, or an unset selected secret, fall back to it with a
+      # `::warning::`. Skipped in stub mode, where the
       # empty output selects the fallback as well. Not gated on has-api-key:
       # the review jobs use the result even when the SDK step implements.
       - name: Classify billing

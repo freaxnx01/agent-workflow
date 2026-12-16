@@ -3,9 +3,9 @@
 # Copy to ~/.config/agent-workflow/host.conf and edit. The real file is NOT in
 # git: it describes this machine, and agent-workflow is a public repo.
 #
-# Syntax: key=value, one per line. '#' starts a comment, blank lines are
-# ignored, whitespace around key and value is trimmed. Unknown keys are
-# ignored (this file is shared with other tools).
+# Syntax: key=value, one per line. Lines starting with '#' are comments; no
+# trailing comments after a value. Blank lines are ignored, whitespace around
+# key and value is trimmed. Unknown keys are ignored (this file is shared with other tools).
 
 # Which Claude subscription dispatches from this host bill. The dispatcher
 # labels the issue billing:team or billing:personal, and the pipeline then
