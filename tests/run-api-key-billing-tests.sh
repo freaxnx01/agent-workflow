@@ -8,9 +8,11 @@
 #   2. the claude-implement.yml shim declares it, required: false;
 #   3. the key is referenced by exactly two steps: "Detect API key" (id
 #      api_key) and "Run Claude Agent SDK" (id claude_sdk_run, via env:);
-#   4. "Run Claude Code" (the base action) gets no key, gets the plain OAuth
-#      token, and is gated on has-api-key != 'true'; the SDK step is gated on
-#      == 'true' and carries the same wall-clock cap;
+#   4. "Run Claude Code" (the base action) gets no key, gets the OAuth token
+#      selected by the issue's billing:* label (#824 — the _TEAM / _PERSONAL
+#      secret, falling back to CLAUDE_CODE_OAUTH_TOKEN), and is gated on
+#      has-api-key != 'true'; the SDK step is gated on == 'true' and carries
+#      the same wall-clock cap;
 #   5. nothing else (no review, no self-fix, no job-level env) references it;
 #   6. the upload and adapt steps read execution_file from either run step.
 #
@@ -43,7 +45,9 @@ import sys, yaml
 wf_path, shim_path = sys.argv[1], sys.argv[2]
 KEY_REF = "secrets.ANTHROPIC_API_KEY"
 WANT_KEY = "${{ secrets.ANTHROPIC_API_KEY }}"
-WANT_OAUTH = "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"
+WANT_OAUTH = ("${{ steps.billing.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || "
+              "steps.billing.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || "
+              "secrets.CLAUDE_CODE_OAUTH_TOKEN }}")   # #824: OAuth secret picked by billing label
 GATE_OFF = "steps.api_key.outputs.has-api-key != 'true'"
 GATE_ON = "steps.api_key.outputs.has-api-key == 'true'"
 FALLBACK = "steps.claude_run.outputs.execution_file || steps.claude_sdk_run.outputs.execution_file"
