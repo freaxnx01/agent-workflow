@@ -143,6 +143,18 @@ comments="$(printf '%s' "$issue_json" \
     printf 'pipeline can link the PR back to this issue (find-pipeline-pr.sh\n'
     printf 'searches for that exact phrase).\n'
   fi
+
+  # Azure DevOps only, and both branches of it: the driver builds the PR
+  # description from this run's closing message (#821), which is the only
+  # agent-authored text that crosses the user boundary. On GitHub the agent
+  # writes the PR body itself, so there is nothing to ask for here.
+  if [[ "${PROMPT_FORGE:-github}" == "azdo" ]]; then
+    printf '\n'
+    printf 'End the run with a closing message under the headings "## Summary",\n'
+    printf '"## Changes" and "## Testing". That message becomes the PR description,\n'
+    printf 'so it is what a reviewer reads first. Keep it under 3500 characters:\n'
+    printf 'anything beyond that is cut off.\n'
+  fi
 } > "$PROMPT_FILE"
 
 # Enrichment marker, read by /ai-stats. Derived from the body alone: a plan
