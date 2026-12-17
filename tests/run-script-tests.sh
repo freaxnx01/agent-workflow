@@ -3261,6 +3261,58 @@ assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
 ec="$(run_capture_ec env ISSUE_NUMBER=1 PIPELINE_PRS_JSON='[]' bash "$FIND_PR")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
 
+# --- PR-number mode (#739) ---
+pr_json() {  # <author> <isDraft> <isCrossRepository> <state> <closing-refs-json> <body>
+  jq -nc --arg a "$1" --argjson d "$2" --argjson x "$3" --arg s "$4" --argjson c "$5" --arg b "$6" \
+    '{number:17,state:$s,isDraft:$d,isCrossRepository:$x,headRefOid:"deadbeef",headRefName:"feat/x",
+      author:{login:$a},body:$b,closingIssuesReferences:$c}'
+}
+REF42='[{"number":42,"repository":{"name":"r","owner":{"login":"o"}}}]'
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'app/github-actions' true false OPEN "$REF42" '')")"
+assert_contains "$out" 'found=true'      "PR mode: allowlisted draft closing one issue → found"
+assert_contains "$out" 'issue-number=42' "PR mode: issue derived from closingIssuesReferences"
+assert_contains "$out" 'head-sha=deadbeef' "PR mode: emits the PR's current head"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[]' 'Closes #42')")"
+assert_contains "$out" 'issue-number=42' "PR mode: body keyword fallback when no closing reference"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true true OPEN "$REF42" '')")"
+assert_contains "$out" 'found=false'          "PR mode: fork refused even with an allowlisted author"
+assert_contains "$out" 'reason=PR is from a fork' "PR mode: fork reason"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'some-human' true false OPEN "$REF42" '')")"
+assert_contains "$out" 'found=false' "PR mode: non-allowlisted author refused"
+assert_contains "$out" 'reason=PR author is not in the pipeline author allowlist' "PR mode: author reason"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' false false OPEN "$REF42" '')")"
+assert_contains "$out" 'reason=PR is not a draft' "PR mode: ready PR refused (A5)"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false CLOSED "$REF42" '')")"
+assert_contains "$out" 'reason=PR is not open' "PR mode: closed PR refused"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[]' 'Closes #42 and closes #43')")"
+assert_contains "$out" 'reason=PR does not close exactly one issue in o/r' "PR mode: two issues refused"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[{"number":42,"repository":{"name":"other","owner":{"login":"o"}}}]' '')")"
+assert_contains "$out" 'found=false' "PR mode: a closing reference in another repo does not count"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r PIPELINE_PR_JSON='{}')"
+assert_contains "$out" 'reason=PR not found' "PR mode: unknown PR refused"
+
+ec="$(run_capture_ec env -u ISSUE_NUMBER -u PR_NUMBER REPO=o/r bash "$FIND_PR")"
+assert_equals "$ec" "2" "neither ISSUE_NUMBER nor PR_NUMBER → exit 2"
+ec="$(run_capture_ec env -u ISSUE_NUMBER PR_NUMBER=abc REPO=o/r bash "$FIND_PR")"
+assert_equals "$ec" "2" "non-numeric PR_NUMBER → exit 2"
+
 section "check-merge-envelope — per-gate evaluation (ADR-002)"
 
 ENVELOPE="$ROOT/scripts/check-merge-envelope.sh"
