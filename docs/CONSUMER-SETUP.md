@@ -564,6 +564,13 @@ The pipeline recognises that as the `out_of_credits` **pause class**: it raises
 one alarm issue, pushes one ntfy notification, and stops new dispatches until
 the alarm is closed. Full operator guide: [ALARMS.md](ALARMS.md).
 
+The Claude path has the same failure with a different bill. When Anthropic
+refuses a run for billing — an API key past its spend limit, or a subscription
+past its monthly spend or weekly usage limit — that is the `claude_billing`
+pause class (#797): same alarm issue, same ntfy push, same resume flow, and
+likewise never counted as an attempt. It needs no extra secret or variable;
+the pipeline reads it out of the run's own result.
+
 Nothing here is required — with none of it configured, the alarm issue is still
 raised and read; only the push is skipped.
 
