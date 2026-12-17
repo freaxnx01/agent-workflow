@@ -1,0 +1,693 @@
+name: Agent Review (reusable)
+
+# Review-only rerun (#739). Reviews the CURRENT head of an existing pipeline PR
+# as the pipeline identity and applies its lane's gate: on approve the
+# human-merge lane promotes the draft to ready, the AI-merge lane arms the
+# auto-merge behind the merge envelope. It never implements and never
+# self-fixes: a request_changes verdict is held, not fixed.
+#
+# Consumer trigger: dispatch your workflow_dispatch stub that calls this file,
+# not this file itself (it has no workflow_dispatch). The stub is
+# agent-review.yml in a repo onboarded by onboard-consumer.sh and review.yml in
+# this repo, e.g.:
+#
+#   gh workflow run review.yml -f pr-number=N
+#
+# A PR that is not a pipeline PR (fork, closed, not a draft, closes no single
+# issue, author not allowlisted) is refused before any agent call; a head that
+# already carries a usable review is skipped, so a repeated dispatch spends
+# nothing.
+
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        description: Number of the pipeline PR to review.
+        type: number
+        required: true
+      ai-review-human-merge:
+        description: |
+          Per-repo opt-in to the human-merge lane. The PR's issue must also
+          carry the `ai-review-human-merge` label. On approve the draft is
+          promoted to ready; a human merges.
+        type: boolean
+        default: false
+      ai-review-ai-merge:
+        description: |
+          Per-repo opt-in to the AI-merge lane. The PR's issue must also carry
+          the `ai-review-ai-merge` label. On approve, inside the merge
+          envelope, auto-merge is armed. Human-merge wins when both are on.
+        type: boolean
+        default: false
+      pipeline-author-allowlist:
+        description: |
+          Newline-separated PR author logins treated as the pipeline. A PR by
+          anyone else is refused before any review.
+        type: string
+        default: 'github-actions[bot]'
+      review-model:
+        description: Model the review agent runs on.
+        type: string
+        default: claude-opus-5
+      runner-labels:
+        description: JSON array of runner labels for the review job.
+        type: string
+        default: '["ubuntu-latest"]'
+      gate-runner-labels:
+        description: |
+          JSON array of runner labels for the gate jobs, which never run an
+          agent (#535, ADR-020). Empty uses `runner-labels`.
+        type: string
+        default: ''
+      pipeline-repo:
+        description: Repo the pipeline scripts are checked out from.
+        type: string
+        default: freaxnx01/agent-workflow
+      pipeline-ref:
+        description: Ref of `pipeline-repo` the scripts are checked out at.
+        type: string
+        default: main
+      local-scripts:
+        description: Test-only. Use this repo's own scripts/ (self-test mode).
+        type: boolean
+        default: false
+      stub-review-verdict:
+        description: |
+          Test-only. When non-empty, no agent runs: the verdict is this value,
+          and a PATH-shimmed `gh` mock captures every gh call.
+        type: string
+        default: ''
+      stub-pr-json:
+        description: Test-only. One PR object replacing `gh pr view`.
+        type: string
+        default: ''
+      stub-issue-labels:
+        description: Test-only. Labels of the PR's issue, replacing `gh issue view`.
+        type: string
+        default: ''
+      stub-existing-comments:
+        description: Test-only. PR comment bodies, replacing the comment fetch.
+        type: string
+        default: ''
+      stub-pr-files:
+        description: Test-only. Newline-separated diff file list for the merge envelope.
+        type: string
+        default: ''
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN:
+        description: OAuth token for Claude Code (generated via `claude setup-token`).
+        required: true
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM:
+        description: |
+          Optional (#824). OAuth token of the team subscription, used for the
+          review when the PR's issue carries the `billing:team` label. Empty or
+          unset falls back to CLAUDE_CODE_OAUTH_TOKEN.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL:
+        description: |
+          Optional (#824). OAuth token of the personal subscription, used for
+          the review when the PR's issue carries the `billing:personal` label.
+          Empty or unset falls back to CLAUDE_CODE_OAUTH_TOKEN.
+        required: false
+      PIPELINE_APP_ID:
+        description: |
+          GitHub App ID (#55). When set with PIPELINE_APP_PRIVATE_KEY, the
+          review is posted and the auto-merge armed as the App. Optional.
+        required: false
+      PIPELINE_APP_PRIVATE_KEY:
+        description: PEM private key for the App named by PIPELINE_APP_ID. Optional.
+        required: false
+    outputs:
+      found:
+        description: '"true" when the PR passed every pipeline-PR check.'
+        value: ${{ jobs.review.outputs.found }}
+      refusal-reason:
+        description: Why the PR was refused; empty when found.
+        value: ${{ jobs.review.outputs.refusal-reason }}
+      already-reviewed:
+        description: '"true" when the head already carried a usable review, so none ran.'
+        value: ${{ jobs.review.outputs.already-reviewed }}
+      lane:
+        description: '"human-merge", "ai-merge" or "none".'
+        value: ${{ jobs.review.outputs.lane }}
+      verdict:
+        description: The review verdict; empty when no review ran.
+        value: ${{ jobs.review.outputs.verdict }}
+      ready-attempted:
+        description: Test-only. Whether `gh pr ready` was called (gh mock log).
+        value: ${{ jobs.gate_human_merge.outputs.ready-attempted || jobs.gate_ai_merge.outputs.ready-attempted }}
+      merge-attempted:
+        description: Test-only. Whether `gh pr merge` was called (gh mock log).
+        value: ${{ jobs.gate_human_merge.outputs.merge-attempted || jobs.gate_ai_merge.outputs.merge-attempted }}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: agent-review-${{ github.repository }}-${{ inputs.pr-number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    name: AI review — PR #${{ inputs.pr-number }}
+    runs-on: ${{ fromJSON(inputs.runner-labels) }}
+    # review-pr.sh caps its agent at 10 minutes (#490); the rest is setup.
+    timeout-minutes: 20
+    env:
+      # The mint step's `if:` tests this, because the `secrets` context is not
+      # available in `if:` (#430).
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    outputs:
+      found:            ${{ steps.find_pr.outputs.found }}
+      refusal-reason:   ${{ steps.find_pr.outputs.reason }}
+      pr-number:        ${{ steps.find_pr.outputs.pr-number }}
+      head-sha:         ${{ steps.find_pr.outputs.head-sha }}
+      issue-number:     ${{ steps.find_pr.outputs.issue-number }}
+      already-reviewed: ${{ steps.exists.outputs.exists }}
+      lane:             ${{ steps.lane.outputs.lane }}
+      self-mod-blocked: ${{ steps.self_mod_guard.outputs.blocked }}
+      verdict:          ${{ steps.verdict.outputs.value }}
+      reason:           ${{ steps.review.outputs.reason || steps.review_stub.outputs.reason }}
+    steps:
+      - name: Mint pipeline App token (optional)
+        # Each job mints its own: an installation token must never travel
+        # between jobs through a job output, which is not secret-masked.
+        id: app_token
+        if: ${{ env.PIPELINE_APP_ID != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ secrets.PIPELINE_APP_ID }}
+          private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+
+      - name: Checkout consumer repo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/mocks
+            tests/fixtures
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: |
+          mkdir -p .claude-pipeline/scripts \
+                   .claude-pipeline/tests/mocks \
+                   .claude-pipeline/tests/fixtures
+          cp -r scripts/. .claude-pipeline/scripts/
+          if [[ -d tests/mocks ]]; then
+            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
+          fi
+          if [[ -d tests/fixtures ]]; then
+            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
+          fi
+
+      - name: Wire gh mock (test mode)
+        # ISSUE_LABELS is exported here, in stub mode only: the lane scripts
+        # skip `gh issue view` whenever the variable is SET, even empty (#253),
+        # so an always-present `env:` key would read every real issue as
+        # unlabelled and the lane would always be `none`.
+        if: inputs.stub-review-verdict != ''
+        env:
+          STUB_LABELS: ${{ inputs.stub-issue-labels }}
+        run: |
+          log="$RUNNER_TEMP/gh-mock.log"; : > "$log"
+          printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\nGH_MOCK_LOG=%s\n' \
+            "$GITHUB_WORKSPACE" "$PATH" "$log" >> "$GITHUB_ENV"
+          printf 'ISSUE_LABELS<<__STUB_LABELS__\n%s\n__STUB_LABELS__\n' "$STUB_LABELS" >> "$GITHUB_ENV"
+
+      - name: Find the pipeline PR
+        id: find_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PIPELINE_PR_JSON: ${{ inputs.stub-pr-json }}
+        run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
+
+      - name: Report a refused PR
+        # Annotates and ends the run green: a refusal is an answer, not a fault.
+        if: steps.find_pr.outputs.found != 'true'
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
+          REASON: ${{ steps.find_pr.outputs.reason }}
+        run: |
+          printf '::error::PR #%s refused, no review run: %s\n' "$PR_NUMBER" "$REASON"
+          printf 'Review refused for PR #%s: %s\n' "$PR_NUMBER" "$REASON" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check for an existing review of this head
+        id: exists
+        if: steps.find_pr.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+          EXISTING_COMMENTS: ${{ inputs.stub-existing-comments }}
+        run: bash .claude-pipeline/scripts/check-review-exists.sh
+
+      - name: Report an already-reviewed head
+        # Not a silent green no-op: say why nothing ran and how to get a new review.
+        if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'true'
+        env:
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: |
+          msg="PR #$PR_NUMBER head $HEAD_SHA already has a usable AI review, so nothing was re-run. To get a new review push a commit; otherwise promote or merge it by hand."
+          printf '::notice::%s\n' "$msg"
+          printf '%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check human-merge lane
+        id: human_gate
+        if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ steps.find_pr.outputs.issue-number }}
+          INPUT_AI_REVIEW_HUMAN_MERGE: ${{ inputs.ai-review-human-merge }}
+        run: bash .claude-pipeline/scripts/check-human-merge-gate.sh
+
+      - name: Check AI-merge lane
+        id: ai_gate
+        if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ steps.find_pr.outputs.issue-number }}
+          INPUT_AI_REVIEW_AI_MERGE: ${{ inputs.ai-review-ai-merge }}
+        run: bash .claude-pipeline/scripts/check-ai-merge-gate.sh
+
+      - name: Resolve the lane
+        # Human-merge wins when both are enabled, as in agent-implement.yml.
+        id: lane
+        if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'false'
+        env:
+          HUMAN: ${{ steps.human_gate.outputs.enabled }}
+          AI: ${{ steps.ai_gate.outputs.enabled }}
+        run: |
+          lane=none
+          if [[ "$AI" == true ]]; then lane=ai-merge; fi
+          if [[ "$HUMAN" == true ]]; then lane=human-merge; fi
+          printf 'lane=%s\n' "$lane" >> "$GITHUB_OUTPUT"
+
+      - name: Self-modification guard (ADR-002 — agent-workflow itself)
+        # Same rule as agent-implement.yml: the pipeline never auto-merges into
+        # its own repo outside test mode. When blocked, billing, CLI install and
+        # the agent review are skipped; the gate job reads `blocked` and posts
+        # the refusal. Not Layer-2 testable: stub mode always sets blocked=false.
+        id: self_mod_guard
+        if: steps.lane.outputs.lane == 'ai-merge'
+        env:
+          REPO: ${{ github.repository }}
+          STUB: ${{ inputs.stub-review-verdict }}
+        run: |
+          blocked=false
+          if [[ -z "$STUB" && "$REPO" == 'freaxnx01/agent-workflow' ]]; then blocked=true; fi
+          printf 'blocked=%s\n' "$blocked" >> "$GITHUB_OUTPUT"
+
+      - name: Classify billing
+        # #824: the PR's issue `billing:team` / `billing:personal` label picks
+        # which OAuth secret the review bills to, as in agent-implement.yml.
+        # Skipped for a refused PR, an already-reviewed head and in stub mode;
+        # an empty output selects the CLAUDE_CODE_OAUTH_TOKEN fallback.
+        id: billing
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && steps.exists.outputs.exists == 'false'
+          && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ steps.find_pr.outputs.issue-number }}
+          # Presence only — the secrets themselves are never passed to this step.
+          HAS_TEAM_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM != '' }}
+          HAS_PERSONAL_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL != '' }}
+        run: bash .claude-pipeline/scripts/classify-billing.sh
+
+      - name: Install Claude Code CLI
+        id: install_cli
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && steps.exists.outputs.exists == 'false'
+          && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
+        run: bash .claude-pipeline/scripts/install-claude-cli.sh
+
+      - name: Run agent review
+        id: review
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && steps.exists.outputs.exists == 'false'
+          && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
+        env:
+          # A3: the App identity when configured, so bridge sees a pipeline author.
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          # The head this run just looked up, never one carried from an earlier run.
+          HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+          AGENT: claude
+          AGENT_CMD: ${{ github.workspace }}/.claude-pipeline/scripts/lib/agent-cmd-claude.sh
+          MODEL: ${{ inputs.review-model }}
+          # #824: same selection as agent-implement.yml; no label → the default.
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.billing.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || steps.billing.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: bash .claude-pipeline/scripts/review-pr.sh
+
+      - name: Stub agent review (test mode)
+        id: review_stub
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && steps.exists.outputs.exists == 'false'
+          && inputs.stub-review-verdict != ''
+        env:
+          VERDICT: ${{ inputs.stub-review-verdict }}
+        run: |
+          printf 'verdict=%s\n' "$VERDICT" >> "$GITHUB_OUTPUT"
+          printf 'reason=stubbed verdict for test mode\n' >> "$GITHUB_OUTPUT"
+
+      - name: Resolve review verdict
+        id: verdict
+        if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'false'
+        env:
+          REAL: ${{ steps.review.outputs.verdict }}
+          STUB: ${{ steps.review_stub.outputs.verdict }}
+        run: printf 'value=%s\n' "${REAL:-$STUB}" >> "$GITHUB_OUTPUT"
+
+  gate_human_merge:
+    # ADR-020: the promotion decision, on its own runner, never an agent.
+    # Promotes the draft to ready only; it never merges.
+    name: Gate human merge — PR #${{ inputs.pr-number }}
+    needs: review
+    if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.lane == 'human-merge' && needs.review.outputs.verdict != '' }}
+    runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    outputs:
+      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
+      ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+    steps:
+      - name: Checkout consumer repo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/mocks
+            tests/fixtures
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: |
+          mkdir -p .claude-pipeline/scripts \
+                   .claude-pipeline/tests/mocks \
+                   .claude-pipeline/tests/fixtures
+          cp -r scripts/. .claude-pipeline/scripts/
+          if [[ -d tests/mocks ]]; then
+            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
+          fi
+          if [[ -d tests/fixtures ]]; then
+            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
+          fi
+
+      - name: Wire gh mock (test mode)
+        if: inputs.stub-review-verdict != ''
+        run: |
+          log="$RUNNER_TEMP/gh-mock.log"; : > "$log"
+          printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$GITHUB_WORKSPACE" "$PATH" >> "$GITHUB_ENV"
+          printf 'GH_MOCK_LOG=%s\n' "$log" >> "$GITHUB_ENV"
+
+      - name: Find the pipeline PR
+        # Re-found on the gate's own runner: the decision binds to what this
+        # lookup sees, not to the review job's claim (#535).
+        id: find_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PIPELINE_PR_JSON: ${{ inputs.stub-pr-json }}
+        run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
+
+      - name: Check verdict binding
+        id: binding
+        if: needs.review.outputs.verdict == 'approve'
+        env:
+          REVIEW_PR_NUMBER: ${{ needs.review.outputs.pr-number }}
+          CLAIMED_HEAD_SHA: ${{ needs.review.outputs.head-sha }}
+          GATE_FOUND: ${{ steps.find_pr.outputs.found }}
+          GATE_PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: bash .claude-pipeline/scripts/check-verdict-binding.sh
+
+      - name: Recheck plan coverage
+        # #568: only `partial` holds promotion; a human merges in this lane.
+        id: coverage
+        continue-on-error: true
+        if: steps.binding.outputs.bound == 'true' && inputs.stub-review-verdict == ''
+        env:
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .claude-pipeline/scripts/plan-coverage-step.sh
+
+      - name: Promote draft to ready (human-merge — no auto-merge)
+        if: steps.binding.outputs.bound == 'true' && steps.coverage.outputs.coverage != 'partial'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+        run: |
+          # Tolerate a redundant `gh pr ready` (e.g. PR already ready) — a
+          # human still merges, so this must not fail the job.
+          gh pr ready "$PR_NUMBER" --repo "$REPO" || true
+          gh pr comment "$PR_NUMBER" --repo "$REPO" \
+            --body "Reviewed ✓ — promoted to ready. Merge is yours."
+
+      - name: Mark issue blocked when review refuses
+        if: |
+          needs.review.outputs.verdict != 'approve'
+          || steps.binding.outputs.bound != 'true'
+          || steps.coverage.outputs.coverage == 'partial'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue-number }}
+          PR_NUMBER: ${{ needs.review.outputs.pr-number }}
+          FOUND: 'true'
+          VERDICT: ${{ needs.review.outputs.verdict }}
+          REVIEW_REASON: ${{ needs.review.outputs.reason }}
+          # The review-only run never self-fixes (#739 A2).
+          SELF_FIX_OUTCOME: skipped
+          BINDING_REASON: ${{ steps.binding.outputs.reason }}
+          # #568: only a partial grade is a reason; unverifiable never is.
+          PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}
+          MODE: human-merge
+        run: bash .claude-pipeline/scripts/post-auto-review-block.sh
+
+      - name: Verify gh mock log (test mode)
+        # Surface merge-attempted (must be false) and ready-attempted
+        # (true on approve) so the act assertions can verify behavior.
+        if: inputs.stub-review-verdict != '' && always()
+        id: verify_mock
+        run: bash .claude-pipeline/scripts/verify-gh-mock-merge.sh
+
+  gate_ai_merge:
+    # ADR-020: the AI-merge decision, on its own runner, never an agent.
+    name: Gate AI merge — PR #${{ inputs.pr-number }}
+    needs: review
+    # A self-mod-blocked run has no verdict (the agent call is skipped), yet the
+    # gate must still run so the ADR-002 refusal posts. Not Layer-2 testable:
+    # stub mode always sets blocked=false, so this path never runs under act.
+    if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.lane == 'ai-merge' && (needs.review.outputs.verdict != '' || needs.review.outputs.self-mod-blocked == 'true') }}
+    runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
+    timeout-minutes: 15
+    env:
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
+      ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+    steps:
+      - name: Mint pipeline App token (optional)
+        # The gate never pushes. The App token reads the required checks
+        # github.token cannot see (#482) and arms the auto-merge, so the merge
+        # closes the PR's linked issue (game-rhyflitzer #1554). Each job mints
+        # its own: a job output is not secret-masked.
+        id: app_token
+        if: ${{ env.PIPELINE_APP_ID != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ secrets.PIPELINE_APP_ID }}
+          private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+
+      - name: Checkout consumer repo
+        # Needed so .claude-auto-merge-blocklist (if present) is on disk
+        # for check-merge-envelope.sh to read.
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Checkout agent-workflow scripts
+        if: ${{ !inputs.local-scripts }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          repository: ${{ inputs.pipeline-repo }}
+          ref: ${{ inputs.pipeline-ref }}
+          path: .claude-pipeline
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            tests/mocks
+            tests/fixtures
+
+      - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        if: ${{ inputs.local-scripts }}
+        run: |
+          mkdir -p .claude-pipeline/scripts \
+                   .claude-pipeline/tests/mocks \
+                   .claude-pipeline/tests/fixtures
+          cp -r scripts/. .claude-pipeline/scripts/
+          if [[ -d tests/mocks ]]; then
+            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
+          fi
+          if [[ -d tests/fixtures ]]; then
+            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
+          fi
+
+      - name: Wire gh mock (test mode)
+        if: inputs.stub-review-verdict != ''
+        run: |
+          log="$RUNNER_TEMP/gh-mock.log"; : > "$log"
+          printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$GITHUB_WORKSPACE" "$PATH" >> "$GITHUB_ENV"
+          printf 'GH_MOCK_LOG=%s\n' "$log" >> "$GITHUB_ENV"
+
+      - name: Find the pipeline PR
+        # Re-found on the gate's own runner: the decision binds to what this
+        # lookup sees, not to the review job's claim (#535).
+        id: find_pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PIPELINE_PR_JSON: ${{ inputs.stub-pr-json }}
+        run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
+
+      - name: Check verdict binding
+        id: binding
+        if: needs.review.outputs.self-mod-blocked != 'true' && needs.review.outputs.verdict == 'approve'
+        env:
+          REVIEW_PR_NUMBER: ${{ needs.review.outputs.pr-number }}
+          CLAIMED_HEAD_SHA: ${{ needs.review.outputs.head-sha }}
+          GATE_FOUND: ${{ steps.find_pr.outputs.found }}
+          GATE_PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GATE_HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: bash .claude-pipeline/scripts/check-verdict-binding.sh
+
+      - name: Recheck plan coverage
+        id: coverage
+        continue-on-error: true
+        if: steps.binding.outputs.bound == 'true' && inputs.stub-review-verdict == ''
+        env:
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+        run: bash .claude-pipeline/scripts/plan-coverage-step.sh
+
+      # No "Wait for required checks" step: it exists for self-fix pushes, and
+      # this run never pushes. A pending required check fails gate 5 below.
+      - name: Check merge envelope
+        id: envelope
+        if: steps.binding.outputs.bound == 'true' && (inputs.stub-review-verdict != '' || steps.coverage.outputs.coverage == 'complete')
+        env:
+          # #482: github.token has no `checks` permission in this job, so it
+          # cannot see check runs; the App token can (Checks: read on the App).
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          # Stub seams — under stub-review-verdict the script skips its
+          # gh-cli calls and uses these values directly.
+          PR_AUTHOR: ${{ inputs.stub-review-verdict != '' && 'github-actions[bot]' || '' }}
+          PR_FILES: ${{ inputs.stub-pr-files }}
+          REQUIRED_CHECKS_STATUS: ${{ inputs.stub-review-verdict != '' && 'pass' || '' }}
+          REPO_ALLOWS_SQUASH: ${{ inputs.stub-review-verdict != '' && 'true' || '' }}
+          REPO_ALLOWS_AUTO_MERGE: ${{ inputs.stub-review-verdict != '' && 'true' || '' }}
+        run: bash .claude-pipeline/scripts/check-merge-envelope.sh
+
+      - name: Promote draft to ready + enable auto-merge
+        if: steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'
+        env:
+          # The App token, not github.token: a merge github.token arms runs as
+          # github-actions[bot], and GitHub then leaves `Closes #N` open
+          # (game-rhyflitzer #1554).
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: |
+          gh pr ready "$PR_NUMBER" --repo "$REPO"
+          gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"
+
+      - name: Mark issue blocked when review or envelope refuses
+        if: |
+          needs.review.outputs.self-mod-blocked == 'true'
+          || needs.review.outputs.verdict != 'approve'
+          || steps.binding.outputs.bound != 'true'
+          || (inputs.stub-review-verdict == '' && steps.coverage.outputs.coverage != 'complete')
+          || steps.envelope.outputs.envelope != 'pass'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue-number }}
+          PR_NUMBER: ${{ needs.review.outputs.pr-number }}
+          FOUND: 'true'
+          VERDICT: ${{ needs.review.outputs.verdict }}
+          REVIEW_REASON: ${{ needs.review.outputs.reason }}
+          # The review-only run never self-fixes (#739 A2).
+          SELF_FIX_OUTCOME: skipped
+          BINDING_REASON: ${{ steps.binding.outputs.reason }}
+          PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage }}
+          ENVELOPE: ${{ steps.envelope.outputs.envelope }}
+          ENVELOPE_REASON: ${{ steps.envelope.outputs.reason }}
+          FAILED_GATES: ${{ steps.envelope.outputs.failed-gates }}
+          SELF_MOD_BLOCKED: ${{ needs.review.outputs.self-mod-blocked }}
+        run: bash .claude-pipeline/scripts/post-auto-review-block.sh
+
+      - name: Verify gh mock log (test mode)
+        if: inputs.stub-review-verdict != '' && always()
+        id: verify_mock
+        run: bash .claude-pipeline/scripts/verify-gh-mock-merge.sh

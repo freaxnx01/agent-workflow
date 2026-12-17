@@ -84,6 +84,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/lib/detect-forge.sh"
 # shellcheck source=scripts/lib/forge.sh
 source "$SCRIPT_DIR/lib/forge.sh"
+# shellcheck source=scripts/lib/review-marker.sh
+source "$SCRIPT_DIR/lib/review-marker.sh"
 # Exported so the REVIEW_SCRIPT / FIX_CMD children inherit the forge.
 FORGE="${FORGE:-github}"
 export FORGE
@@ -246,7 +248,9 @@ post_or_skip() {
     existing="$(forge_pr_comments_json "$PR_NUMBER" 2>/dev/null || true)"
   fi
 
-  if printf '%s' "$existing" | grep -qF "$(marker)"; then
+  # #739: a review_failed comment at this head does not count — a retry at the
+  # same SHA must be able to post a real verdict.
+  if printf '%s' "$existing" | head_has_usable_review "$HEAD_SHA"; then
     printf 'skip-post: existing comment already marks head %s\n' "$HEAD_SHA"
     emit_output posted false
     return 0

@@ -1,0 +1,32 @@
+# Review-only re-run (#739) for this repo's own pipeline PRs:
+#   gh workflow run review.yml -f pr-number=N
+# Same lane and allowlist as agent.yml; local-scripts as in agent.yml.
+name: Agent review
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pipeline PR to review again (its current head)
+        required: true
+        type: number
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  review:
+    uses: ./.github/workflows/agent-review.yml
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+      PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+    with:
+      pr-number: ${{ inputs.pr-number }}
+      local-scripts: true
+      ai-review-human-merge: true
+      pipeline-author-allowlist: freaxnx01-pipeline[bot]

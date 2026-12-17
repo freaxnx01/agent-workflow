@@ -7,8 +7,13 @@
 # number isn't returned as a workflow output. This script searches for the
 # draft PR that closes the issue and is authored by the pipeline.
 #
-# Required environment variables:
-#   ISSUE_NUMBER  GitHub issue number the run was implementing.
+# Required environment variables (one of the two):
+#   ISSUE_NUMBER  GitHub issue number the run was implementing (issue mode).
+#   PR_NUMBER     Name one PR instead (PR mode, #739): it is read directly and
+#                 refused with a `reason` when it is missing, a fork, not open,
+#                 not a draft, does not close exactly one issue in $REPO, or
+#                 its author is outside AUTHOR_ALLOWLIST. Takes precedence over
+#                 ISSUE_NUMBER; the issue is derived from the PR.
 #   REPO          owner/repo (default: $GITHUB_REPOSITORY).
 #   GH_TOKEN      (or ambient gh auth).
 #
@@ -20,6 +25,7 @@
 #                      PR (e.g. opened by a third party to hijack the
 #                      review target) is filtered out before we
 #                      ever spend an agent turn on it.
+#   PIPELINE_PR_JSON   PR mode: one PR object, replaces `gh pr view` (tests).
 #   PIPELINE_PRS_JSON  Skip the `gh pr list` call and parse this JSON
 #                      blob instead. Used by Layer-1 tests.
 #   PIPELINE_PRS_JSON_SEQUENCE_CMD  Path to an executable that replaces
@@ -33,6 +39,8 @@
 #   head-sha   PR head commit SHA (empty if none found)
 #   head-ref   PR head branch name (empty if none found)
 #   found      true | false
+#   issue-number  Issue the PR closes (derived in PR mode, $ISSUE_NUMBER otherwise)
+#   reason     Why the PR was refused (PR mode only; empty when found)
 #
 # Exit codes:
 #   0  success — `found` may be true or false
@@ -40,8 +48,13 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-if [[ -z "${ISSUE_NUMBER:-}" ]]; then
-  printf 'error: ISSUE_NUMBER must be set\n' >&2
+PR_NUMBER="${PR_NUMBER:-}"
+if [[ -n "$PR_NUMBER" && ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+  printf 'error: PR_NUMBER must be a number (got %q)\n' "$PR_NUMBER" >&2
+  exit 2
+fi
+if [[ -z "$PR_NUMBER" && -z "${ISSUE_NUMBER:-}" ]]; then
+  printf 'error: ISSUE_NUMBER or PR_NUMBER must be set\n' >&2
   exit 2
 fi
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
@@ -124,7 +137,65 @@ ALLOWED_JSON="$(printf '%s\n' "$AUTHOR_ALLOWLIST" \
   | awk 'NF > 0' \
   | jq -R . | jq -sc .)"
 
-if [[ -n "${PIPELINE_PRS_JSON:-}" ]]; then
+# --- PR-number mode (#739): one named PR, for agent-review.yml ---------------
+fetch_pr() {
+  if [[ -n "${PIPELINE_PR_JSON:-}" ]]; then
+    printf '%s' "$PIPELINE_PR_JSON"
+    return
+  fi
+  gh pr view "$PR_NUMBER" --repo "$REPO" \
+    --json number,state,isDraft,isCrossRepository,headRefOid,headRefName,author,body,closingIssuesReferences \
+    2>/dev/null || printf '{}'
+}
+
+# pr_refusal <pr-json> -> why the PR is refused before the allowlist, or "".
+# The fork check comes first: an allowlisted author name says nothing about
+# where the head branch lives.
+pr_refusal() {
+  printf '%s' "$1" | jq -r '
+    if (.number // null) == null then "PR not found"
+    elif .isCrossRepository != false then "PR is from a fork"
+    elif .state != "OPEN" then "PR is not open"
+    elif .isDraft != true then "PR is not a draft"
+    else "" end'
+}
+
+# issue_of_pr <pr-json> <repo> -> the one issue the PR closes in <repo>, or "".
+# Same two signals as closes_issue above, in the same order.
+issue_of_pr() {
+  printf '%s' "$1" | jq -r --arg repo "$2" '
+    ([(.closingIssuesReferences // [])[]
+        | select((.repository.owner.login + "/" + .repository.name) == $repo)
+        | .number] | unique) as $refs
+    | (if ($refs | length) > 0 then $refs
+       else [(.body // "")
+             | scan("(?i)\\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\\s+#([0-9]+)\\b")
+             | .[0] | tonumber] | unique
+       end)
+    | if length == 1 then (.[0] | tostring) else "" end'
+}
+
+select_by_pr() {
+  local pr_json reason=''
+  pr_json="$(fetch_pr)"
+  reason="$(pr_refusal "$pr_json")"
+  if [[ -z "$reason" ]]; then
+    ISSUE_NUMBER="$(issue_of_pr "$pr_json" "$REPO")"
+    [[ -n "$ISSUE_NUMBER" ]] || reason="PR does not close exactly one issue in $REPO"
+  fi
+  SELECTED='{}'
+  if [[ -z "$reason" ]]; then
+    SELECTED="$(select_from_json "[$pr_json]" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
+    [[ -n "$(printf '%s' "$SELECTED" | jq -r '.number // ""')" ]] \
+      || reason='PR author is not in the pipeline author allowlist'
+  fi
+  REASON="$reason"
+}
+
+REASON=''
+if [[ -n "$PR_NUMBER" ]]; then
+  select_by_pr
+elif [[ -n "${PIPELINE_PRS_JSON:-}" ]]; then
   # Explicit static seam — used by every non-retry test. No retry: a caller
   # that already knows the exact JSON to return doesn't want the loop.
   SELECTED="$(select_from_json "$PIPELINE_PRS_JSON" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
@@ -140,6 +211,7 @@ else
     attempt=$(( attempt + 1 ))
   done
 fi
+ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 pr_number="$(printf '%s' "$SELECTED" | jq -r '.number // ""')"
 head_sha="$(printf '%s' "$SELECTED" | jq -r '.headRefOid // ""')"
 head_ref="$(printf '%s' "$SELECTED" | jq -r '.headRefName // ""')"
@@ -150,7 +222,8 @@ else
   found=false
 fi
 
-printf 'found=%s pr-number=%s head-sha=%s head-ref=%s\n' "$found" "$pr_number" "$head_sha" "$head_ref"
+printf 'found=%s pr-number=%s head-sha=%s head-ref=%s issue-number=%s reason=%s\n' \
+  "$found" "$pr_number" "$head_sha" "$head_ref" "$ISSUE_NUMBER" "$REASON"
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   {
@@ -158,5 +231,7 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     printf 'pr-number=%s\n' "$pr_number"
     printf 'head-sha=%s\n'  "$head_sha"
     printf 'head-ref=%s\n'  "$head_ref"
+    printf 'issue-number=%s\n' "$ISSUE_NUMBER"
+    printf 'reason=%s\n'       "$REASON"
   } >> "$GITHUB_OUTPUT"
 fi
