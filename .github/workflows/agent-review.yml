@@ -257,6 +257,17 @@ jobs:
           EXISTING_COMMENTS: ${{ inputs.stub-existing-comments }}
         run: bash .claude-pipeline/scripts/check-review-exists.sh
 
+      - name: Report an already-reviewed head
+        # Not a silent green no-op: say why nothing ran and how to get a new review.
+        if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'true'
+        env:
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
+        run: |
+          msg="PR #$PR_NUMBER head $HEAD_SHA already has a usable AI review, so nothing was re-run. To get a new review push a commit; otherwise promote or merge it by hand."
+          printf '::notice::%s\n' "$msg"
+          printf '%s\n' "$msg" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Check human-merge lane
         id: human_gate
         if: steps.find_pr.outputs.found == 'true' && steps.exists.outputs.exists == 'false'
