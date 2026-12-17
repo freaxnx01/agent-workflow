@@ -487,18 +487,20 @@ jobs:
       PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
     with:
       pr-number: ${{ inputs.pr-number }}
+      runner-labels: '["ubuntu-latest"]'
       pipeline-ref: v2
       ai-review-human-merge: true
 ```
 
-Mirror the lane inputs (`ai-review-human-merge` / `ai-review-ai-merge`) and any `pipeline-author-allowlist` from the repo's `agent.yml`. Trigger it with:
+Mirror the lane inputs (`ai-review-human-merge` / `ai-review-ai-merge`), `runner-labels` and any `pipeline-author-allowlist` from the repo's `agent.yml`. Trigger it with:
 
 ```bash
 gh workflow run agent-review.yml -f pr-number=N
 ```
 
 - **What it refuses:** fork PRs, closed or non-draft (ready) PRs, authors outside the allowlist, and PRs that do not close exactly one issue. A refusal is an `::error::` annotation on a green run, not a red one.
-- **Repeat dispatches are free:** a second dispatch for a head that already carries a usable review posts nothing.
+- **The PR must be a draft:** an already-promoted (ready) PR is refused as "not a draft". Convert it back first (`gh pr ready N --undo`), then dispatch.
+- **Repeat dispatches are free:** a second dispatch for a head that already carries a usable review posts nothing and re-runs nothing; the run ends green with a `::notice::` and a step-summary line saying so. To get a new review, push a commit to the PR; otherwise promote or merge it by hand.
 - **It never self-fixes:** a `request_changes` verdict is held, not fixed.
 - **Release ordering:** the stub's `pipeline-ref` must point at a release that contains `agent-review.yml`; see "Release ordering matters" above.
 

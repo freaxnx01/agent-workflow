@@ -6,9 +6,12 @@ name: Agent Review (reusable)
 # auto-merge behind the merge envelope. It never implements and never
 # self-fixes: a request_changes verdict is held, not fixed.
 #
-# Consumer trigger (a workflow_dispatch stub that calls this file):
+# Consumer trigger: dispatch your workflow_dispatch stub that calls this file,
+# not this file itself (it has no workflow_dispatch). The stub is
+# agent-review.yml in a repo onboarded by onboard-consumer.sh and review.yml in
+# this repo, e.g.:
 #
-#   gh workflow run agent-review.yml -f pr-number=N
+#   gh workflow run review.yml -f pr-number=N
 #
 # A PR that is not a pipeline PR (fork, closed, not a draft, closes no single
 # issue, author not allowlisted) is refused before any agent call; a head that
