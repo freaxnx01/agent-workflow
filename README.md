@@ -28,6 +28,9 @@ Then start a **new** Claude Code session: `/commands` should list the console.
 what the bootstrap does and where it clones to, and a first-hour walkthrough
 from onboarding a repo to reviewing the pipeline's first draft PR.
 
+On Azure DevOps instead of GitHub? See
+[Other forges](docs/GETTING-STARTED.md#other-forges).
+
 ---
 
 ## Diagram
