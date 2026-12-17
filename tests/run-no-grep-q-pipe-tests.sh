@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# run-no-grep-q-pipe-tests.sh — guard for #660.
+# run-no-grep-q-pipe-tests.sh — guard for #660 and #831.
 #
 # `producer | grep -q` under `set -o pipefail` is a flaky false failure:
 # grep -q exits on the first match, the producer takes SIGPIPE (141) before it
@@ -15,6 +15,12 @@
 # Multi-stage producers capture the earlier stage first:
 #
 #   grep -qF -- "$pattern" <<< "$(tr -s '[:space:]' ' ' <<< "$text")"
+#
+# #831 is the same race with other readers that stop before EOF: `grep -m`
+# and an `awk` program that calls `exit` (tests/run-enrich-reenrich-doc-tests.sh
+# slice() failed most CI runs once commands/enrich.md grew). Same fix:
+#
+#   awk '... /stop/{exit} ...' <<< "$text"
 #
 # `grep -q FILE` after a `||` or `&&` is not this shape: grep reads the file
 # directly, there is no producer process to kill.
@@ -34,6 +40,13 @@ SELF="$(basename "${BASH_SOURCE[0]}")"
 # A pipe into grep carrying a -q flag cluster (-q, -qF, -Eq, -qxF, ...) or
 # --quiet. `(^|[^|])` keeps `||` out: that is an or-list, not a pipe.
 SHAPE='(^|[^|])\|[[:space:]]*grep([[:space:]]+-[A-Za-z-]+)*[[:space:]]+(-[A-Za-z]*q[A-Za-z]*|--quiet)'
+# #831: the same race with grep -m (a flag cluster such as -nEm1 or -m 1) and
+# an awk program that calls exit — the section slicers that read whole docs.
+# Only a single-line awk is seen; a program continued on the next line is not.
+# `| head` is left out on purpose: the race needs a producer that writes in
+# several chunks, and the ~90 `| head` sites in the suite cut short outputs.
+SHAPE+='|(^|[^|])\|[[:space:]]*grep([[:space:]]+-[A-Za-z-]+)*[[:space:]]+-[A-Za-z]*m'
+SHAPE+='|(^|[^|])\|[[:space:]]*awk[^|]*[{;][[:space:]]*exit'
 
 PASS=0
 FAIL=0
@@ -62,7 +75,7 @@ scan() {
   if [[ ${#hits[@]} -eq 0 ]]; then
     return 0
   fi
-  printf '      %d "| grep -q" pipe(s); use a here-string (#660):\n' "${#hits[@]}"
+  printf '      %d pipe(s) into an early-exiting reader; use a here-string (#660, #831):\n' "${#hits[@]}"
   printf '        %s\n' "${hits[@]}"
   return 1
 }
@@ -75,9 +88,9 @@ fi
 
 printf '\n── the tree ──\n'
 if scan "$HERE"; then
-  pass "no \"| grep -q\" pipe in run-*-tests.sh"
+  pass "no pipe into an early-exiting reader in run-*-tests.sh"
 else
-  fail "no \"| grep -q\" pipe in run-*-tests.sh"
+  fail "no pipe into an early-exiting reader in run-*-tests.sh"
 fi
 
 # ── Self-test ──────────────────────────────────────────────────────────────
@@ -112,6 +125,18 @@ assert_guard "fails on an echo pipe into a -q flag cluster" \
 
 assert_guard "fails on --quiet" \
   "$(fixture run-x-tests.sh "cat f | grep --quiet foo")" 1
+
+assert_guard "fails on a pipe into grep -m (#831)" \
+  "$(fixture run-x-tests.sh "printf '%s\\n' \"\$t\" | grep -nEm1 -- foo")" 1
+
+assert_guard "fails on a pipe into an awk that exits early (#831)" \
+  "$(fixture run-x-tests.sh "printf '%s\\n' \"\$t\" | awk '/a/{f=1} f && /b/{exit} f'")" 1
+
+assert_guard "passes on a pipe into an awk that reads to the end" \
+  "$(fixture run-x-tests.sh "printf '%s\\n' \"\$t\" | awk '{print \$1}'")" 0
+
+assert_guard "passes on an early-exit reader fed a here-string" \
+  "$(fixture run-x-tests.sh "out=\"\$(head -1 <<< \"\$t\")\"")" 0
 
 assert_guard "passes on a here-string" \
   "$(fixture run-x-tests.sh "grep -q -- \"\$p\" <<< \"\$t\"")" 0

@@ -46,8 +46,8 @@ fail() {
 # "### Step 6 — Update the issue body" appears under GitHub and under Forgejo —
 # so every lookup slices the forge section first, then the step inside it.
 slice() {
-  printf '%s\n' "$1" | awk -v start="$2" -v stop="$3" \
-    '$0 ~ start && !on { on = 1; print; next } on && $0 ~ stop { exit } on { print }'
+  awk -v start="$2" -v stop="$3" \
+    '$0 ~ start && !on { on = 1; print; next } on && $0 ~ stop { exit } on { print }' <<< "$1"
 }
 
 # line_of <text> <regex>  echoes the 1-based number of the first matching line,

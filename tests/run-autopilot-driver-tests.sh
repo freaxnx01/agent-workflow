@@ -283,7 +283,7 @@ rm -rf "$AUTOPILOT_CACHE_DIR"
 # `head -1` and racing its EPIPE/SIGPIPE teardown (that race is covered
 # deterministically below, "SIGPIPE re-scoping").
 full_out="$("$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run)"
-out="$(printf '%s\n' "$full_out" | head -1)"
+out="$(head -1 <<< "$full_out")"
 if [[ "$out" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\  ]]; then
   pass "log lines start with an ISO-8601 UTC timestamp"
 else

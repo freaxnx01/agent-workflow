@@ -186,7 +186,7 @@ check_token_out_of_argv() { # check_token_out_of_argv <root>
   hits="$(grep -rnE -- '-c[[:space:]]+http\.extraheader' "$1/scripts" 2>/dev/null \
     | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)"
   check no_git_dash_c_extraheader_in_scripts \
-    "$([[ -z "$hits" ]] && echo ok || echo bad)" "found: $(printf '%s' "$hits" | head -n2)"
+    "$([[ -z "$hits" ]] && echo ok || echo bad)" "found: $(head -n2 <<< "$hits")"
 }
 
 check_git_calls_disable_hooks() { # check_git_calls_disable_hooks <root>
@@ -233,7 +233,7 @@ check_result_import() { # check_result_import <root>
     | grep -E '(jq|awk|sed|python3|grep|cat) ' || true)"
   [[ -z "$reads" ]] || rc=1
   check agent_result_read_only_through_the_import "$(verdict "$rc")" \
-    "raw reads: $(printf '%s' "$reads" | head -n1)"
+    "raw reads: $(head -n1 <<< "$reads")"
 }
 
 run_checks() { # run_checks <root>
