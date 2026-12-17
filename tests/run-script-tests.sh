@@ -1574,6 +1574,49 @@ ec="$(run_capture_ec env PR_NUMBER=1 REPO=o/r AGENT=claude HEAD_SHA=abc \
         bash "$REVIEW")"
 assert_equals "$ec" "64" "missing PROMPT_TEMPLATE → exit 64"
 
+section "review-marker — a review_failed review does not block a retry (#739)"
+
+# shellcheck source=scripts/lib/review-marker.sh
+source "$ROOT/scripts/lib/review-marker.sh"
+SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+usable_comment() {
+  printf '<!-- review-pr:%s -->\n\n## Automated review — verdict: `%s`\n<!-- ai-review: {"v":1,"verdict":"%s","head_sha":"%s"} -->\n' "$1" "$2" "$2" "$1"
+}
+if usable_comment "$SHA_A" approve | head_has_usable_review "$SHA_A"; then pass "approve at head → usable"; else fail "approve at head → usable"; fi
+if usable_comment "$SHA_A" request_changes | head_has_usable_review "$SHA_A"; then pass "request_changes at head → usable"; else fail "request_changes at head → usable"; fi
+if usable_comment "$SHA_A" review_failed | head_has_usable_review "$SHA_A"; then fail "review_failed at head → not usable"; else pass "review_failed at head → not usable"; fi
+if usable_comment "$SHA_B" approve | head_has_usable_review "$SHA_A"; then fail "review of another head → not usable"; else pass "review of another head → not usable"; fi
+if printf '' | head_has_usable_review "$SHA_A"; then fail "no comments → not usable"; else pass "no comments → not usable"; fi
+if printf '<!-- review-pr:%s -->\nlegacy body\n' "$SHA_A" | head_has_usable_review "$SHA_A"; then pass "legacy comment without ai-review marker → usable"; else fail "legacy comment without ai-review marker → usable"; fi
+if { usable_comment "$SHA_A" review_failed; usable_comment "$SHA_A" approve; } | head_has_usable_review "$SHA_A"; then pass "failed then approve at head → usable"; else fail "failed then approve at head → usable"; fi
+
+section "check-review-exists — pre-check before any agent call (#739)"
+
+EXISTS="$ROOT/scripts/check-review-exists.sh"
+exists_run() {
+  local go; go="$(mktemp)"
+  GITHUB_OUTPUT="$go" "$@" bash "$EXISTS" >/dev/null
+  cat "$go"; rm -f "$go"
+}
+out="$(exists_run env PR_NUMBER=5 REPO=o/r HEAD_SHA="$SHA_A" EXISTING_COMMENTS="$(usable_comment "$SHA_A" approve)")"
+assert_contains "$out" 'exists=true' "usable review at head → exists=true"
+out="$(exists_run env PR_NUMBER=5 REPO=o/r HEAD_SHA="$SHA_A" EXISTING_COMMENTS="$(usable_comment "$SHA_A" review_failed)")"
+assert_contains "$out" 'exists=false' "review_failed at head → exists=false"
+out="$(exists_run env PR_NUMBER=5 REPO=o/r HEAD_SHA="$SHA_A" EXISTING_COMMENTS="$(usable_comment "$SHA_B" approve)")"
+assert_contains "$out" 'exists=false' "review of an older head → exists=false"
+rc=0; env -u PR_NUMBER REPO=o/r HEAD_SHA="$SHA_A" bash "$EXISTS" >/dev/null 2>&1 || rc=$?
+assert_equals "$rc" "2" "missing PR_NUMBER → exit 2"
+
+section "review-pr — a prior review_failed at the same head is re-posted (#739)"
+
+out="$(PR_NUMBER=42 REPO=o/r AGENT=claude HEAD_SHA="$SHA_A" DIFF_FILE="$TINY_DIFF" \
+  EXISTING_COMMENTS="$(usable_comment "$SHA_A" review_failed)" DRY_RUN=1 \
+  AGENT_CMD="$AGENT_MOCK" AGENT_FIXTURE="$FIXTURES/review-approve.json" \
+  bash "$REVIEW" 2>/dev/null)"
+assert_contains "$out" 'dry-run: would post comment' "review_failed at head does not block the new post"
+assert_not_contains "$out" 'skip-post:' "no skip-post over a review_failed comment"
+
 section "parse-chain — extract Blocks: / Blocked by: markers (ADR-003)"
 
 PARSE_CHAIN="$ROOT/scripts/parse-chain.sh"
