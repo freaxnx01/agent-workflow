@@ -138,6 +138,105 @@ for s in s m l; do
   assert_has "size:$s uses the library description" "$(size_label_desc "$s")" "$line"
 done
 
+# --- the /enrich fences -----------------------------------------------------
+
+WORKFLOWS_LIB="$ROOT/scripts/lib/plan-workflows.sh"
+ENRICH="$ROOT/commands/enrich.md"
+
+# first_fence <file> <heading> — the first ```bash fence under the heading whose
+# text starts with <heading> (any level), up to the next heading of the same or
+# higher level.
+first_fence() {
+  awk -v want="$2" '
+    /^##+ / {
+      level = match($0, /[^#]/) - 1
+      if (on && level <= onlevel) exit
+      if (index($0, substr($0, 1, level) " " want) == 1) { on = 1; onlevel = level }
+    }
+    on && /^```bash$/ { code = 1; next }
+    code && /^```$/ { exit }
+    code && on { print }
+  ' "$1"
+}
+
+mkdir -p "$WORK/home/.claude/scripts/lib"
+cp "$LIB" "$WORK/home/.claude/scripts/lib/plan-size.sh"
+cp "$WORKFLOWS_LIB" "$WORK/home/.claude/scripts/lib/plan-workflows.sh"
+
+# run_fence <fence> <dir> [<plan-file>] — run a doc fence the way /enrich does,
+# with `gh` replaced by the logging mock.
+run_fence() {
+  local fence="$1" dir="$2" plan="${3:-}"
+  ( cd "$dir" \
+    && env HOME="$WORK/home" PATH="$ROOT/tests/mocks:$PATH" GH_MOCK_LOG="$dir/gh.log" ISSUE=694 \
+      bash -c "$(printf '%s\n' "$fence" | sed "s#<plan-file>#$plan#g")" 2>&1 )
+}
+
+section "/enrich Step 5.6 measures the plan"
+
+measure="$(first_fence "$ENRICH" "Step 5.6")"
+assert_has "Step 5.6 has a bash fence that sources plan-size.sh" 'plan-size.sh' "$measure"
+for spec in "1 3 s" "4 10 m" "9 4 l"; do
+  IFS=' ' read -r t f want <<< "$spec"
+  dir="$WORK/measure-$want"; mkdir -p "$dir"
+  plan_with "$t" "$f" > "$dir/plan.md"
+  run_fence "$measure" "$dir" "$dir/plan.md" >/dev/null
+  assert_eq "Step 5.6 writes plan-size.txt for a $want plan" \
+    "size=$want tasks=$t files=$f" "$(cat "$dir/plan-size.txt" 2>/dev/null || true)"
+done
+
+section "/enrich Step 6 writes exactly one size label"
+
+write_label="$(first_fence "$ENRICH" "Write the size label")"
+dir="$WORK/label-m"; mkdir -p "$dir"
+printf 'size=m tasks=4 files=10\n' > "$dir/plan-size.txt"
+run_fence "$write_label" "$dir" >/dev/null || true
+log="$(cat "$dir/gh.log" 2>/dev/null || true)"
+assert_has "the edit adds size:m and removes the other two" \
+  'issue edit 694 --add-label size:m --remove-label size:s,size:l' "$log"
+create_l="$(grep -n 'label create size:l' "$dir/gh.log" | cut -d: -f1 || true)"
+edit_n="$(grep -n 'issue edit' "$dir/gh.log" | cut -d: -f1 || true)"
+if [[ -n "$create_l" && -n "$edit_n" ]] && (( create_l < edit_n )); then
+  pass "the labels are created before the edit"
+else
+  fail "the labels are created before the edit" "create=$create_l edit=$edit_n"
+fi
+
+dir="$WORK/label-none"; mkdir -p "$dir"
+if run_fence "$write_label" "$dir" >/dev/null; then
+  fail "a missing plan-size.txt stops the label write"
+else
+  pass "a missing plan-size.txt stops the label write"
+fi
+assert_eq "a missing plan-size.txt makes no gh call" "" "$(cat "$dir/gh.log" 2>/dev/null || true)"
+
+section "/enrich headless size:l posts the reason"
+
+reason="$(first_fence "$ENRICH" '`size:l` under')"
+dir="$WORK/reason"; mkdir -p "$dir"
+printf 'size=l tasks=9 files=4\n' > "$dir/plan-size.txt"
+run_fence "$reason" "$dir" >/dev/null || true
+assert_has "the comment names the size and the counts" \
+  'issue comment 694 --body ⚠️ size:l (9 tasks, 4 files)' "$(cat "$dir/gh.log" 2>/dev/null || true)"
+
+section "/enrich command text"
+
+doc="$(cat "$ENRICH")"
+headless="$(awk '/^## Headless mode$/{on=1; print; next} on && /^## /{exit} on{print}' "$ENRICH")"
+policy="$(printf '%s\n' "$headless" | awk '/^### Accept-low policy$/{on=1; print; next} on && /^### /{exit} on{print}')"
+assert_has "headless mode lists size:l as a trigger" '- **a `size:l` plan**' "$headless"
+assert_has "the accept-low policy keeps size:l escalating" '`size:l` plan** (Step 5.6) still escalates' "$policy"
+assert_has "a human-present size:l run proposes a split" 'Split into sub-issues (Recommended)' "$doc"
+assert_has "split parts are chained with ADR-003 markers" '`Blocked by: #<number of part k-1>`' "$doc"
+assert_has "split parts get their own enrichment" '--label needs-enrichment --body-file part-<k>.md' "$doc"
+assert_has "Step 5.6 documents the l threshold" '| `size:l` | 8 or more tasks, **or** 30 or more files |' "$doc"
+assert_has "Step 5.6 documents the s threshold" '| `size:s` | at most 2 tasks **and** at most 5 files |' "$doc"
+if [[ "$PLAN_SIZE_L_MIN_TASKS/$PLAN_SIZE_L_MIN_FILES/$PLAN_SIZE_S_MAX_TASKS/$PLAN_SIZE_S_MAX_FILES" == "8/30/2/5" ]]; then
+  pass "the documented thresholds match the library"
+else
+  fail "the documented thresholds match the library"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
   printf 'failed:\n'; printf '  - %s\n' "${FAIL_NAMES[@]}"

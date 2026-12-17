@@ -71,6 +71,8 @@ Quick mode's escape hatch is to stop and ask on a
 - a ⛔ Blocked entry in the Assumptions block,
 - **any `[low]`-confidence assumption** — unless `$ACCEPT_LOW` is `yes`
   (see [Accept-low policy](#accept-low-policy)),
+- **a `size:l` plan** (see [Step 5.6](#step-56--size-the-plan)): this one
+  completes Step 6 first, then escalates,
 
 the run does all of the following and then stops:
 
@@ -137,6 +139,8 @@ With it, in headless mode:
 - A **one-way door** or a **⛔ Blocked** entry still triggers all six outcomes
   above (`needs-human`, lock released, no `ai-implement`), exactly as without
   the flag. The policy loosens `[low]` and nothing else.
+- A **`size:l` plan** (Step 5.6) still escalates too: plan size is not a
+  confidence level.
 
 Without `--headless` the flag changes nothing: quick mode does not route
 `[low]` anywhere in the first place.
@@ -477,6 +481,82 @@ repeats it. The warning names both ways forward (the opt-in input plus the App's
 Workflows permission, or re-planning the workflow files as a manual post-merge
 step) and links `docs/PIPELINE-APP-SETUP.md`.
 
+### Step 5.6 — Size the plan
+
+Bridge's dispatch ladder sorts by `size:s` / `size:m` / `size:l` (unlabelled
+counts as `m`), and `size:l` means "split before dispatch" (#694). Measure the
+committed plan file (`<plan-file>` is the plan path from Step 4). Only lines
+outside fenced blocks count:
+
+- **tasks**: `## Task N` / `### Task N` headings, the `classify-turns.sh` contract
+- **files**: distinct paths on the file-list lines (`Create:`, `Modify:`,
+  `Edit:`, `Delete:`, `Rename:`, `Test:`)
+
+| Size | Rule |
+|---|---|
+| `size:l` | 8 or more tasks, **or** 30 or more files |
+| `size:s` | at most 2 tasks **and** at most 5 files |
+| `size:m` | everything else |
+
+The thresholds live in `scripts/lib/plan-size.sh`. Change them there and in this
+table together.
+
+```bash
+source "$HOME/.claude/scripts/lib/plan-size.sh"
+tasks=$(plan_task_count < "<plan-file>")
+files=$(plan_file_count < "<plan-file>")
+size=$(plan_size_for "$tasks" "$files")
+printf 'size=%s tasks=%s files=%s\n' "$size" "$tasks" "$files" | tee plan-size.txt
+```
+
+Step 6 writes the label from `plan-size.txt`. For `s` and `m` nothing else
+happens here. For `l`, one of the two subsections below applies.
+
+#### `size:l` with a human present: propose a split
+
+Interactive and `--quick` runs (not `--headless`) ask one `AskUserQuestion`
+before Step 6:
+
+- **Split into sub-issues (Recommended)**: show the proposed parts, consecutive
+  task ranges of the plan, each small enough to size `m` or below, never cutting
+  a task's test from its implementation.
+- **Keep as one issue**: Step 6 runs unchanged and writes `size:l`.
+
+On **Split**, create one issue per part, in order, each labelled
+`needs-enrichment` so it gets its own `/enrich`:
+
+```bash
+gh issue create --title "<parent title> — part <k>/<n>: <summary>" \
+  --label needs-enrichment --body-file part-<k>.md
+```
+
+`part-<k>.md` names the parent issue, the parent's spec and plan paths, and the
+task range the part covers. A part that depends on the part before it gets an
+ADR-003 marker on a line of its own, `Blocked by: #<number of part k-1>`, so
+chain-dispatch walks the parts in order. Then Step 6 on the parent puts a
+`## Split into` list of the part issues where the `## Implementation Plan`
+section would go, still writes `size:l`, and clears the readiness labels as
+usual: the parent is a tracking issue now, not a dispatch target. Step 7 lists
+the part URLs and says to run `/enrich` on each.
+
+#### `size:l` under `--headless`: escalate, never split
+
+`size:l` is a [headless escalation trigger](#headless-mode), and `--accept-low`
+does not loosen it. The run still completes Step 6 in full (body with the inlined
+plan, the `size:l` label, readiness labels cleared), so the human arrives at a
+complete plan and only has to choose between splitting it and dispatching it as
+is. At the end of Step 6, in place of the plain lock release, post the reason:
+
+```bash
+read -r size tasks files < <(sed -E 's/^size=([sml]) tasks=([0-9]+) files=([0-9]+)$/\1 \2 \3/' plan-size.txt)
+gh issue comment $ISSUE --body "⚠️ size:$size ($tasks tasks, $files files): split into sub-issues or dispatch by hand — headless /enrich does not split on its own."
+```
+
+Then run the escalation from [Headless mode](#headless-mode): `needs-human`
+added and `enrichment-ongoing` removed in one `gh issue edit`, then the
+read-back. `scripts/autopilot.sh` does not dispatch an issue that carries
+`needs-human`.
+
 ### Step 6 — Update the issue body
 
 The implementing agent should be able to work from the issue body alone — no
@@ -604,6 +684,28 @@ reconstructible* parts:
 The structural assertion above still applies to the elided body — check it before
 writing, not after.
 
+#### Write the size label
+
+Write the size from Step 5.6 before the readiness labels go. Create the three
+labels first: a repo that has never run `ensure-issue-labels.sh` lacks them, and
+one missing label fails the whole edit (#455, #458). Then add this size and
+remove the other two in one call, so a re-enriched issue never carries two sizes
+(bridge's `sizeRank` takes the first match):
+
+```bash
+source "$HOME/.claude/scripts/lib/plan-size.sh"
+size=$(sed -n 's/^size=\([sml]\) .*/\1/p' plan-size.txt)
+[[ -n "$size" ]] || { echo "plan-size.txt missing or malformed, run Step 5.6 first" >&2; exit 1; }
+for s in s m l; do
+  gh label create "size:$s" --color "$(size_label_color "$s")" \
+    --description "$(size_label_desc "$s")" 2>/dev/null || true
+done
+others=$(for s in s m l; do [[ "$s" == "$size" ]] || printf 'size:%s,' "$s"; done)
+gh issue edit $ISSUE --add-label "size:$size" --remove-label "${others%,}"
+```
+
+#### Clear the readiness labels and release the lock
+
 **Also clear the readiness labels** — `needs-enrichment` and `❓ to-be-defined`
 mean "not ready yet," and the issue now is. Leaving either on is a silent trap:
 `/gh:implement` treats them as a hard stop regardless of what the body says.
@@ -618,6 +720,10 @@ The third line releases the Step 2.5 lock — enrichment is done, so the issue i
 free for another session. The lock *comment* stays as an audit trail; only the
 label is removed. The readiness labels go first on purpose: the lock release can
 then never be what leaves the issue in `/gh:implement`'s hard-stop state.
+
+A headless `size:l` run (Step 5.6) does not run the third line on its own: it
+posts the size reason and then releases the lock through the headless
+escalation, `needs-human` and the lock removal in one edit.
 
 `--remove-label` on a label the issue doesn't carry is a no-op, but on a label
 that doesn't exist **anywhere in the repo** it errors — many repos only define
@@ -638,6 +744,11 @@ Print:
 - If Step 5.5 flagged workflow files: the warning text, and in place of the line
   below: "Issue is enriched, but `/gh:implement $ISSUE` will stop until the
   workflow-file options above are resolved."
+- The size from Step 5.6: `size:<s|m|l>` with its task and file counts
+- After a split (Step 5.6): the part issue URLs, and in place of the line below:
+  "Issue is split — run `/enrich` on each part."
+- After a headless `size:l` escalation: in place of the line below: "Issue is
+  enriched but `size:l` — escalated to `needs-human`."
 - "Issue is ready — run `/gh:implement $ISSUE` to trigger the agent-workflow."
 
 ---
