@@ -372,6 +372,35 @@ assert_equals "$(classify_pause '{"is_error":true,"subtype":"success","terminal_
 assert_equals "$(classify_pause '{"is_error":false,"subtype":"success","result":"Documented the spend limit handling."}')" \
   false "success -> pause=false"
 
+# The contract the workflow actually consumes is the GITHUB_OUTPUT file, not
+# stdout: `Raise pipeline alarm` gates on steps.classify_failure.outputs.pause.
+step_out="$(mktemp)"
+result_f="$(mktemp)"
+printf '%s' "$BILLING_SUBSCRIPTION" > "$result_f"
+env -u OPENROUTER_API_KEY RESULT_FILE="$result_f" GITHUB_OUTPUT="$step_out" \
+  bash "$ROOT/scripts/classify-failure.sh" >/dev/null
+assert_contains "$(cat "$step_out")" 'class=claude_billing' "GITHUB_OUTPUT carries the class"
+assert_contains "$(cat "$step_out")" 'pause=true' "GITHUB_OUTPUT carries pause=true"
+rm -f "$step_out" "$result_f"
+
+section "agent-implement.yml — the pause gate reads the classifier's pause output"
+
+# #797: the gate was a hard-coded '["out_of_credits"]' list. Reading the
+# classifier's own output is what makes a new row in pause-reasons.sh enough.
+wf_text="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf_text" "if: always() && steps.classify_failure.outputs.pause == 'true'" \
+  "the alarm step gates on the pause output"
+assert_not_contains "$wf_text" "contains(fromJSON('[\"out_of_credits\"]')" \
+  "the hard-coded pause list is gone"
+# shellcheck disable=SC2016  # a literal GitHub expression, not expansion
+assert_contains "$wf_text" 'FAILURE_PAUSES: ${{ steps.classify_failure.outputs.pause }}' \
+  "the job annotation reads the same output"
+# shellcheck disable=SC2016  # the workflow's own shell line, quoted verbatim
+assert_contains "$wf_text" '[[ "$FAILURE_PAUSES" == "true" ]]' \
+  "  → and branches on it instead of naming out_of_credits"
+assert_contains "$wf_text" 'claude_billing | model_not_found' \
+  "the failure-class output description lists claude_billing"
+
 section "agent-implement.yml — the classifier gets the budget key"
 
 classify_step="$(awk '/- name: Classify failure/{f=1} /- name: Raise pipeline alarm/{f=0} f' \

@@ -391,7 +391,7 @@ on:
         description: Number of conversation turns the run took.
         value: ${{ jobs.implement_gate.outputs.num-turns }}
       failure-class:
-        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | model_not_found | rate_limit | api_auth | transient | agent_timeout | task_failure | bug).'
+        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | claude_billing | model_not_found | rate_limit | api_auth | transient | agent_timeout | task_failure | bug).'
         value: ${{ jobs.implement_gate.outputs.failure-class }}
       retry-decision:
         description: '"retry" or "stop" from retry-dispatch.sh. Empty when class=success (retry-dispatch is skipped).'
@@ -1506,15 +1506,15 @@ jobs:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: bash .claude-pipeline/scripts/classify-failure.sh
 
-      # #517: the classes in this list pause the whole repo instead of failing
-      # the issue (scripts/lib/pause-reasons.sh). One list, so a further pause
-      # reason is added here and nowhere else in this file. continue-on-error
-      # because an alarm that cannot be raised must not also lose the run
-      # report below it.
+      # #517: a pause class pauses the whole repo instead of failing the issue.
+      # The classifier's own `pause` output decides (#797) — the table of record
+      # is scripts/lib/pause-reasons.sh, so a further pause reason is one row
+      # there and nothing in this file. continue-on-error because an alarm that
+      # cannot be raised must not also lose the run report below it.
       - name: Raise pipeline alarm
         id: pipeline_alarm
         continue-on-error: true
-        if: always() && contains(fromJSON('["out_of_credits"]'), steps.classify_failure.outputs.class)
+        if: always() && steps.classify_failure.outputs.pause == 'true'
         env:
           REASON: ${{ steps.classify_failure.outputs.class }}
           REPO: ${{ github.repository }}
@@ -1690,13 +1690,16 @@ jobs:
         if: ${{ always() && !inputs.stub-claude && steps.outputs.outputs.outcome == 'failed' }}
         env:
           FAILURE_CLASS: ${{ steps.classify_failure.outputs.class }}
+          # Same source as the alarm step's gate (#797): the annotation and the
+          # alarm must never disagree about whether this run paused the repo.
+          FAILURE_PAUSES: ${{ steps.classify_failure.outputs.pause }}
           RETRY_DECISION: ${{ steps.retry.outputs.decision }}
         run: |
           # A pause class is not a failure of this issue (#517) — the run is
           # still red, because the dispatch did not do the work, but an
           # ::error would read as "this issue broke" in the annotation list
           # while the actual cause is one alarm issue away.
-          if [[ "$FAILURE_CLASS" == "out_of_credits" ]]; then
+          if [[ "$FAILURE_PAUSES" == "true" ]]; then
             printf '::warning title=Pipeline paused::%s — the issue stays queued; see the pipeline-paused alarm\n' \
               "$FAILURE_CLASS"
           else

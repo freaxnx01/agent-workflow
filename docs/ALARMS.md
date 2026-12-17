@@ -19,7 +19,9 @@ not stamp `ai:failed`.
 
 The table of record is [`scripts/lib/pause-reasons.sh`](../scripts/lib/pause-reasons.sh)
 — one row per reason. Adding a reason is that row plus a branch in
-`classify-failure.sh` and an entry in the implement job's class list.
+`classify-failure.sh`: the implement job's alarm step gates on the classifier's
+own `pause` output (#797), so there is no second list in the workflow to keep in
+sync.
 
 A provider refusal the budget check does **not** confirm (healthy budget,
 unreadable API, no key in the job — and, for a 403, a budget that is only low)
@@ -32,10 +34,27 @@ own `terminal_reason` rather than by a budget read.
 
 A plain Claude 429 carries the same structural fields as the subscription
 billing shape, so the billing text is what separates them: without it the run
-stays `rate_limit` and retries. `classify-failure.sh` also emits
-`pause=true|false` alongside `class=`; the alarm step in `agent-implement.yml`
-raises `claude_billing` only once the workflow reads that output (follow-up to
-#797 — the workflow wiring is a separate operator PR).
+stays `rate_limit` and retries. `classify-failure.sh` emits `pause=true|false`
+alongside `class=`, and both the alarm step and the job annotation in
+`agent-implement.yml` read that output — one source, so they can never disagree
+about whether a run paused the repo.
+
+### `claude_billing` covers limits that reset on their own — deliberately
+
+The text gate matches the 5-hour usage cap (`Claude AI usage limit reached|…`)
+as well as the limits that genuinely need an operator: an API key's spend limit,
+an org's monthly spend limit. That is on purpose, and it is the one way this
+class differs from `out_of_credits`, where the condition cannot clear by itself.
+
+The reason is that a pause is cheaper than the alternative. The cap applies to
+the account, not the run, so every dispatch in the repo hits it until it
+resets — retrying burns turns against a wall for hours. And the pipeline's own
+resume path is already the right shape: closing the alarm re-dispatches every
+queued issue as attempt 1. So an operator who sees the push after the reset
+closes the alarm and the backlog drains; an operator who sees it before it
+resets waits, which is what they would have done anyway. The cost is one issue
+close per cap; the cost of not pausing is the #517 failure mode — every issue in
+the repo graded `bug` for a reason that was never about the issue.
 
 ## What happens on a pause
 
@@ -64,8 +83,11 @@ clears the pause.
 ## How to resume
 
 ```bash
-# 1. Fix the cause: top up credits, or raise the key's monthly limit at
-#    https://openrouter.ai/settings/keys
+# 1. Fix the cause. The alarm issue names it: for out_of_credits, top up
+#    credits or raise the key's monthly limit at
+#    https://openrouter.ai/settings/keys; for claude_billing, raise the limit
+#    (https://claude.ai/admin-settings/usage, or the Anthropic Console limits
+#    page for an API key) or wait for the reset the error names.
 
 # 2. See what is queued behind the pause (writes nothing)
 REPO=<owner>/<repo> DRY_RUN=1 bash scripts/pipeline-resume.sh

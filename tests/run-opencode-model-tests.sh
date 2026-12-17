@@ -358,8 +358,16 @@ assert_contains "$wf" 'The run report on the issue names the cause and the fix.'
   "  → it points at the report, which distinguishes them"
 assert_contains "$wf" 'the model-not-found alert (#518)' \
   "the NTFY_TOKEN description names both pushes"
-assert_contains "$wf" "contains(fromJSON('[\"out_of_credits\"]'), steps.classify_failure.outputs.class)" \
-  "the pause list is still out_of_credits only"
+# The alarm gate reads the classifier's own pause output (#797), so what keeps
+# model_not_found out of it is pause-reasons.sh having no row for it — asserted
+# directly below, plus the retry-policy and classifier tests.
+assert_contains "$wf" "steps.classify_failure.outputs.pause == 'true'" \
+  "the pause gate is the classifier's pause output, not a hard-coded list"
+if (source "$ROOT/scripts/lib/pause-reasons.sh"; is_pause_class model_not_found); then
+  fail "model_not_found is still not a pause class" "pause-reasons.sh grew a row for it"
+else
+  pass "model_not_found is still not a pause class"
+fi
 assert_contains "$wf" 'opencode_model_not_found)' "the stub knows the model_not_found fixture"
 assert_not_contains "$wf" "#518's second" "the stale 'second pause reason' note is gone"
 assert_not_contains "$(cat "$ROOT/scripts/lib/pause-reasons.sh")" 'model_unavailable' \
