@@ -510,15 +510,16 @@ The measurement must fail closed. A missing plan file or a wrong path
 substitution leaves the counts empty, and an unmeasured plan that reaches
 `plan-size.txt` is written as `size:s` — the cheapest rung of bridge's ladder,
 and the one rung that never triggers the split below. So guard the read, and
-treat a plan that measures 0 tasks *and* 0 files as a broken measurement rather
-than as a very small plan:
+treat a plan that measures 0 tasks as a broken measurement rather than as a very
+small plan — every plan has at least one task heading, so a 0 means the headings
+are in a format the counter does not read:
 
 ```bash
 source "$HOME/.claude/scripts/lib/plan-size.sh"
 [[ -r "<plan-file>" ]] || { echo "plan file <plan-file> is missing or unreadable — rerun Step 4" >&2; exit 1; }
 tasks=$(plan_task_count < "<plan-file>")
 files=$(plan_file_count < "<plan-file>")
-(( tasks > 0 || files > 0 )) || { echo "<plan-file> measured 0 tasks and 0 files — not a plan, aborting" >&2; exit 1; }
+[[ "$tasks" =~ ^[0-9]+$ ]] && (( tasks > 0 )) || { echo "<plan-file> measured no task headings (tasks='$tasks') — not a plan, aborting" >&2; exit 1; }
 size=$(plan_size_for "$tasks" "$files") || exit 1
 printf 'size=%s tasks=%s files=%s\n' "$size" "$tasks" "$files" | tee plan-size.txt
 ```

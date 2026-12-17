@@ -226,6 +226,18 @@ fi
 assert_eq "an unmeasurable plan writes no plan-size.txt" "" \
   "$(cat "$dir/plan-size.txt" 2>/dev/null || true)"
 
+# File lines but no task headings: the headings are in a format the counter
+# does not read, so the 0 is a broken measurement, not a tiny plan.
+dir="$WORK/measure-no-tasks"; mkdir -p "$dir"
+printf '%s\n' '# Plan' '' '- Modify: `scripts/a.sh`' '- Modify: `scripts/b.sh`' > "$dir/plan.md"
+if run_fence "$measure" "$dir" "$dir/plan.md" >/dev/null; then
+  fail "Step 5.6 stops on a plan measuring 0 tasks"
+else
+  pass "Step 5.6 stops on a plan measuring 0 tasks"
+fi
+assert_eq "a plan with 0 tasks writes no plan-size.txt" "" \
+  "$(cat "$dir/plan-size.txt" 2>/dev/null || true)"
+
 section "/enrich Step 6 writes exactly one size label"
 
 write_label="$(first_fence "$ENRICH" "Write the size label")"
