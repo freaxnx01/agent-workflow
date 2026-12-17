@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.11.0) - 2026-12-17
+
+### Added
+
+- **skills:** Add context-usage skill, judge reclaim-memory age by activity (#818)
+- **skills:** Auto-resetting context watcher and credits-refilled skill (#819)
+- **pipeline:** Choose the Claude OAuth secret per dispatch via a billing label (#827)
+  Optional label `billing:team` / `billing:personal` selects `CLAUDE_CODE_OAUTH_TOKEN_TEAM` / `_PERSONAL`, falling back to `CLAUDE_CODE_OAUTH_TOKEN`. Consumer stubs may forward the two new optional secrets (see `docs/CONSUMER-SETUP.md`); dispatch hosts opt in via `~/.config/agent-workflow/host.conf` (#824).
+
+### Fixed
+
+- **skills:** Let the context watcher push to an ntfy server without auth (#820)
+- **azdo:** Open the draft PR with a real title and description (#821) (#823)
+
+### Documentation
+
+- **azdo:** Add spec for the draft PR title and description (#821)
+- **azdo:** Add plan for the draft PR title and description (#821)
+- **pipeline:** Add spec and plan for the claude_billing pause class (#797) (#826)
+
 ## [2.9.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.9.1) - 2026-12-08
 
 ### Fixed
@@ -613,7 +633,6 @@ additions are the optional `NTFY_TOKEN` secret and the
 
 ### Added
 
-- **pipeline:** an optional `billing:team` / `billing:personal` issue label picks the Claude OAuth secret per run; autopilot and `/gh:implement` apply it from the host's `host.conf` (#824)
 - **azdo:** The dotnet agent image ships a pinned, hash-verified PowerShell (pwsh 7.7.0) (#733)
 - *(migrate)* `scripts/migrate-consumers.sh --add-milestone-guard` rolls the backlog milestone guard out to existing consumers, one PR per repo (#653). Dry run by default; per repo it reports the pinned ref, whether the `issue-milestone.yml` stub and the `backlog` milestone are there, and how many open issues carry no milestone. `--apply` creates a missing `backlog` and opens the PR on `ci/backlog-milestone-guard`. A repo pinned below `v2.3.0` is skipped rather than handed a stub that 404s, and a closed `backlog` fails the repo rather than being reopened.
 - **azdo:** Azure DevOps PR build validation restores private NuGet feeds from the target branch (#699). Two trusted steps in `templates/azdo/pr-validation.yml`, skipped while `AWF_NUGET_FEEDS` is empty: one clones agent-workflow at the pinned ref, the other (`scripts/azdo-pr-feed-restore.sh`, the only step the job token is mapped into) restores the PR merge commit's first parent hermetically and hands the untokened build step `NUGET_FALLBACK_PACKAGES`; `scripts/azdo-pr-feed-cleanup.sh` empties the cache on every outcome. A PR that adds or raises a private reference still needs a human override. The template's `fetchDepth: 2` applies to every copy, private feeds or not; a repo without private feeds whose build needs history (GitVersion, MinVer, Nerdbank.GitVersioning) may drop that line. See `docs/AZDO-PIPELINE-SETUP.md` section 9.6.
