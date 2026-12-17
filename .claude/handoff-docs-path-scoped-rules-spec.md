@@ -8,7 +8,7 @@ Read `docs/ai-notes/2026-12-17-pipeline-wave-handoff.md` (repo agent-workflow) â
 
 ---
 
-# Earlier handoff on this branch (still open, separate topic)
+## Earlier handoff on this branch (still open, separate topic)
 
 ### Earlier resume: role-agents brainstorm (#560), plus the path-scoped rules rollout
 
