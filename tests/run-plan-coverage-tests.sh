@@ -179,6 +179,71 @@ printf 'scripts/b.sh\n' > "$T/changed-format-partial.txt"
 out="$(grade "$T/body-format.md" "$T/changed-format-partial.txt")"
 assert_eq "the fenced Task 9 is not counted" "2" "$(field "$out" missing-tasks)"
 
+section "format: inline **Files:** line (game-rhyflitzer #454 plan)"
+
+cat > "$T/body-inline.md" <<'EOF'
+## Implementation Plan
+
+## Global constraints
+
+- Run one test at a time.
+
+## Task 1: the failing test (the test is the spec)
+
+**Files:** modify `tests/test_hideout.py` (add one test after `test_floor_lid_hall_and_lift`, which ends at line 110).
+
+## Task 2: separate the disc from the strip
+
+**Files:** modify `game.js` (line 1987, the `disc(...)` call in `hideoutBuild`).
+
+## Task 3: CHANGELOG and commit
+
+**Files:** Modify `CHANGELOG.md` and create `docs/notes/flicker.md` (under `## [Unreleased]`).
+
+## Verification summary
+
+Nothing here.
+EOF
+printf 'tests/test_hideout.py\ngame.js\nCHANGELOG.md\n' > "$T/changed-inline.txt"
+out="$(grade "$T/body-inline.md" "$T/changed-inline.txt")"
+assert_eq "inline Files lines grade complete" "complete" "$(field "$out" coverage)"
+assert_eq "inline Files lines have no reason" "" "$(field "$out" reason)"
+printf 'tests/test_hideout.py\ngame.js\n' > "$T/changed-inline-partial.txt"
+out="$(grade "$T/body-inline.md" "$T/changed-inline-partial.txt")"
+assert_eq "inline Files: a missing task is still caught" "partial" "$(field "$out" coverage)"
+assert_eq "inline Files: names the missing task" "3" "$(field "$out" missing-tasks)"
+printf 'docs/notes/flicker.md\ntests/test_hideout.py\ngame.js\n' > "$T/changed-inline-second.txt"
+out="$(grade "$T/body-inline.md" "$T/changed-inline-second.txt")"
+assert_eq "inline Files: every path on the line counts" "complete" "$(field "$out" coverage)"
+
+section "format: inline **Files:** line without a verb (game-rhyflitzer #449/#147 plans)"
+
+cat > "$T/body-bare.md" <<'EOF'
+## Implementation Plan
+
+### Task 1: String (TDD, node)
+
+**Files:** `strings.js`, `tests/debug.test.mjs`
+
+### Task 2: the main cut runs out too
+
+**Files:** `game.js` (import on line 6; `makeCut`, `game.js:899`), `tests/test_underpass.py` (new test)
+
+### Task 3: changelog
+
+**Files:** `CHANGELOG.md`
+EOF
+printf 'strings.js\ngame.js\nCHANGELOG.md\n' > "$T/changed-bare.txt"
+out="$(grade "$T/body-bare.md" "$T/changed-bare.txt")"
+assert_eq "bare Files lines grade complete" "complete" "$(field "$out" coverage)"
+printf 'strings.js\ngame.js\n' > "$T/changed-bare-partial.txt"
+out="$(grade "$T/body-bare.md" "$T/changed-bare-partial.txt")"
+assert_eq "bare Files: a missing task is still caught" "partial" "$(field "$out" coverage)"
+assert_eq "bare Files: names the missing task" "3" "$(field "$out" missing-tasks)"
+printf 'tests/test_underpass.py\nstrings.js\nCHANGELOG.md\n' > "$T/changed-bare-range.txt"
+out="$(grade "$T/body-bare.md" "$T/changed-bare-range.txt")"
+assert_eq "bare Files: a later path on the line counts" "complete" "$(field "$out" coverage)"
+
 section "per-task grading (#457 review)"
 
 cat > "$T/body-mixed.md" <<'EOF'
@@ -307,7 +372,7 @@ section "workflow wiring"
 
 WF="$ROOT/.github/workflows/agent-implement.yml"
 coverage_step="$(awk '/- name: Check plan coverage/{on=1;print;next} on&&/^      - name: /{exit} on' "$WF")"
-if printf '%s\n' "$coverage_step" | grep -q 'continue-on-error: true'; then
+if grep -q 'continue-on-error: true' <<< "$coverage_step"; then
   pass "the coverage step can never fail the implement job"
 else
   fail "the coverage step can never fail the implement job"

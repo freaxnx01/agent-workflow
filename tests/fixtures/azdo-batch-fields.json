@@ -12,6 +12,7 @@
     },
     {
       "id": 4,
+      "rev": 7,
       "fields": {
         "System.Id": 4,
         "System.IterationPath": "MyProject",

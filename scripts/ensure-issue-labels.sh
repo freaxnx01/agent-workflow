@@ -130,6 +130,11 @@ create turns:80  5319E7 'Override the agent turn budget to 80 (classify-turns.sh
 create turns:120 5319E7 'Override the agent turn budget to 120 (classify-turns.sh stage 1)'
 create turns:160 5319E7 'Override the agent turn budget to 160 (classify-turns.sh stage 1)'
 
+# Billing labels (#824): the dispatchers put the host's one on the issue and
+# remove the other in the same edit, so both must exist before any dispatch.
+create billing:team     C5DEF5 'Bill this run to the team Claude subscription'
+create billing:personal C5DEF5 'Bill this run to the personal Claude subscription'
+
 create ai:review-blocked D73A4A 'Auto-review left the PR draft; human action required'
 
 # Four blocked states, deliberately distinct:

@@ -15,11 +15,11 @@ not already being worked on?* They earn that by subtracting two sets from the op
 issues — WIP (an open linked PR) and parked (`🧊 parked`).
 
 A third "deliberately not now" state has since appeared in practice: the `roadmap`
-label, born ad hoc in `anim-bossinfo-ch/BI-ArchiveUploader` for *planned for future
+label, born ad hoc in `work-org/work-uploader` for *planned for future
 work, not yet scheduled to a milestone*. Neither command knows about it, so
 roadmap-labeled issues still surface as actionable work.
 
-Observed directly: `anim-bossinfo-ch/BI-ArchiveUploader#164` carries
+Observed directly: `work-org/work-uploader#164` carries
 `needs-enrichment | roadmap` and still appears in `/gh:issues` output.
 
 ## The label — verified, not assumed
@@ -28,7 +28,7 @@ The whole change is a string match, so the exact string is the load-bearing
 constraint. Verified against the repo where the label was introduced:
 
 ```
-$ gh label list --repo anim-bossinfo-ch/BI-ArchiveUploader | grep -i roadmap
+$ gh label list --repo work-org/work-uploader | grep -i roadmap
 roadmap    Planned for future work, not yet scheduled to a milestone    #0e8a16
 ```
 
@@ -166,7 +166,7 @@ following the precedent set by the #172 plan.
 task steps:
 
 1. Reinstall commands (`setup/link-commands.sh`) and run `/gh:issues` inside
-   `anim-bossinfo-ch/BI-ArchiveUploader` — issue **#164** must no longer appear.
+   `work-org/work-uploader` — issue **#164** must no longer appear.
 2. Run `/gh:issues` in `freaxnx01/agent-workflow`, which has no `roadmap` label —
    output must be unchanged from before (proving the filter is inert, not
    over-matching).

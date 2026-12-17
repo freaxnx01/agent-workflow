@@ -1,6 +1,6 @@
 # Live verification of the Azure DevOps write-back path (#488)
 
-Run 2026-10-08 against the sandbox org `AndreasImboden0022`, project
+Run 2026-10-08 against the sandbox org `<personal-org>`, project
 `agent-workflow-sandbox`, sourcing **the repository's** `scripts/lib/azdo.sh`
 (not the stale installed copy under `$HOME/.claude/`). Credentials via
 `direnv exec ~/repos/ado/personal …`.
@@ -60,7 +60,7 @@ design against it.
 
 That distinction does not soften the rule. Had the brief's hardcoded `5` been
 used, every step would have aimed at an id this project does not hold, in an org
-whose PAT also reaches `bossinfo`. The cost of the inference being right is
+whose PAT also reaches `work-org`. The cost of the inference being right is
 unbounded; the cost of assuming it is one extra read.
 
 **Rule: never pass an id you guessed, counted on, or carried over from a plan.
@@ -77,7 +77,7 @@ Now recorded as a warning comment above `azdo_set_tags` and `azdo_set_descriptio
 ## Step 1 — create the write-probe work item
 
 ```bash
-az boards work-item create --org "https://dev.azure.com/AndreasImboden0022" \
+az boards work-item create --org "https://dev.azure.com/<personal-org>" \
   --project agent-workflow-sandbox --type Issue \
   --title "write probe — do not delete (#488)" \
   --fields "System.AreaPath=agent-workflow-sandbox\agent-workflow-sandbox" \
@@ -363,7 +363,7 @@ Step 4b three tag writes rev5, rev6, rev7 → Step 5 reads "current rev=7"
 > reason this one surfaced.
 
 Fixtures **1–4 were never written to** — no description, no tag, no comment;
-re-verified by reading all five items at the end of the run. The `bossinfo` org
+re-verified by reading all five items at the end of the run. The `work-org` org
 was never named in any command.
 
 One side effect worth knowing: the probe sits in the queried area path, so

@@ -35,7 +35,9 @@ Only when `$ARGUMENTS` contains `--run`, drop `--dry-run`:
 
 Before doing so, state what it is about to do and confirm: a real run spends a
 nested Claude session per issue and applies `ai-implement` +
-`ai-review-ai-merge`, which starts the implement pipeline. Pass `--max <n>` and
+`ai-review-ai-merge`, which starts the implement pipeline. Repos listed as
+`enrich=` in `autopilot.conf` are enriched but not dispatched — `bridge
+dispatch` takes them from there. Pass `--max <n>` and
 `--config <path>` straight through if given.
 
 ## Exit codes
@@ -45,7 +47,7 @@ nested Claude session per issue and applies `ai-implement` +
   no-write SIGPIPE still exits `0`)
 - `2` — usage error
 - `3` — a missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`)
-- `4` — the config is invalid or unreadable
+- `4` — the config or `host.conf` is invalid or unreadable
 - `5` — `GH_TOKEN` is not set. Start the session (or the driver) under
   `direnv exec` for the directory whose `.envrc` exports it; the driver never
   falls back to a stored `gh` login

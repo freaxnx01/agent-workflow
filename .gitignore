@@ -13,6 +13,9 @@ docs/private/
 __pycache__/
 *.pyc
 
+# Agent SDK runner dependencies, installed by `npm ci` in the implement job (#752)
+scripts/sdk-runner/node_modules/
+
 # .NET build/metrics/mutation artifacts from the gate-test fixtures.
 # (Fixtures under gate-tests/ are compiled only by gate-selftest.yml.)
 gate-tests/**/bin/
@@ -30,3 +33,6 @@ gate-tests/**/StrykerOutput/
 
 # Subagent-driven-development scratch workspace (ledgers, briefs, review packages) — never committed.
 .superpowers/
+
+# shell prompt caches (oh-my-posh) written into the working tree
+.cache/

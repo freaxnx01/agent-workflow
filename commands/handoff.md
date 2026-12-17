@@ -95,7 +95,7 @@ then stop:
      it as the uncommitted case above. Never force or bypass.
 
    From a worktree whose branch is published onto another branch (e.g.
-   `git push origin worktree-finnova:main`), the handoff file lands on that target
+   `git push origin worktree-customer-a:main`), the handoff file lands on that target
    branch. That is fine and intended — the `<slug>` keeps it from colliding with
    any other worktree's handoff sitting beside it. Note that such a push updates
    the *remote* branch only; a local checkout of it stays behind until fetched.

@@ -525,6 +525,19 @@ pr_reset; pr_run "$REPO_DIFF" azdo forge_pr_diff 42 >/dev/null
 assert_eq "pr_diff_azdo_requires_default_branch: rc 1" "1" "$(pr_rc)"
 case "$(cat "$PR_LOG_DIR/err")" in *'DEFAULT_BRANCH must be set'*) pass "pr_diff_azdo_requires_default_branch: message" ;; *) fail "pr_diff_azdo_requires_default_branch: message" "$(cat "$PR_LOG_DIR/err")" ;; esac
 
+# The description is agent text (#821): a summary that opens with a bullet starts
+# with "-", which `az` would read as an option unless it travels as --description=<body>.
+pr_reset
+AZ_MOCK_FIXTURE="$FIXTURES/azdo-pr-create.tsv" \
+  pr_run "$REPO_PR" azdo forge_pr_create_draft head main 'feat: t' '- first bullet' 7 >/dev/null
+assert_eq "forge_pr_create_draft_DashLeadingBody_PassedAsValue: rc 0" "0" "$(pr_rc)"
+for needle in '--description=- first bullet' '--work-items 7' '--draft' '--title feat: t'; do
+  case "$(cat "$PR_LOG_DIR/az.log")" in
+    *"$needle"*) pass "forge_pr_create_draft_DashLeadingBody_PassedAsValue: argv has $needle" ;;
+    *) fail "forge_pr_create_draft_DashLeadingBody_PassedAsValue: argv has $needle" "$(cat "$PR_LOG_DIR/az.log")" ;;
+  esac
+done
+
 pr_reset; out="$(pr_run "$REPO_DIFF" azdo forge_pr_head_sha 42)"
 assert_eq "pr_head_sha_azdo equals git rev-parse HEAD" "$(git -C "$REPO_DIFF" rev-parse HEAD)" "$out"
 assert_eq "pr_head_sha_azdo makes no az call" "0" "$(wc -c < "$PR_LOG_DIR/az.log" | tr -d ' ')"

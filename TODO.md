@@ -1,5 +1,71 @@
 # TODO
 
+## Session 2026-12-17 (context-usage watcher on the business box) — installed, end-to-end push verified; first real reset unobserved
+
+The `context-usage` watcher timer runs on the business box with a local systemd
+drop-in (`context-usage-watch.service.d/business-ntfy.conf`) that points `NTFY_URL`
+at the box's own unauthenticated ntfy, topic `claude-context`, with `NTFY_SECRET=`
+empty (#820 made that possible: Passbolt can't decrypt without a TTY in a timer).
+Test messages reach the Windows ntfy client. Windows Do Not Disturb hid them at first.
+
+- [ ] **Watch the first real auto-reset.** Through 2026-12-17 every run logged
+      `{"reset": [], "stuck": []}`: no session has crossed 400K yet, so `reset.py` has
+      never run unattended and no real "zurückgesetzt" / "Reset nicht möglich" message
+      has been sent. When one arrives, check `journalctl --user -u
+      context-usage-watch.service` and the handoff file it names. If it fails, fix the
+      skill (`skills/context-usage/`).
+
+## Session 2026-12-09 (Azure DevOps cutover of a work repo) — cutover done; six template/driver gaps to file
+
+A consumer repo was moved from GitHub to Azure DevOps using `docs/AZDO-CUTOVER.md`.
+The run is finished; these gaps in agent-workflow's ADO templates and driver came up
+and are not yet filed as issues. File each one without work org, repo or host names
+(leak-grep first, see the private term list).
+
+- [ ] **Template default webhook name is org-wide.** The default `aiImplementHook`
+      collides as soon as a second repo in the same org uses it, and the driver has no
+      area-path check to tell the runs apart. Make the name per repo, add an area check.
+- [ ] **Webhook trigger not registered if the YAML lands first.** If the pipeline YAML
+      reaches the default branch before its service connection exists, the webhook
+      trigger stays unregistered until another push. Document it in the cutover runbook or
+      order the steps so the connection exists first.
+- [ ] **Driver feed-restore config trips NU1507** under central package management with
+      warnings-as-errors, and the error text wrongly blames missing Feed Reader rights.
+- [ ] **Every tag change re-fires the hook**, so one tagging produces extra no-op
+      implement runs. Filter on the tag that was actually added.
+- [ ] **Empty `System.Tags` is ignored by ADO** — clearing tags needs a JSON-patch
+      `remove` op, not an empty `add`/`replace`.
+- [ ] **A GitHub→ADO mirror goes red once the target has a PR** (`refs/pull/*` cannot be
+      pruned). Scope the mirror push to `refs/heads/*` + `refs/tags/*` and limit `--prune`
+      to those.
+
+## Session 2026-12-02 (#737 enrich-only autopilot) — shipped (PR #740), lane configured but not running
+
+Issue #737 merged as `940182a`. The issue covers the feature; below is only the host
+state and what the first dry run showed.
+
+- [ ] **Autopilot lane on devhost01: config only, no real run, no timer.**
+      `~/.config/agent-workflow/autopilot.conf` (0600) holds
+      `enrich=freaxnx01/bridge` and `enrich=freaxnx01/agent-workflow`, and the
+      dry run exits 0. Still missing: `~/.config/agent-workflow/autopilot.env`
+      with `CLAUDE_CODE_OAUTH_TOKEN` (docs/AUTOPILOT.md "Setup" step 2), then
+      one real run (`direnv exec ~/repos/github/freaxnx01 env -u
+      ANTHROPIC_API_KEY scripts/autopilot.sh --max 1` from the main checkout),
+      then a separate decision on installing `setup/agent-autopilot.{service,timer}`.
+
+- [ ] **The lane picks the oldest `needs-enrichment` issues, not the AutoDispatch
+      milestone.** The 2026-12-02 dry run would enrich bridge #179, #180 and #192;
+      the issues #737 was written for (bridge #370 and up, agent-workflow #684 and
+      #694) are not next. Also, bridge comes first in the file and uses up
+      `max_per_run=3`, so agent-workflow never gets a turn. Fixing either means
+      ordering or filtering in `scripts/lib/autopilot-candidates.sh` (e.g. by
+      milestone, or a per-repo cap). Open an issue if it matters.
+
+- [ ] **Duplicate `repo=` / `enrich=` lines are not rejected** in
+      `scripts/lib/autopilot-config.sh`. A repo listed twice is processed twice
+      per run. This was already true for `repo=` before #737, and it was left out
+      of #737's scope.
+
 ## Session 2026-11-17 (#591 enrichment) — parked
 
 - [ ] **Older `docs/superpowers/` plans and specs contain leak-list terms.** The
@@ -112,8 +178,8 @@ they do **not** record is below.
       this is the part #355 does not record:
       - `51026ce1` "GitHub PAT freaxnx01" — right account, but `read:project`
         only (read-only). Insufficient.
-      - `6684328d` "anim-bossinfo-ch CLI+CI" — has `project` **write**, but is
-        account `anim-bossinfo-ch`; project 5 is `users/freaxnx01/projects/5`.
+      - `6684328d` "work-org CLI+CI" — has `project` **write**, but is
+        account `work-org`; project 5 is `users/freaxnx01/projects/5`.
       - `c458813c` "agent-action-sandbox GH Runner PAT" — freaxnx01,
         fine-grained, capability **untested** (scope probing was blocked, and it
         is the wrong credential to couple this workflow to anyway).
@@ -185,9 +251,9 @@ Reasoning and caveats are in **ADR-012**; these are the follow-ups it names.
 ## Azure DevOps — manual test plan (needs a live org; nothing here can be faked)
 
 > **RUN 2026-09-22/23 — every section has now met a live organization.**
-> Read pass against `bossinfo`; write pass (§7–§9) against a purpose-made
+> Read pass against `work-org`; write pass (§7–§9) against a purpose-made
 > `agent-workflow-sandbox` project (Basic template) in the personal org
-> `AndreasImboden0022`, which is **left in place** so a fix can be verified.
+> `<personal-org>`, which is **left in place** so a fix can be verified.
 > Full results, per checkbox, in
 > [`docs/ai-notes/2026-09-22-ado-manual-test-run.md`](docs/ai-notes/2026-09-22-ado-manual-test-run.md).
 >

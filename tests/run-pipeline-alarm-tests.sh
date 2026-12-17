@@ -306,6 +306,101 @@ out="$(env PATH="$MOCKS:$PATH" RESULT_FILE="$f" "${KEY_EXHAUSTED[@]}" \
 assert_equals "$out" api_auth "APIError without a URL -> classified by text, no pause"
 rm -f "$f"
 
+# --- Task 1: classify claude_billing (#797) ---------------------------------
+
+section "classify-failure — claude_billing (#797)"
+
+# classify_json <result json> -> the class classify-failure.sh assigns to a run
+# whose result.json is that document. Same shape as classify_text, but the
+# caller owns every field: claude_billing is keyed on structural fields
+# (terminal_reason, api_error_status) the text helpers cannot set.
+classify_json() {
+  local f out
+  f="$(mktemp)"
+  printf '%s' "$1" > "$f"
+  out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$f" \
+    bash "$ROOT/scripts/classify-failure.sh" | sed -n 's/^class=//p')"
+  rm -f "$f"
+  printf '%s' "$out"
+}
+
+# classify_pause <result json> -> the `pause=` line the classifier emits for it.
+classify_pause() {
+  local f out
+  f="$(mktemp)"
+  printf '%s' "$1" > "$f"
+  out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$f" \
+    bash "$ROOT/scripts/classify-failure.sh" | sed -n 's/^pause=//p')"
+  rm -f "$f"
+  printf '%s' "$out"
+}
+
+# The two measured shapes: an API key whose spend limit is reached (400, one
+# turn, $0) and a subscription that hits its monthly spend limit mid-run (429).
+BILLING_APIKEY="$(cat "$FIXTURES/result-claude-billing-apikey.json")"
+BILLING_SUBSCRIPTION="$(cat "$FIXTURES/result-claude-billing-subscription.json")"
+
+assert_equals "$(classify_json "$BILLING_APIKEY")" \
+  claude_billing "api-key spend limit -> claude_billing"
+assert_equals "$(classify_json "$BILLING_SUBSCRIPTION")" \
+  claude_billing "subscription spend limit -> claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":400,"result":"Your credit balance is too low to access the Anthropic API."}')" \
+  claude_billing "credit balance too low -> claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":429,"result":"Claude AI usage limit reached|1765000000"}')" \
+  claude_billing "5-hour usage limit -> claude_billing"
+
+# A plain rate limit carries the same structural fields and must stay retryable.
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":429,"result":"API Error: 429 rate limit exceeded"}')" \
+  rate_limit "plain Claude 429 stays rate_limit"
+
+# Security: billing words an issue body or a tool output can carry do not pause
+# a repo — the structural gate is what no message text can forge (#521).
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":3,"result":"You have reached your specified API usage limits"}')" \
+  bug "billing text without terminal_reason is not claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":500,"result":"spend limit"}')" \
+  bug "billing text with a 500 is not claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":3,"terminal_reason":"api_error","api_error_status":402,"api_error_host":"openrouter.ai","result":"usage limits"}')" \
+  rate_limit "openrouter host never claude_billing"
+assert_equals "$(classify_json '{"is_error":false,"subtype":"success","result":"Documented the spend limit handling."}')" \
+  success "success with billing words stays success"
+
+# The pause output: true exactly for a pause class.
+assert_equals "$(classify_pause "$BILLING_APIKEY")" \
+  true "claude_billing -> pause=true"
+assert_equals "$(classify_pause '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":429,"result":"API Error: 429 rate limit exceeded"}')" \
+  false "rate_limit -> pause=false"
+assert_equals "$(classify_pause '{"is_error":false,"subtype":"success","result":"Documented the spend limit handling."}')" \
+  false "success -> pause=false"
+
+# The contract the workflow actually consumes is the GITHUB_OUTPUT file, not
+# stdout: `Raise pipeline alarm` gates on steps.classify_failure.outputs.pause.
+step_out="$(mktemp)"
+result_f="$(mktemp)"
+printf '%s' "$BILLING_SUBSCRIPTION" > "$result_f"
+env -u OPENROUTER_API_KEY RESULT_FILE="$result_f" GITHUB_OUTPUT="$step_out" \
+  bash "$ROOT/scripts/classify-failure.sh" >/dev/null
+assert_contains "$(cat "$step_out")" 'class=claude_billing' "GITHUB_OUTPUT carries the class"
+assert_contains "$(cat "$step_out")" 'pause=true' "GITHUB_OUTPUT carries pause=true"
+rm -f "$step_out" "$result_f"
+
+section "agent-implement.yml — the pause gate reads the classifier's pause output"
+
+# #797: the gate was a hard-coded '["out_of_credits"]' list. Reading the
+# classifier's own output is what makes a new row in pause-reasons.sh enough.
+wf_text="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf_text" "if: always() && steps.classify_failure.outputs.pause == 'true'" \
+  "the alarm step gates on the pause output"
+assert_not_contains "$wf_text" "contains(fromJSON('[\"out_of_credits\"]')" \
+  "the hard-coded pause list is gone"
+# shellcheck disable=SC2016  # a literal GitHub expression, not expansion
+assert_contains "$wf_text" 'FAILURE_PAUSES: ${{ steps.classify_failure.outputs.pause }}' \
+  "the job annotation reads the same output"
+# shellcheck disable=SC2016  # the workflow's own shell line, quoted verbatim
+assert_contains "$wf_text" '[[ "$FAILURE_PAUSES" == "true" ]]' \
+  "  → and branches on it instead of naming out_of_credits"
+assert_contains "$wf_text" 'claude_billing | model_not_found' \
+  "the failure-class output description lists claude_billing"
+
 section "agent-implement.yml — the classifier gets the budget key"
 
 classify_step="$(awk '/- name: Classify failure/{f=1} /- name: Raise pipeline alarm/{f=0} f' \
@@ -340,6 +435,16 @@ if [[ -r "$pr_lib" ]]; then
   assert_equals "$(pause_reason_for_class out_of_credits)" out_of_credits "reason id for the class"
   assert_contains "$(pause_title out_of_credits)" 'credits' "alarm title names credits"
   assert_contains "$(pause_hint out_of_credits)" 'https://openrouter.ai/settings/keys' "hint links key settings"
+  if is_pause_class claude_billing; then
+    pass "claude_billing is a pause class"
+  else
+    fail "claude_billing is a pause class"
+  fi
+  assert_equals "$(pause_reason_for_class claude_billing)" claude_billing "reason id for claude_billing"
+  assert_equals "$(pause_title claude_billing)" \
+    'Claude API spend limit / usage limit reached' "claude_billing alarm title"
+  assert_contains "$(pause_hint claude_billing)" 'https://claude.ai/admin-settings/usage' \
+    "claude_billing hint links the usage settings"
 else
   fail "scripts/lib/pause-reasons.sh exists" "not found"
 fi
@@ -351,6 +456,12 @@ out="$(CLASS=out_of_credits ATTEMPT=1 ISSUE_NUMBER=1 REPO=o/r DRY_RUN=1 \
 assert_contains "$out" 'decision=stop'   "out_of_credits -> stop"
 assert_contains "$out" 'delay-seconds=0' "out_of_credits -> no delay"
 assert_not_contains "$out" 'unknown CLASS' "out_of_credits is a known class"
+
+out="$(CLASS=claude_billing ATTEMPT=1 ISSUE_NUMBER=1 REPO=o/r DRY_RUN=1 \
+  bash "$ROOT/scripts/retry-dispatch.sh" 2>&1)"
+assert_contains "$out" 'decision=stop'   "claude_billing -> stop"
+assert_contains "$out" 'delay-seconds=0' "claude_billing -> no delay"
+assert_not_contains "$out" 'unknown CLASS' "claude_billing is a known class"
 
 # --- Task 2: a paused run is not an attempt --------------------------------
 
@@ -375,6 +486,10 @@ assert_contains "$out" 'LABELS: '                "pause class -> label list stil
 assert_contains "$out" 'paused:'                 "pause class -> outcome says paused"
 assert_contains "$out" 'credits'                 "pause class -> outcome names the reason"
 assert_contains "$out" '**Turns:**'              "pause class -> metrics kept for the cap regexes"
+
+out="$(render_report claude_billing)"
+assert_contains "$out" '## ai-implement paused' "claude_billing -> paused heading"
+assert_not_contains "$out" 'ai:failed'          "claude_billing -> no ai:failed label"
 
 out="$(render_report)"
 assert_contains "$out" '## ai-implement run'  "no failure class -> heading unchanged"
@@ -807,8 +922,8 @@ wf="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
 assert_contains "$wf" 'id: pause_gate' "the gate step exists"
 assert_contains "$wf" "steps.pause_gate.outputs.paused != 'true'" "agent steps are gated on it"
 assert_equals "$(grep -c "steps.pause_gate.outputs.paused != 'true'" \
-  "$ROOT/.github/workflows/agent-implement.yml")" 4 \
-  "attempt cap, Claude, OpenCode and the gate's agent-eligible output are all gated"
+  "$ROOT/.github/workflows/agent-implement.yml")" 7 \
+  "attempt cap, Claude, the Agent SDK's setup/install/run steps (#752), OpenCode and the gate's agent-eligible output are all gated"
 assert_contains "$wf" 'pipeline-pause.sh' "the alarm is raised from the implement job"
 assert_contains "$wf" 'NTFY_TOKEN' "the ntfy token is wired through"
 assert_contains "$(cat "$ROOT/.github/workflows/agent.yml")" 'NTFY_TOKEN' \
@@ -858,9 +973,9 @@ resume_run() {
 d="$(mktemp -d)"
 out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json)"
 gh_log="$(cat "$d/gh")"
-assert_equals "$(grep -c 'workflow run' "$d/gh" || true)" 1 "only the still-queued issue is re-dispatched"
-assert_contains "$gh_log" 'issue-number=12'   "the open, still-labelled issue is re-dispatched"
-assert_not_contains "$gh_log" 'issue-number=34' "an issue without ai-implement is not re-dispatched"
+assert_equals "$(grep -c -- '--add-label ai-implement' "$d/gh" || true)" 1 "only the still-queued issue is re-dispatched"
+assert_contains "$gh_log" 'issue edit 12 --repo freaxnx01/game-rhyflitzer --add-label ai-implement' "the open, still-labelled issue is re-dispatched"
+assert_not_contains "$gh_log" 'issue edit 34 --repo freaxnx01/game-rhyflitzer --add-label ai-implement' "an issue without ai-implement is not re-dispatched"
 assert_contains "$gh_log" 'issue edit 12 --repo freaxnx01/game-rhyflitzer --remove-label ai:paused' \
   "a re-dispatched issue leaves the paused list"
 assert_contains "$gh_log" 'issue edit 34 --repo freaxnx01/game-rhyflitzer --remove-label ai:paused' \
@@ -879,7 +994,7 @@ rm -rf "$d"
 d="$(mktemp -d)"
 resume_run "$d" resume-alarm.json resume-paused-issues.json >/dev/null
 close_line="$(grep -n 'issue close 7' "$d/gh" | head -1 | cut -d: -f1)"
-run_line="$(grep -n 'workflow run' "$d/gh" | head -1 | cut -d: -f1)"
+run_line="$(grep -n 'issue edit 12 .*--add-label ai-implement' "$d/gh" | head -1 | cut -d: -f1)"
 if [[ -n "$close_line" && -n "$run_line" ]] && (( close_line < run_line )); then
   pass "the alarm is closed before the issues are re-dispatched"
 else
@@ -893,7 +1008,7 @@ ec=0
 out="$(resume_run "$d" alarm-list-empty.json alarm-list-empty.json)" || ec=$?
 assert_equals "$ec" 0 "no alarm -> exit 0"
 assert_contains "$out" 'nothing to resume' "no alarm -> says so"
-assert_equals "$(grep -c 'workflow run' "$d/gh" || true)" 0 "no alarm -> dispatches nothing"
+assert_equals "$(grep -c -- '--add-label ai-implement' "$d/gh" || true)" 0 "no alarm -> dispatches nothing"
 rm -rf "$d"
 
 d="$(mktemp -d)"
@@ -903,7 +1018,7 @@ rm -rf "$d"
 
 d="$(mktemp -d)"
 out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json DRY_RUN=1)"
-assert_equals "$(grep -c 'workflow run' "$d/gh" || true)" 0 "dry run -> no dispatch"
+assert_equals "$(grep -c -- '--add-label ai-implement' "$d/gh" || true)" 0 "dry run -> no dispatch"
 assert_equals "$(grep -c 'issue close' "$d/gh" || true)" 0 "dry run -> the alarm stays open"
 assert_contains "$out" '#12' "dry run -> names what it would re-dispatch"
 assert_equals "$(grep -c 'issue edit' "$d/gh" || true)" 0 "dry run -> no label write"
@@ -913,24 +1028,24 @@ rm -rf "$d"
 d="$(mktemp -d)"
 out="$(resume_run "$d" resume-alarm-forged.json resume-paused-issues.json)"
 gh_log="$(cat "$d/gh")"
-assert_not_contains "$gh_log" 'issue-number=666' "an issue named only in the alarm body is not dispatched"
-assert_not_contains "$gh_log" 'issue-number=667' "nor is the second one"
-assert_equals "$(grep -c 'workflow run' "$d/gh" || true)" 1 "only the labelled, queued issue is dispatched"
+assert_not_contains "$gh_log" 'issue edit 666 ' "an issue named only in the alarm body is not dispatched"
+assert_not_contains "$gh_log" 'issue edit 667 ' "nor is the second one"
+assert_equals "$(grep -c -- '--add-label ai-implement' "$d/gh" || true)" 1 "only the labelled, queued issue is dispatched"
 assert_not_contains "$gh_log" 'number,body' "the alarm body is not even requested"
 rm -rf "$d"
 
 # The operator closed the alarm by hand first, as the alarm itself says to.
 d="$(mktemp -d)"
 out="$(resume_run "$d" alarm-list-empty.json resume-paused-issues.json)"
-assert_contains "$(cat "$d/gh")" 'issue-number=12' "no open alarm -> labelled issues are still re-dispatched"
+assert_contains "$(cat "$d/gh")" 'issue edit 12 --repo freaxnx01/game-rhyflitzer --add-label ai-implement' "no open alarm -> labelled issues are still re-dispatched"
 assert_equals "$(grep -c 'issue close' "$d/gh" || true)" 0 "no open alarm -> nothing to close"
 rm -rf "$d"
 
 # A dispatch that fails ends with the label back on, so a second run retries it.
 # The label was removed before the dispatch (#536), so it is re-added.
 d="$(mktemp -d)"
-printf 'workflow run\n' > "$d/fail-map"
-out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")"
+printf -- '--add-label ai-implement\n' > "$d/fail-map"
+out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")" || true
 assert_contains "$(grep 'issue edit 12 ' "$d/gh" | tail -1)" '--add-label ai:paused' \
   "failed dispatch -> the issue ends up labelled ai:paused again (#536)"
 assert_contains "$out" 'could not re-dispatch #12' "failed dispatch -> says so"
@@ -941,7 +1056,7 @@ rm -rf "$d"
 d="$(mktemp -d)"
 resume_run "$d" resume-alarm.json resume-paused-issues.json >/dev/null
 clear_line="$(grep -n 'issue edit 12 .*--remove-label ai:paused' "$d/gh" | head -1 | cut -d: -f1)"
-run_line="$(grep -n 'issue-number=12' "$d/gh" | head -1 | cut -d: -f1)"
+run_line="$(grep -n 'issue edit 12 .*--add-label ai-implement' "$d/gh" | head -1 | cut -d: -f1)"
 if [[ -n "$clear_line" && -n "$run_line" ]] && (( clear_line < run_line )); then
   pass "ai:paused is removed before the issue is re-dispatched (#536)"
 else
@@ -956,8 +1071,8 @@ d="$(mktemp -d)"
 printf -- 'issue edit 12 --repo freaxnx01/game-rhyflitzer --remove-label ai:paused\n' > "$d/fail-map"
 ec=0
 out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")" || ec=$?
-assert_equals "$ec" 0 "failed clear -> still exit 0 (#536)"
-assert_not_contains "$(cat "$d/gh")" 'issue-number=12' "failed clear -> the issue is not dispatched (#536)"
+assert_equals "$ec" 1 "failed clear -> exit 1, a dispatchable issue was not dispatched (#536, #684)"
+assert_not_contains "$(cat "$d/gh")" 'issue edit 12 --repo freaxnx01/game-rhyflitzer --add-label ai-implement' "failed clear -> the issue is not dispatched (#536)"
 assert_contains "$out" 'could not remove ai:paused from #12' "failed clear -> says so (#536)"
 assert_contains "$out" 'cannot double-dispatch' "failed clear -> says why it was not dispatched (#536)"
 rm -rf "$d"
@@ -965,8 +1080,8 @@ rm -rf "$d"
 # #536: dispatch fails AND the re-mark fails — paused_issue_mark's own warning
 # names the issue, so it is not silently dropped from the list.
 d="$(mktemp -d)"
-printf 'workflow run\n--add-label ai:paused\n' > "$d/fail-map"
-out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")"
+printf -- '--add-label ai-implement\n--add-label ai:paused\n' > "$d/fail-map"
+out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")" || true
 assert_contains "$out" 'could not re-dispatch #12' "dispatch + re-mark fail -> the dispatch failure is reported (#536)"
 assert_contains "$out" 'warning: could not label issue #12' "dispatch + re-mark fail -> the lost label is reported (#536)"
 rm -rf "$d"
@@ -979,7 +1094,7 @@ printf -- 'issue edit 34 --repo freaxnx01/game-rhyflitzer --remove-label ai:paus
 # assertions, not kill the whole suite before they are reached.
 out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")" || true
 assert_contains "$out" 'could not remove ai:paused from #34' "skipped issue, failed clear -> says so (#536)"
-assert_not_contains "$(cat "$d/gh")" 'issue-number=34' "skipped issue, failed clear -> still not dispatched (#536)"
+assert_not_contains "$(cat "$d/gh")" 'issue edit 34 --repo freaxnx01/game-rhyflitzer --add-label ai-implement' "skipped issue, failed clear -> still not dispatched (#536)"
 rm -rf "$d"
 
 # An unreadable paused list is not an empty one: resuming on it would close the
@@ -991,7 +1106,70 @@ out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_
 assert_equals "$ec" 1 "unreadable paused list -> exit 1"
 assert_contains "$out" 'could not read the ai:paused list' "unreadable paused list -> says so"
 assert_equals "$(grep -c 'issue close' "$d/gh" || true)" 0 "unreadable paused list -> the alarm stays open"
-assert_equals "$(grep -c 'workflow run' "$d/gh" || true)" 0 "unreadable paused list -> dispatches nothing"
+assert_equals "$(grep -c -- '--add-label ai-implement' "$d/gh" || true)" 0 "unreadable paused list -> dispatches nothing"
+rm -rf "$d"
+
+# #684: no workflow_dispatch anywhere — the label event is the dispatch.
+d="$(mktemp -d)"
+resume_run "$d" resume-alarm.json resume-paused-issues.json >/dev/null
+assert_equals "$(grep -c 'workflow run' "$d/gh" || true)" 0 "no gh workflow run (#684)"
+assert_contains "$(cat "$d/gh")" 'issue edit 12 --repo freaxnx01/game-rhyflitzer --remove-label ai-implement' \
+  "the dispatch label is removed first (#684)"
+rm -rf "$d"
+
+# #684: remove ai-implement strictly before the add.
+d="$(mktemp -d)"
+resume_run "$d" resume-alarm.json resume-paused-issues.json >/dev/null
+rm_line="$(grep -n 'issue edit 12 .*--remove-label ai-implement' "$d/gh" | head -1 | cut -d: -f1)"
+add_line="$(grep -n 'issue edit 12 .*--add-label ai-implement' "$d/gh" | head -1 | cut -d: -f1)"
+if [[ -n "$rm_line" && -n "$add_line" ]] && (( rm_line < add_line )); then
+  pass "ai-implement is removed before it is re-added (#684)"
+else
+  fail "ai-implement is removed before it is re-added (#684)" "remove at ${rm_line:-none}, add at ${add_line:-none}"
+fi
+rm -rf "$d"
+
+# #684: a successful resume exits 0 and leaves the alarm closed.
+d="$(mktemp -d)"
+ec=0
+out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json)" || ec=$?
+assert_equals "$ec" 0 "full success -> exit 0 (#684)"
+assert_equals "$(grep -c 'issue reopen' "$d/gh" || true)" 0 "full success -> alarm stays closed (#684)"
+rm -rf "$d"
+
+# #684: an issue that cannot be re-labelled -> alarm reopened, exit 1, issue named.
+d="$(mktemp -d)"
+printf -- 'issue edit 12 --repo freaxnx01/game-rhyflitzer --add-label ai-implement\n' > "$d/fail-map"
+ec=0
+out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")" || ec=$?
+assert_equals "$ec" 1 "failed re-dispatch -> exit 1 (#684)"
+assert_contains "$(cat "$d/gh")" 'issue reopen 7' "failed re-dispatch -> the alarm it closed is reopened (#684)"
+assert_contains "$out" '#12' "failed re-dispatch -> names the issue (#684)"
+assert_not_contains "$out" 'resumed 0 issue(s) in' "failed re-dispatch -> never the bare success line (#684)"
+close_line="$(grep -n 'issue close 7' "$d/gh" | head -1 | cut -d: -f1)"
+reopen_line="$(grep -n 'issue reopen 7' "$d/gh" | head -1 | cut -d: -f1)"
+if [[ -n "$close_line" && -n "$reopen_line" ]] && (( close_line < reopen_line )); then
+  pass "the alarm is still closed first, reopened after the loop (#684)"
+else
+  fail "the alarm is still closed first, reopened after the loop (#684)" "close ${close_line:-none}, reopen ${reopen_line:-none}"
+fi
+rm -rf "$d"
+
+# #684: no open alarm (closed by hand) + a failure -> nothing to reopen, still exit 1.
+d="$(mktemp -d)"
+printf -- '--add-label ai-implement\n' > "$d/fail-map"
+ec=0
+out="$(resume_run "$d" alarm-list-empty.json resume-paused-issues.json GH_MOCK_FAIL_MAP="$d/fail-map")" || ec=$?
+assert_equals "$ec" 1 "failure without an alarm -> exit 1 (#684)"
+assert_equals "$(grep -c 'issue reopen' "$d/gh" || true)" 0 "failure without an alarm -> nothing to reopen (#684)"
+rm -rf "$d"
+
+# #684: a skipped issue (no ai-implement) is not a failure.
+d="$(mktemp -d)"
+ec=0
+out="$(resume_run "$d" resume-alarm.json resume-paused-issues.json)" || ec=$?
+assert_contains "$out" 'skipping #34' "skipped issue is still reported (#684)"
+assert_equals "$ec" 0 "a skipped issue does not fail the resume (#684)"
 rm -rf "$d"
 
 # --- Task 7: check-openrouter-budget.sh -------------------------------------

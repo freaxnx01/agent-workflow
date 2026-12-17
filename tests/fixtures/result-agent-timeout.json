@@ -1,0 +1,17 @@
+{
+  "type": "result",
+  "subtype": "error_agent_timeout",
+  "is_error": true,
+  "duration_ms": 6090000,
+  "num_turns": 0,
+  "total_cost_usd": 0,
+  "timeout_minutes": 100,
+  "session_id": "gate",
+  "result": "The agent step hit its wall-clock cap and was stopped before it reported a result.",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0
+  }
+}

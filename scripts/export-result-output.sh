@@ -59,7 +59,7 @@ essential_result() {
     def num: if type == "number" then . else 0 end;
     (if (.usage | type) == "object" then .usage else {} end) as $u
     | { type, subtype, is_error, duration_ms, num_turns, total_cost_usd, session_id,
-        result, api_error, api_error_status, api_error_host }
+        result, api_error, api_error_status, api_error_host, terminal_reason }
     | with_entries(select(.value != null)
         | (if .key == "result" or .key == "api_error" then $h else 256 end) as $n
         | .value |= cut($n))

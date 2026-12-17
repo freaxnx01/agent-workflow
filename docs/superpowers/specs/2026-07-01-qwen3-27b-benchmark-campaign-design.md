@@ -131,7 +131,7 @@ Gemini-Flash-tier pricing). It must clearly earn the premium:
 - **Stagger paired runs** — never trigger two runs concurrently (avoids race #100:
   concurrent runs can report `ai:done` yet open no PR). Trigger model A, wait for its
   PR, then model B.
-- **Credentials** — the active `gh` account (`anim-bossinfo-ch`) is pull-only on
+- **Credentials** — the active `gh` account (`work-org`) is pull-only on
   `freaxnx01`; use the `freaxnx01` token via the allowed `.envrc` for all writes.
 - **Safety envelope** — GitHub-hosted runners only; draft PRs only; close each benchmark
   PR + issue as an artifact after ranking (as done for Round 3: #37/#38, #40/#41).

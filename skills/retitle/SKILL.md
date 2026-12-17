@@ -11,7 +11,7 @@ session title** (what `/rename` sets, and what `/resume` lists). Works from bash
 
 ## Pick the name
 
-- Use the argument verbatim if given (`/retitle BI-ArchiveUploader #123`).
+- Use the argument verbatim if given (`/retitle work-uploader #123`).
 - No argument: propose something short from context (repo basename + issue/branch, or
   the session's topic), use it, and say which name you picked.
 
@@ -73,7 +73,7 @@ with whatever this machine has:
 
 | Machine | Clipboard |
 |---|---|
-| has `wclip` (srvdmsk8s01) | `printf '/rename %s' "<name>" \| wclip` — "no receiver" → just print it |
+| has `wclip` (devhost01) | `printf '/rename %s' "<name>" \| wclip` — "no receiver" → just print it |
 | WSL2 | `printf '/rename %s' "<name>" \| clip.exe` |
 | Git Bash on Windows | `printf '/rename %s' "<name>" \| clip` |
 | PowerShell | `Set-Clipboard "/rename <name>"` |

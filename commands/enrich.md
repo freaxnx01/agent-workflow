@@ -350,6 +350,17 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 After brainstorming exits, invoke **superpowers:writing-plans** to produce the
 full task-by-task plan at `<plans-dir>/YYYY-MM-DD-<topic>.md` and commit it.
 
+**Every task carries a `**Files:**` line — the pipeline grades the PR against it.**
+Directly under each `### Task N` heading, write one line naming the files the task
+changes, as backticked paths: ``**Files:** `game.js`, `tests/test_x.py` ``. A task
+that changes nothing (a verification, a render check, a hand-off) says so:
+`**Files:** none (verification only)`. The merge gate's plan-coverage check
+(`scripts/check-plan-coverage.sh`) reads only these lines: a task with no `**Files:**`
+line, or one that names files only in its step prose, makes the whole plan
+`unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
+unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
+writing-plans this rule explicitly.
+
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -440,20 +451,54 @@ an issue body pointing at paths that are not on `main` is worse than no issue bo
 because it reads as complete. Release the lock (see *Releasing early*) so the issue
 is not left blocked.
 
+### Step 5.5 — Flag plans that edit workflow files
+
+The implement run's App token cannot push `.github/workflows/` changes unless the
+consumer opted in with `app-token-workflows-write: true` (by design, #469 — do not
+propose widening the default). A plan that writes a workflow file therefore ends in
+a rejected push and an incomplete PR (#646). Catch it here, before anyone
+dispatches. **This step only warns:** enrichment still finishes, and `--headless`
+does not escalate on it. The stop belongs to `/gh:implement`.
+
+Scan the committed plan file's file lists (`<plan-file>` is the plan path from
+Step 4). Plan prose, `Test:` lines and example code blocks do not count:
+
+```bash
+source "$HOME/.claude/scripts/lib/plan-workflows.sh"
+mapfile -t workflow_paths < <(plan_workflow_paths < "<plan-file>")
+rm -f workflow-warning.md
+if (( ${#workflow_paths[@]} > 0 )); then
+  workflow_warning_enrich "${workflow_paths[@]}" | tee workflow-warning.md
+fi
+```
+
+If `workflow-warning.md` exists, Step 6 puts it in the issue body, and Step 7
+repeats it. The warning names both ways forward (the opt-in input plus the App's
+Workflows permission, or re-planning the workflow files as a manual post-merge
+step) and links `docs/PIPELINE-APP-SETUP.md`.
+
 ### Step 6 — Update the issue body
 
 The implementing agent should be able to work from the issue body alone — no
 extra file reads to orient itself. Replace the issue body with:
 
-1. The original description (keep it — context for humans)
+1. The original description with any previous enrichment stripped — `kept-body.md`
+   below (keep it — context for humans)
 2. An `## Acceptance Criteria` section with the approved AC as a `- [ ]` checklist
 3. When `$QUICK` is `yes`, an `## Assumptions` section and a `## Consequences`
    section, before the implementation plan.
-4. An `## Implementation Plan` section containing the **full plan content
+4. When Step 5.5 wrote `workflow-warning.md`, a `## Dispatch warning: workflow files`
+   section containing its text verbatim, right before the plan — the dispatcher
+   reads the body, so the warning has to live there. Keep the text as written: the
+   body is inlined into the implementing agent's prompt, so the warning opens by
+   addressing the operator and telling the agent to ignore it — otherwise option 1
+   ("set `app-token-workflows-write: true`") reads to the agent as a task, and that
+   is the one change it must never make (#469).
+5. An `## Implementation Plan` section containing the **full plan content
    inlined verbatim** (not a link) — the task breakdown, file structure, TDD
    steps, and exact code to produce, exactly as written to the plan file in
    Step 4
-5. A `## Spec` section with just the relative path to the spec file (linked as
+6. A `## Spec` section with just the relative path to the spec file (linked as
    markdown) — for human/reviewer reference only; the implementing agent
    should not need it
 
@@ -476,11 +521,44 @@ done
 [ -s orig-body.md ] || { echo "could not read issue body — aborting"; exit 1; }
 ```
 
-Assert on the composed body before writing it: it starts with the original's first
-line, retains every `user-attachments` image reference the original had, and
-contains the `## Acceptance Criteria` heading (plus `## Implementation Plan` /
-`## Spec` as applicable). Prefer `--body-file` over `--body` — a 40 KB inlined plan
-does not belong on a command line.
+**Then strip any previous enrichment from what you just read.** On a re-run the
+"original" description *is* the previous run's output — it already carries that
+run's `## Acceptance Criteria`, `## Assumptions`, `## Consequences`,
+`## Implementation Plan` and `## Spec`. Prepending it unfiltered is what gave
+issues two AC blocks, two plans, and no way to tell which was current (#499).
+The filter cuts from the first enrich-owned heading to the end of the body, so
+those sections are **replaced** and everything above them is kept:
+
+```bash
+source "$HOME/.claude/scripts/lib/enrich-body.sh"
+enrich_body_strip_markdown < orig-body.md > kept-body.md \
+  || { echo "could not strip the previous enrichment — aborting"; exit 1; }
+```
+
+Compose from `kept-body.md`, not `orig-body.md`. **`kept-body.md` may legitimately
+be empty** — an issue whose entire body was a previous enrichment has nothing of
+its own above the first owned heading. That is not an error, and unlike the read
+above it must not abort: the test is on the *read*, which is the step that can
+fail silently.
+
+Assert on the composed body before writing it: it starts with `kept-body.md`'s
+first line, retains every `user-attachments` image reference **`kept-body.md`** had,
+and contains the `## Acceptance Criteria` heading (plus `## Implementation Plan` /
+`## Spec` as applicable). The assertion compares against the stripped prefix on
+purpose — an image referenced only inside a previous run's sections is cut with
+them, so demanding it survive would fail every re-run. Prefer `--body-file` over
+`--body` — a 40 KB inlined plan does not belong on a command line.
+
+Also assert that every plan task has its `**Files:**` line (see Step 4). This
+prints the headings of tasks without one; it must print nothing:
+
+```bash
+awk '/^## Implementation Plan/{p=1} p && /^###? Task [0-9]+/{if (t && !f) print t; t=$0; f=0; next}
+     p && t && /^\*\*Files:\*\*/{f=1} END{if (t && !f) print t}' <composed-body-file>
+```
+
+If it prints a task, add the line to the plan file and the composed body before
+writing.
 
 ```bash
 gh issue edit $ISSUE --body-file <composed-body-file>
@@ -557,6 +635,9 @@ Print:
 - Paths to spec and plan files
 - Whether the plan had to be elided to fit the 65,536-character body cap — how many
   blocks of how many, and confirmation that no test code was cut
+- If Step 5.5 flagged workflow files: the warning text, and in place of the line
+  below: "Issue is enriched, but `/gh:implement $ISSUE` will stop until the
+  workflow-file options above are resolved."
 - "Issue is ready — run `/gh:implement $ISSUE` to trigger the agent-workflow."
 
 ---
@@ -735,6 +816,17 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 After brainstorming exits, invoke **superpowers:writing-plans** to produce the full
 task-by-task plan in a tracked plans dir and commit it.
 
+**Every task carries a `**Files:**` line — the pipeline grades the PR against it.**
+Directly under each `### Task N` heading, write one line naming the files the task
+changes, as backticked paths: ``**Files:** `game.js`, `tests/test_x.py` ``. A task
+that changes nothing (a verification, a render check, a hand-off) says so:
+`**Files:** none (verification only)`. The merge gate's plan-coverage check
+(`scripts/check-plan-coverage.sh`) reads only these lines: a task with no `**Files:**`
+line, or one that names files only in its step prose, makes the whole plan
+`unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
+unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
+writing-plans this rule explicitly.
+
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -776,10 +868,26 @@ done
 [ -s orig-body.md ] || { echo "could not read issue body — aborting"; exit 1; }
 ```
 
-Assert on the composed `bodyfile.md` before writing it: it starts with the
-original's first line, retains every image/attachment reference the original had,
-and contains the `## Acceptance Criteria` heading (plus `## Spec & Implementation
-Plan` as applicable).
+**Then strip any previous enrichment from what you just read**, exactly as in the
+GitHub Step 6 above — on a re-run the "original" already holds that run's
+`## Acceptance Criteria`, `## Assumptions`, `## Consequences` and
+`## Spec & Implementation Plan`, and prepending it unfiltered appends a second
+copy of each (#499):
+
+```bash
+source "$HOME/.claude/scripts/lib/enrich-body.sh"
+enrich_body_strip_markdown < orig-body.md > kept-body.md \
+  || { echo "could not strip the previous enrichment — aborting"; exit 1; }
+```
+
+Compose `bodyfile.md` from `kept-body.md`, not `orig-body.md`. An empty
+`kept-body.md` is legitimate — the issue had no description of its own above the
+first owned heading.
+
+Assert on the composed `bodyfile.md` before writing it: it starts with
+`kept-body.md`'s first line, retains every image/attachment reference
+`kept-body.md` had, and contains the `## Acceptance Criteria` heading (plus
+`## Spec & Implementation Plan` as applicable).
 
 Replace the issue body via API PATCH — use the **typed** field `-F` so it reads the
 file (`-f` would store the literal string `@bodyfile.md`; `tea issues edit` has no
@@ -791,7 +899,8 @@ tea api -X PATCH "repos/$repo/issues/$ISSUE" -F body=@bodyfile.md
 
 The new body has:
 
-1. The original description (keep it — context for humans)
+1. The original description with any previous enrichment stripped — `kept-body.md`
+   above (keep it — context for humans)
 2. An `## Acceptance Criteria` section with the approved AC as a `- [ ]` checklist
 3. When `$QUICK` is `yes`, an `## Assumptions` section and a `## Consequences`
    section, before the plan references.
@@ -859,8 +968,11 @@ Blocked item and the issue is handed over with `needs-human`. See
 
 ## Azure DevOps
 
-The write path works. `System.Description` is an **HTML** field, so what goes
-into it is not `/enrich`'s GitHub body — see ADR-017 for why that is deliberate.
+The write path works. A work item's `System.Description` is either a
+**Markdown** field (items `/new` and the migration create) or an **HTML** field
+(older items). A Markdown item gets `/enrich`'s GitHub-shaped body with the plan
+inlined (ADR-025). An HTML item keeps criteria and pointers, not the plan
+(ADR-017, which ADR-025 amends for Markdown items only).
 
 ```bash
 source "$HOME/.claude/scripts/lib/detect-forge.sh"
@@ -931,12 +1043,80 @@ sessions can both pass detection before either tags the item, and nothing in
 this section re-verifies after acquiring — treat the window between detect and
 acquire as unprotected.
 
-**Write the description** once the spec and plan are committed and pushed. The
-work item gets the original description, then the acceptance criteria, then
-pointers — not the inlined plan:
+`azdo_add_tag` and `azdo_remove_tag` guard their write with the revision they
+just read, so exit 64 means someone edited the item between that read and this
+call. The library never retries internally — what the caller does next
+depends on which one it is:
+
+- **Acquiring the lock** (`azdo_add_tag` above): stop and report it — re-run
+  the detect step rather than retrying the same call. Two sessions racing to
+  acquire is exactly the unprotected window called out above; only a fresh
+  detect can tell whether the other session now holds the lock.
+- **Releasing the lock** (`azdo_remove_tag`, both at the format-read failure
+  below and at the end of the run): retry instead of stopping. Removing a tag
+  is idempotent, so re-read the tags and remove again, bounded, the way
+  `scripts/azdo-tag-guard.sh`'s own tag-removal loop does (read latest rev,
+  attempt the guarded remove, retry on 64, give up after a few attempts).
+  Treating a release's exit 64 as fatal leaves `enrichment-ongoing` on the
+  item with no way to clear it short of a human, blocking every later
+  enrichment run.
+
+**Write the description** once the spec and plan are committed and pushed.
+First read the item's description format. A failed read stops the run and
+releases the lock — never fall through to the HTML path:
 
 ```bash
-orig="$(azdo_description "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+fmt="$(azdo_description_format "$ISSUE")" || {
+  rc=64
+  for _ in 1 2 3; do
+    rc=0; azdo_remove_tag "$ISSUE" enrichment-ongoing >/dev/null || rc=$?
+    [[ $rc -eq 64 ]] || break
+  done
+  [[ $rc -eq 0 ]] || echo "could not release the enrichment lock — it may still be held and has to be removed by hand"
+  echo "format read failed — not writing"; exit 1
+}
+```
+
+If the read fails, stop here: do not guess HTML, because writing HTML into a
+Markdown item stores it as raw text and the format cannot be patched back.
+
+**Markdown item** (`fmt` is `markdown`). Compose the body exactly as the GitHub
+section's Step 6 does — the original description, then these headings, in this
+order — and write it verbatim:
+
+- `## Acceptance Criteria`
+- `## Implementation Plan`, holding the full plan verbatim
+- `## Spec`, a link to the committed spec
+
+```bash
+row="$(azdo_description_row "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+orig="$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')"
+rev="$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')"
+# Build "$BODY_FILE" from "$orig" plus the three sections above, then:
+azdo_set_markdown_description "$ISSUE" "$BODY_FILE" "$rev"
+```
+
+`$rev` is read together with `$orig`, before composing the body, and passed as
+`azdo_set_markdown_description`'s expected-rev — covering the whole
+read-compose-write window, not just the write itself, the same way the HTML
+branch below does. Exit 64 means someone edited the item after that read.
+Stop and report it — re-read and re-compose; never retry the same body. If you
+stop, release the enrichment lock with the bounded release loop shown below.
+
+`azdo_set_markdown_description` prints the stored description; assert that the
+read-back contains all three headings. Azure DevOps long-text fields hold far
+more than GitHub's 65,536 characters, so no elision is needed below 1,000,000
+characters. Above that, stop and say so.
+
+**HTML item.** The work item gets the original description, then the acceptance
+criteria, then pointers — not the inlined plan:
+
+```bash
+row="$(azdo_description_row "$ISSUE")" || { echo "read failed — not writing"; exit 1; }
+orig="$(printf '%s' "$row" | python3 -c 'import sys,json; sys.stdout.write(json.load(sys.stdin)["description"])')"
+rev="$(printf '%s' "$row" | python3 -c 'import sys,json; print(json.load(sys.stdin)["rev"])')"
+source "$HOME/.claude/scripts/lib/enrich-body.sh"
+orig="$(printf '%s' "$orig" | enrich_body_strip_html)" || { echo "strip failed — not writing"; exit 1; }
 ac=$(printf '%s\n' "$AC_TEXT" | python3 -c '
 import html, re, sys
 for line in sys.stdin:
@@ -948,7 +1128,7 @@ plan_path="$(printf '%s' "$PLAN_PATH" | azdo_html_escape)"
 azdo_set_description "$ISSUE" "$orig<h2>Acceptance Criteria</h2><ul>$ac</ul>
 <h2>Spec &amp; Plan</h2><ul><li><code>$spec_path</code></li>
 <li><code>$plan_path</code></li></ul>
-<p>Read the plan before writing any code.</p>"
+<p>Read the plan before writing any code.</p>" "$rev"
 ```
 
 Every value this command adds is HTML-escaped before it lands in the markup —
@@ -959,12 +1139,51 @@ or `&` in a value this command adds still breaks the stored markup. Assert the
 read-back contains the heading and both paths rather than comparing bytes:
 Azure DevOps sanitizes stored HTML.
 
-**Release the lock** with `azdo_remove_tag "$ISSUE" enrichment-ongoing`. The
-lock comment stays as an audit trail. There is no readiness tag to clear — per
-ADR-017 nothing on this forge dispatches, so `/new` never applies one.
+`$rev` is read together with `$orig`, before composing the body, and passed as
+`azdo_set_description`'s expected-rev — covering the whole read-compose-write
+window above, not just the write itself. Exit 64 means someone edited the item
+after that read (even a comment counts: it bumps `rev`). Stop and report it —
+re-read and re-compose; never retry the same body. If you stop, release the
+enrichment lock with the bounded release loop shown below.
 
-**Do not claim the item is dispatchable.** There is no `ai-implement` here;
-report the paths and stop.
+`enrich_body_strip_html` is what keeps a re-run from appending a second
+`<h2>Acceptance Criteria</h2>` below the first — on a re-run `$orig` *is* the
+previous run's output. It cuts at the first enrich-owned `<h2>`, matched on
+normalised text (inner tags stripped, unescaped, whitespace collapsed,
+case-insensitive) rather than literally, because the service rewrites stored
+markup and the `<h2>` read back is not necessarily the one written. This is the
+same replacement the GitHub and Forgejo Step 6 blocks do, as #499 requires.
+
+**The read and the strip are deliberately separate statements.** Piping
+`azdo_description_row` straight into the filter would make the result take the
+*filter's* exit status, so a failed read would yield an empty `$orig` with
+status 0 — and the write would then replace the stored description with nothing
+but the new sections. The guard on the read exists for exactly that; keep the
+read, its guard, and the guarded strip as separate statements rather than one
+pipeline. The strip applies to `$orig` only: `$rev` stays the one from the same
+`azdo_description_row` read, so the expected-rev still covers the content the
+strip's output was composed from.
+
+**Release the lock.** Retry on a revision conflict rather than giving up, per
+the guidance above:
+
+```bash
+rc=64
+for _ in 1 2 3; do
+  rc=0; azdo_remove_tag "$ISSUE" enrichment-ongoing >/dev/null || rc=$?
+  [[ $rc -eq 64 ]] || break
+done
+[[ $rc -eq 0 ]] || { echo "could not release the enrichment lock"; exit 1; }
+```
+
+The lock comment stays as an audit trail. There is no readiness tag to clear —
+on this forge the dispatch trigger is the `ai-implement` tag and nothing reads a
+readiness tag, so `/new` never applies one (ADR-017).
+
+**Do not apply `ai-implement`, and do not claim the item was dispatched.**
+Where the Azure Pipeline is installed an enriched item is dispatchable
+(ADR-017, amended 2026-11-02): report the paths, say the user can tag it
+`ai-implement` to dispatch it, and stop.
 
 ## Unknown host
 

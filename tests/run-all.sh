@@ -35,7 +35,13 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # assertions passed locally and failed the moment the suite first ran in CI
 # (#354). Clearing them here fixes the whole class rather than one call site;
 # a test that wants one sets it per-invocation.
-unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_TOKEN
+#
+# ISSUE_JSON is the same leak from the other direction: a pipeline runner
+# exports the issue it is working on, and build-agent-prompt.sh prefers
+# ISSUE_JSON over `gh issue view` — so run-build-agent-prompt-tests.sh built
+# its prompt from the agent's own issue instead of its fixture and failed 8
+# assertions, on clean main, every run (#660).
+unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_TOKEN ISSUE_JSON
 TESTS_DIR="${TESTS_DIR:-$HERE}"
 
 if [[ ! -d "$TESTS_DIR" ]]; then

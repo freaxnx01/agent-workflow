@@ -51,6 +51,10 @@
 #                       would spend the issue's budget on an empty key (#517).
 #                       `model_not_found` (#518) renders `failed: model_not_found`
 #                       plus a block naming the model and the fix.
+#                       `error_agent_timeout` (#567) renders `:warning: timed out at
+#                       the agent's N-minute wall-clock cap` + ai:partial when a PR
+#                       exists, `failed: timed out ... before a PR was opened` +
+#                       ai:failed when not.
 #   MISSING_TASKS       Comma-separated plan task numbers; read when partial.
 #   PLAN_COVERAGE_REASON
 #                       Why coverage could not be checked; read when unverifiable.
@@ -74,6 +78,12 @@
 #                       never in the marker (ADR-021 item 4). With 0 turns and
 #                       $0.00 in RESULT_FILE the run is a non-start, so it
 #                       costs the issue no attempt.
+#   HAS_API_KEY         "true" | "false" from the implement job's has-api-key
+#                       output (#751), set by "Detect API key" before any agent
+#                       step. With AGENT it appends a Billing field to the meta
+#                       line: "API key" or "subscription" for claude,
+#                       "OpenRouter" for opencode. Unset or any other value
+#                       adds nothing — for both claude and opencode.
 #
 # Exit codes:
 #   0   success
@@ -115,6 +125,7 @@ AGENT="${AGENT:-}"   # resolved agent (steps.classify_agent.outputs.agent) — o
 MAX_TURNS="${MAX_TURNS:-}"   # configured turn budget (steps.triage_turns.outputs.turns) — optional
 SALVAGED="${SALVAGED:-}"     # "true" when the PR came from verify-or-recover-pr.sh salvage
 HAS_PLAN="${HAS_PLAN:-}"     # "true"/"false": did the issue body carry an "## Implementation Plan"
+HAS_API_KEY="${HAS_API_KEY:-}"  # "true"/"false": steps.api_key.outputs.has-api-key (#751)
 PLAN_COVERAGE="${PLAN_COVERAGE:-}"                # complete | partial | unverifiable (#457)
 MISSING_TASKS="${MISSING_TASKS:-}"                # comma-separated plan task numbers (partial)
 PLAN_COVERAGE_REASON="${PLAN_COVERAGE_REASON:-}"  # why coverage was unverifiable
@@ -401,6 +412,11 @@ if [[ -n "$MODEL" || -n "$AGENT" ]]; then
     true)  MODEL_AGENT_LINE+=" · **Plan:** enriched" ;;
     false) MODEL_AGENT_LINE+=" · **Plan:** none" ;;
   esac
+  case "$AGENT:$HAS_API_KEY" in
+    claude:true)                      MODEL_AGENT_LINE+=" · **Billing:** API key" ;;
+    claude:false)                     MODEL_AGENT_LINE+=" · **Billing:** subscription" ;;
+    opencode:true|opencode:false) MODEL_AGENT_LINE+=" · **Billing:** OpenRouter" ;;
+  esac
 fi
 
 # Header lines under the Outcome: the model/agent line, then — only when the
@@ -414,6 +430,16 @@ CACHE_HIT_PCT="$(pct "$CACHE_READ" "$CACHE_DENOM")"
 
 TURNS_TEXT="$NUM_TURNS"
 [[ -n "$MAX_TURNS" ]] && TURNS_TEXT="${NUM_TURNS} / cap ${MAX_TURNS}"
+COST_TEXT="$(format_usd "$COST_USD")"
+# #567: a timed-out run's 0 turns / $0.00 are the gate's placeholders, not a
+# measurement — the agent did run. Rendering them as numbers would make
+# check-attempt-cap.sh read a non-start; "unknown" matches neither of its
+# patterns, so it fails closed into the real-attempt count.
+if [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
+  TURNS_TEXT='unknown'
+  [[ -n "$MAX_TURNS" ]] && TURNS_TEXT="unknown / cap ${MAX_TURNS}"
+  COST_TEXT='unknown'
+fi
 
 # A terminal `subtype` of error_* is authoritative even when is_error is false:
 # the CLI reports `error_max_turns` with `"is_error": false`, so keying off the
@@ -448,6 +474,24 @@ elif [[ "$FAILURE_CLASS" == "model_not_found" ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT='failed: model_not_found'
   STATUS_LABEL='ai:failed'
+elif [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
+  # #567: the agent step hit its wall-clock cap. Grade what it pushed rather
+  # than calling it a plain failure: a PR with work on it is partial.
+  timeout_minutes="$(jq -r '.timeout_minutes // empty' "$RESULT_FILE")"
+  cap_text="the agent's ${timeout_minutes:+${timeout_minutes}-minute }wall-clock cap"
+  if [[ "${PR_PRESENT:-}" == "true" ]]; then
+    STATUS_EMOJI=':warning:'
+    STATUS_LABEL='ai:partial'
+    case "$PLAN_COVERAGE" in
+      partial)  STATUS_TEXT="timed out at ${cap_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      complete) STATUS_TEXT="timed out at ${cap_text}: every plan task has a file in the PR, but the run did not finish" ;;
+      *)        STATUS_TEXT="timed out at ${cap_text}: work was pushed to the PR; plan coverage unverifiable" ;;
+    esac
+  else
+    STATUS_EMOJI=':x:'
+    STATUS_TEXT="failed: timed out at ${cap_text} before a PR was opened"
+    STATUS_LABEL='ai:failed'
+  fi
 elif [[ "$IS_ERROR" == "true" || "$SUBTYPE" == error_* ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT="failed: ${SUBTYPE}"
@@ -506,6 +550,11 @@ fi
 run_counts() {
   if is_pause_class "$FAILURE_CLASS"; then
     printf 'false'
+    return 0
+  fi
+  # A timed-out run did run; its zeros are placeholders (#567).
+  if [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
+    printf 'true'
     return 0
   fi
   # The cap's non-start rule: no turns AND no cost. awk, not (( )), because
@@ -573,9 +622,14 @@ render_run_marker() {
   marker_add_string subtype "$SUBTYPE"
   marker_add_string agent "$AGENT"
   marker_add_string model "$MODEL"
-  marker_add_int turns "$NUM_TURNS"
+  # A timed-out run's turns and cost are unknown, not 0 (#567): left out.
+  if [[ "$SUBTYPE" != "error_agent_timeout" ]]; then
+    marker_add_int turns "$NUM_TURNS"
+  fi
   marker_add_int max_turns "$MAX_TURNS"
-  marker_add_number cost_usd "$COST_USD"
+  if [[ "$SUBTYPE" != "error_agent_timeout" ]]; then
+    marker_add_number cost_usd "$COST_USD"
+  fi
   marker_add_int duration_ms "$DURATION_MS"
   marker_add_int pr "$PR_NUMBER"
   marker_add_string run_url "$WORKFLOW_RUN_URL"
@@ -599,7 +653,7 @@ render_comment() {
 ${HEADING}
 
 **Outcome:** ${STATUS_EMOJI} ${STATUS_TEXT}
-**Duration:** $(format_duration_ms "$DURATION_MS") · **Turns:** ${TURNS_TEXT} · **Cost:** $(format_usd "$COST_USD")
+**Duration:** $(format_duration_ms "$DURATION_MS") · **Turns:** ${TURNS_TEXT} · **Cost:** ${COST_TEXT}
 ${META_LINES}
 
 | Metric | Value |

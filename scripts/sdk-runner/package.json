@@ -1,0 +1,9 @@
+{
+  "name": "agent-workflow-sdk-runner",
+  "private": true,
+  "type": "module",
+  "description": "Runs the Claude implement step through the Claude Agent SDK (#752)",
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.336"
+  }
+}

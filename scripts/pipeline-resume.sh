@@ -11,9 +11,17 @@
 # (scripts/lib/paused-issues.sh). Nothing is read out of an alarm's body: it
 # quotes the agent's error text, and text is not state (#521, ADR-019).
 #
+# Re-dispatch is a re-label: `ai-implement` is removed and added again, so its
+# `labeled` event starts the run. That is the one trigger every consumer stub
+# has; a workflow_dispatch call failed with HTTP 422 on stubs without a
+# `workflow_dispatch` trigger (#684). Run this with a login or PAT: events
+# caused by a workflow's default GITHUB_TOKEN start no runs.
+#
 # Order matters. The alarm is closed FIRST: check-pipeline-pause.sh reads the
 # open alarm as the pause state, so a dispatch sent while it is still open is
-# stopped by the gate and the resume would achieve nothing.
+# stopped by the gate and the resume would achieve nothing. If any issue could
+# not be re-dispatched, the alarms this run closed are REOPENED after the loop,
+# so an incomplete resume leaves the pause visible instead of reporting success.
 #
 # Per issue, the label comes off BEFORE the dispatch, and goes back on if the
 # dispatch fails (#536). A clear that fails means the issue is not dispatched
@@ -22,10 +30,9 @@
 #
 # Required environment variables:
 #   REPO      owner/repo.
-#   GH_TOKEN  (or ambient gh auth) with `issues: write` and `actions: write`.
+#   GH_TOKEN  (or ambient gh auth) with `issues: write`.
 #
 # Optional environment variables:
-#   CONSUMER_WORKFLOW  Workflow to dispatch. Default agent.yml.
 #   ALARM_LABEL        Default "pipeline-paused".
 #   DISPATCH_LABEL     Default "ai-implement". An issue that lost it was parked
 #                      or handled by hand in the meantime — not dispatched.
@@ -35,7 +42,9 @@
 #
 # Exit codes:
 #   0  resumed, or nothing to resume
-#   1  the ai:paused list could not be read — nothing was closed or dispatched
+#   1  the ai:paused list could not be read — nothing was closed or dispatched;
+#      OR at least one issue could not be re-dispatched — the alarms this run
+#      closed are reopened and the issues are named on stderr
 #   2  required env missing
 set -euo pipefail
 IFS=$'\n\t'
@@ -49,7 +58,6 @@ source "$_PR_HERE/lib/paused-issues.sh"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
 [[ -n "$REPO" ]] || { printf 'error: REPO or GITHUB_REPOSITORY must be set\n' >&2; exit 2; }
 
-CONSUMER_WORKFLOW="${CONSUMER_WORKFLOW:-agent.yml}"
 ALARM_LABEL="${ALARM_LABEL:-pipeline-paused}"
 DISPATCH_LABEL="${DISPATCH_LABEL:-ai-implement}"
 DRY_RUN="${DRY_RUN:-0}"
@@ -94,20 +102,36 @@ if [[ -n "${AGENT_PAUSED_VAR:-}" ]]; then
 fi
 
 if [[ "$DRY_RUN" == "1" ]]; then
-  printf 'DRY_RUN: would close alarm(s)%s and re-dispatch%s as attempt 1\n' \
+  printf 'DRY_RUN: would close alarm(s)%s and re-label%s with ai-implement as attempt 1\n' \
     "${closing:- none}" "${listed:- none}"
   exit 0
 fi
 
 # --- clear the pause --------------------------------------------------------
 
+closed_alarms=()
+failed_issues=()
 for alarm in ${alarm_numbers[@]+"${alarm_numbers[@]}"}; do
-  gh issue close "$alarm" --repo "$REPO" \
+  if gh issue close "$alarm" --repo "$REPO" \
     --comment "Resumed by \`pipeline-resume.sh\`: the pause is cleared and the \`${PAUSED_ISSUE_LABEL}\` issues are re-dispatched as attempt 1." \
-    >/dev/null 2>&1 || printf 'warning: could not close alarm #%s\n' "$alarm" >&2
+    >/dev/null 2>&1; then
+    closed_alarms+=("$alarm")
+  else
+    printf 'warning: could not close alarm #%s\n' "$alarm" >&2
+  fi
 done
 
 # --- re-dispatch ------------------------------------------------------------
+
+# relabel_dispatch <n> — start a run the way every consumer stub is triggered:
+# the `labeled` event of DISPATCH_LABEL. Removing it first makes the add a real
+# new event even when the label is still on the issue. Returns 0 when both
+# writes succeeded (#684).
+relabel_dispatch() {
+  local issue="$1"
+  gh issue edit "$issue" --repo "$REPO" --remove-label "$DISPATCH_LABEL" >/dev/null 2>&1 || return 1
+  gh issue edit "$issue" --repo "$REPO" --add-label "$DISPATCH_LABEL" >/dev/null 2>&1
+}
 
 # redispatch_issue <n> — take <n> off the paused list, THEN dispatch it (#536).
 # The other order left a window where a failed clear kept a dispatched issue on
@@ -120,17 +144,18 @@ redispatch_issue() {
       "$PAUSED_ISSUE_LABEL" "$issue" >&2
     return 1
   fi
-  # No `-f attempt=` on purpose: the paused run never reached the agent, so the
-  # re-run is attempt 1 and classify-agent.sh's escalation does not fire.
-  if gh workflow run "$CONSUMER_WORKFLOW" --repo "$REPO" -f issue-number="$issue" >/dev/null 2>&1; then
+  # A label event carries no attempt input: the paused run never reached the
+  # agent, so the re-run is attempt 1 and classify-agent.sh's escalation does
+  # not fire.
+  if relabel_dispatch "$issue"; then
     printf 're-dispatched #%s as attempt 1\n' "$issue"
     return 0
   fi
   # Put it back so running this again retries exactly these. A failed re-mark
   # is warned about and named in the step summary by paused_issue_mark itself.
   paused_issue_mark "$issue" || true
-  printf 'warning: could not re-dispatch #%s — it keeps %s; run this again or dispatch it by hand\n' \
-    "$issue" "$PAUSED_ISSUE_LABEL" >&2
+  printf 'warning: could not re-dispatch #%s — it keeps %s; re-add %s by hand if it is missing, or run this again\n' \
+    "$issue" "$PAUSED_ISSUE_LABEL" "$DISPATCH_LABEL" >&2
   return 1
 }
 
@@ -144,7 +169,23 @@ for issue in ${paused_issues[@]+"${paused_issues[@]}"}; do
       || printf 'warning: could not remove %s from #%s\n' "$PAUSED_ISSUE_LABEL" "$issue" >&2
     continue
   fi
-  redispatch_issue "$issue" && resumed=$((resumed + 1))
+  if redispatch_issue "$issue"; then
+    resumed=$((resumed + 1))
+  else
+    failed_issues+=("$issue")
+  fi
 done
 
+if (( ${#failed_issues[@]} > 0 )); then
+  failed_list=''
+  for issue in "${failed_issues[@]}"; do failed_list+=" #${issue}"; done
+  for alarm in ${closed_alarms[@]+"${closed_alarms[@]}"}; do
+    gh issue reopen "$alarm" --repo "$REPO" \
+      --comment "\`pipeline-resume.sh\` could not re-dispatch${failed_list} — the pause is back on until a resume re-dispatches them." \
+      >/dev/null 2>&1 || printf 'warning: could not reopen alarm #%s\n' "$alarm" >&2
+  done
+  printf 'pipeline-resume: resumed %d issue(s), %d could not be re-dispatched:%s\n' \
+    "$resumed" "${#failed_issues[@]}" "$failed_list" >&2
+  exit 1
+fi
 printf 'pipeline-resume: resumed %d issue(s) in %s\n' "$resumed" "$REPO"

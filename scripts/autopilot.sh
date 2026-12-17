@@ -7,6 +7,10 @@
 # clean with ai-implement + ai-review-ai-merge. Anything it cannot decide gets
 # needs-human and a human.
 #
+# An enrich= repo (#737) is enriched the same way but never dispatched: no
+# merge gates are checked and no dispatch labels are written — a human merges
+# its PRs, and dispatching stays with `bridge dispatch`.
+#
 # A systemd timer runs a process, not a slash command, which is why the driver
 # is a shell script and /autopilot is only a thin wrapper over its --dry-run.
 #
@@ -24,10 +28,14 @@
 #   AUTOPILOT_CACHE_DIR     clone cache + run lock. Default ~/.cache/agent-workflow/autopilot
 #   AUTOPILOT_DISABLE_FLAG  kill switch. Default ~/.config/agent-workflow/autopilot.disabled
 #   AUTOPILOT_LOG_DIR       nested session logs. Default $AUTOPILOT_CACHE_DIR/logs
-#   ENRICH_CMD              per-issue enrich command. Default scripts/lib/agent-cmd-enrich.sh
+#   ENRICH_CMD              per-issue enrich command. Default by enrich_runtime:
+#                           scripts/lib/agent-cmd-enrich.sh (cli) or
+#                           agent-cmd-enrich-sdk.sh (sdk, #758)
 #                           ENRICH_CMD runs with ENRICH_ACCEPT_LOW=1 for repos
 #                           listed as accept_low= in the config, 0 otherwise (#550)
 #   MODEL                   passed through to the nested session
+#   AUTOPILOT_ANTHROPIC_API_KEY  the API key for enrich_runtime=sdk (autopilot.env)
+#   AUTOPILOT_SDK_RUNNER_DIR     the SDK runner dir. Default scripts/sdk-runner
 #   GH_TOKEN                required. The direnv-exported PAT — run the driver
 #                           under `direnv exec <dir with the .envrc>`; it is
 #                           never read from a file or a stored gh login (#509)
@@ -40,8 +48,9 @@
 #      and returns non-zero without the process ever taking the signal (a
 #      clean, no-write closed stdout still exits 0 either way)
 #   2  usage error
-#   3  missing dependency
-#   4  config invalid or unreadable
+#   3  missing dependency (with enrich_runtime=sdk also node or the runner's node_modules)
+#   4  config invalid or unreadable, enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY,
+#      or an invalid host.conf billing value (#824)
 #   5  GH_TOKEN is not set (or empty) — launched without direnv, the .envrc is
 #      not allowed, or Passbolt was unreachable (#509)
 set -euo pipefail
@@ -78,6 +87,8 @@ source "$ROOT/scripts/lib/autopilot-candidates.sh"
 source "$ROOT/scripts/lib/autopilot-clone.sh"
 # shellcheck source=scripts/lib/gh-retry.sh disable=SC1091
 source "$ROOT/scripts/lib/gh-retry.sh"
+# shellcheck source=scripts/lib/host-billing.sh disable=SC1091
+source "$ROOT/scripts/lib/host-billing.sh"
 
 DRY_RUN=0
 CONFIG_FILE=''
@@ -85,11 +96,15 @@ MAX_OVERRIDE=''
 
 CACHE_DIR="${AUTOPILOT_CACHE_DIR:-$HOME/.cache/agent-workflow/autopilot}"
 DISABLE_FLAG="${AUTOPILOT_DISABLE_FLAG:-$HOME/.config/agent-workflow/autopilot.disabled}"
-ENRICH_CMD="${ENRICH_CMD:-$ROOT/scripts/lib/agent-cmd-enrich.sh}"
+ENRICH_CMD="${ENRICH_CMD:-}"
+SDK_RUNNER_DIR="${AUTOPILOT_SDK_RUNNER_DIR:-$ROOT/scripts/sdk-runner}"
+SDK_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh"
+CLI_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich.sh"
+AUTOPILOT_STOP=0
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
 
-usage() { sed -n '3,46p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,55p' "$0" | sed 's/^# \{0,1\}//'; }
 
 parse_args() {
   while [[ $# -gt 0 ]]; do
@@ -120,6 +135,58 @@ require_tools() {
 require_gh_token() {
   [[ -n "${GH_TOKEN:-}" ]] && return 0
   die 'GH_TOKEN is not set — start the driver under direnv: direnv exec <dir with the .envrc> scripts/autopilot.sh (see docs/AUTOPILOT.md, "Credentials")' 5
+}
+
+# The per-issue enrich command (#758): an explicit ENRICH_CMD wins, else the
+# config's enrich_runtime picks the CLI or the Agent SDK wrapper.
+resolve_enrich_cmd() {
+  [[ -n "$ENRICH_CMD" ]] && return 0
+  if [[ "${AUTOPILOT_ENRICH_RUNTIME:-cli}" == sdk ]]; then
+    ENRICH_CMD="$SDK_ENRICH_CMD"
+  else
+    ENRICH_CMD="$CLI_ENRICH_CMD"
+  fi
+}
+
+# A refusal that is not the issue's fault (billing, usage limit): log it, do
+# not escalate, and stop the run — every further issue would hit the same
+# wall. /enrich takes the enrichment-ongoing lock at Step 2.5, before this
+# process ever sees a result — a refusal arriving after that leaves the lock on
+# the issue with no escalation to release it. Name that in the log line itself
+# so it is visible without reading the spec.
+stop_run_on_refusal() {
+  local repo="$1" n="$2" reason="$3" lock_state=0
+  issue_label_state "$repo" "$n" enrichment-ongoing || lock_state=$?
+  case "$lock_state" in
+    0) log_issue "$repo" "$n" "skipped ($reason; not escalated; enrichment-ongoing still set)" ;;
+    1) log_issue "$repo" "$n" "skipped ($reason; not escalated)" ;;
+    # 2 = could not read the labels: never report it as "no lock" (see
+    # issue_label_state's contract) — a wedged issue must stay visible.
+    *) log_issue "$repo" "$n" "skipped ($reason; not escalated; enrichment-ongoing state unknown)" ;;
+  esac
+  AUTOPILOT_STOP=1
+}
+
+# With the SDK wrapper, a missing key or runner would fail every issue and
+# escalate each one to needs-human. Refuse the run before any write instead.
+require_sdk_runtime() {
+  [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]] || return 0
+  [[ -n "${AUTOPILOT_ANTHROPIC_API_KEY:-}" ]] \
+    || die 'enrich_runtime=sdk needs AUTOPILOT_ANTHROPIC_API_KEY in autopilot.env (see docs/AUTOPILOT.md)' 4
+  command -v node >/dev/null 2>&1 || die 'missing dependency: node (enrich_runtime=sdk)' 3
+  [[ -d "$SDK_RUNNER_DIR/node_modules/@anthropic-ai/claude-agent-sdk" ]] \
+    || die "missing dependency: run 'npm ci' in $SDK_RUNNER_DIR (enrich_runtime=sdk)" 3
+}
+
+# The host's billing label and its opposite (#824), resolved once at startup
+# so an invalid host.conf refuses the run before any write — a silent
+# fallback would bill every dispatch of this run to the wrong subscription.
+# Both stay empty on a host without a billing setting.
+BILLING_LABEL=''
+BILLING_OTHER_LABEL=''
+resolve_billing_labels() {
+  BILLING_LABEL="$(host_billing_label)" || die 'invalid host.conf billing setting (see the error above)' 4
+  BILLING_OTHER_LABEL="$(host_billing_other_label)" || die 'invalid host.conf billing setting (see the error above)' 4
 }
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
@@ -206,17 +273,47 @@ escalate_issue() {
   log_issue "$repo" "$n" "$reason"
 }
 
+# Prints the eligibility verdict for $1 and returns repo_eligible's status.
+# An enrich-only repo skips repo_eligible outright: its gates (agent.yml's
+# ai-review-ai-merge, the test gate) only protect an unattended merge, which
+# never happens there. Branching before the expansion also matters: an
+# enrich= repo has no AUTOPILOT_GATES entry, and expanding it under `set -u`
+# aborts the run.
+check_repo_eligible() {
+  local repo="$1"
+  if [[ -n "${AUTOPILOT_ENRICH_ONLY[$repo]:-}" ]]; then
+    printf 'eligible (enrich-only: merge gates not checked)\n'
+    return 0
+  fi
+  repo_eligible "$repo" "${AUTOPILOT_GATES[$repo]}"
+}
+
 process_issue() {
-  local repo="$1" n="$2" dir rc accept_low=0 mode='headless'
+  local repo="$1" n="$2" dir rc accept_low=0 mode='headless' enrich_only=''
   dir="$(autopilot_clone_dir "$repo")"
   # The operator's per-repo [low] policy (#550), from the host config only.
   if [[ -n "${AUTOPILOT_ACCEPT_LOW[$repo]:-}" ]]; then
     accept_low=1
     mode='headless --accept-low'
   fi
+  # An enrich= repo (#737): enriched, never dispatched.
+  if [[ -n "${AUTOPILOT_ENRICH_ONLY[$repo]:-}" ]]; then
+    enrich_only=' (enrich-only)'
+  fi
+  # Derived from the resolved command, not the config key: an explicit
+  # ENRICH_CMD override (tests, operator overrides) wins over
+  # enrich_runtime=sdk. Only the dry-run lines carry it; a real run's runtime
+  # is in the wrapper's own log under $AUTOPILOT_LOG_DIR (#758).
+  if [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
+    mode+=' via sdk'
+  fi
 
   if (( DRY_RUN )); then
-    log_issue "$repo" "$n" "would: enrich $mode, then dispatch (clone $dir)"
+    if [[ -n "$enrich_only" ]]; then
+      log_issue "$repo" "$n" "would: enrich $mode$enrich_only (clone $dir)"
+    else
+      log_issue "$repo" "$n" "would: enrich $mode, then dispatch (clone $dir)"
+    fi
     return 0
   fi
 
@@ -227,6 +324,23 @@ process_issue() {
 
   rc=0
   ( cd "$dir" && ENRICH_ACCEPT_LOW="$accept_low" timeout "$AUTOPILOT_ENRICH_TIMEOUT" "$ENRICH_CMD" "$n" ) || rc=$?
+
+  # 75: the API refused for billing — org spend limit or credit (#758). Not
+  # the issue's fault, so no needs-human; every further issue would hit the
+  # same wall, so the run stops. Only the resolved SDK wrapper can produce
+  # this status — from the CLI path 75 is an undocumented `claude --print`
+  # exit, not a billing signal, so it falls through to the generic crash
+  # escalation below instead.
+  if (( rc == 75 )) && [[ "$ENRICH_CMD" == "$SDK_ENRICH_CMD" ]]; then
+    stop_run_on_refusal "$repo" "$n" "API unavailable — spend limit or credit"
+    return 0
+  fi
+  # 76: the CLI wrapper saw the subscription usage limit (the 5-hour window).
+  # Same reasoning as 75 above, and likewise only from the resolved wrapper.
+  if (( rc == 76 )) && [[ "$ENRICH_CMD" == "$CLI_ENRICH_CMD" ]]; then
+    stop_run_on_refusal "$repo" "$n" "usage limit — subscription window spent"
+    return 0
+  fi
 
   if (( rc != 0 )); then
     # A crash escalates to a human, not just to the log. Without this, an issue
@@ -293,15 +407,37 @@ process_issue() {
     *) log_issue "$repo" "$n" "skipped (could not read labels — not dispatching)"; return 0 ;;
   esac
 
+  # Past every re-read, so an enrich-only issue gets the same needs-human,
+  # incomplete-enrich and parked handling as any other — only the dispatch
+  # write below is withheld. `bridge dispatch` picks it up from here (#737).
+  if [[ -n "$enrich_only" ]]; then
+    log_issue "$repo" "$n" "enriched (enrich-only, not dispatched)"
+    return 0
+  fi
+
   # Both labels in ONE call. Two calls spawn two workflow runs that race and can
   # cancel each other's review job (#365). Retried via gh-retry.sh for the same
   # reason as the crash escalation above: a transient blip on this exact call
   # would otherwise leave the issue fully enriched (needs-enrichment already
   # gone) with no needs-human and no dispatch labels — invisible to both the
   # lane (autopilot_candidates requires needs-enrichment) and a human.
+  #
+  # The host's billing label rides on the same call (#824), and the opposite one
+  # is removed there too: an issue re-dispatched from the other host must not
+  # end up with both. `--remove-label` of a label the issue does not carry is
+  # accepted by gh (documented as "Remove labels by name" in `gh issue edit
+  # --help`; gh resolves the name against the REPO's labels and errors only on
+  # a name the repo lacks, removing an unattached label is a no-op). Not
+  # verified against the live API here; it holds because ensure_repo_labels ran
+  # ensure-issue-labels.sh before this, which creates both billing labels.
+  local dispatch_labels='ai-implement,ai-review-ai-merge' billing_args=()
+  if [[ -n "$BILLING_LABEL" ]]; then
+    dispatch_labels+=",$BILLING_LABEL"
+    billing_args=(--remove-label "$BILLING_OTHER_LABEL")
+  fi
   AUTOPILOT_WROTE=1
   if ! with_backoff gh issue edit "$n" --repo "$repo" \
-        --add-label ai-implement,ai-review-ai-merge >/dev/null 2>&1; then
+        --add-label "$dispatch_labels" "${billing_args[@]}" >/dev/null 2>&1; then
     local dispatch_escalate_rc=0
     with_backoff gh issue edit "$n" --repo "$repo" \
       --add-label needs-human >/dev/null 2>&1 || dispatch_escalate_rc=$?
@@ -341,6 +477,11 @@ main() {
   fi
   [[ -n "$MAX_OVERRIDE" ]] && AUTOPILOT_MAX_PER_RUN="$MAX_OVERRIDE"
 
+  resolve_enrich_cmd
+  (( DRY_RUN )) || require_sdk_runtime
+  resolve_billing_labels
+  (( DRY_RUN )) && log "billing label: ${BILLING_LABEL:-none}"
+
   export AUTOPILOT_LOG_DIR="${AUTOPILOT_LOG_DIR:-$CACHE_DIR/logs}"
 
   local remaining="$AUTOPILOT_MAX_PER_RUN"
@@ -350,7 +491,7 @@ main() {
     (( remaining > 0 )) || break
 
     reason=''
-    if ! reason="$(repo_eligible "$repo" "${AUTOPILOT_GATES[$repo]}")"; then
+    if ! reason="$(check_repo_eligible "$repo")"; then
       log_repo "$repo" "skipped ($reason)"
       continue
     fi
@@ -390,6 +531,10 @@ main() {
       # must not be retried indefinitely within one run; capping attempts is
       # what keeps that deterministic, whether or not a session ever spawned.
       remaining=$((remaining - 1))
+      if (( AUTOPILOT_STOP )); then
+        log "stopping: API unavailable"
+        break 2
+      fi
     done
   done
 }

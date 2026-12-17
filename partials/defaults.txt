@@ -1,0 +1,15 @@
+# Factory-default partials — installed into ~/.claude/CLAUDE.md on every machine
+# by setup/link-partials.sh. These are the shared factory conventions.
+#
+# A partial that is NOT listed here is opt-in: it loads only on machines whose
+# ~/.claude/agent-workflow-partials.conf names it. That includes any partial
+# added to this directory later — new means opt-in until it is listed here.
+#
+# Format: one name per line, the .md suffix optional, "#" starts a comment,
+# blank lines ignored.
+
+decision-interview
+scope-boundary
+skill-authoring
+subagent-driven-default
+temp-files

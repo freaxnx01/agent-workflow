@@ -1,0 +1,11 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": true,
+  "num_turns": 1,
+  "total_cost_usd": 0,
+  "terminal_reason": "api_error",
+  "api_error_status": 400,
+  "api_error_type": "invalid_request_error",
+  "result": "API Error: 400 You have reached your specified API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+}

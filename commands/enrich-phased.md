@@ -193,7 +193,13 @@ Then dispatch to the matching phase below.
 ### Phase `issue`
 
 1. Replace the issue body (`gh issue edit <issue> --body-file …`) with:
-   - the original description (keep it for humans),
+   - the original description, kept for humans, **with any previous enrichment
+     stripped**: read the body with `/enrich` Step 6's guarded fetch, then strip
+     that file into `kept-body.md` with `enrich_body_strip_markdown`, exactly as
+     Step 6 does (it is the source of truth for that block). Never pipe the read
+     straight into the filter, which skips the fetch's guard. Without the strip a
+     re-run appends a second `## Acceptance Criteria` instead of replacing the
+     first (#499),
    - an `## Acceptance Criteria` section as a `- [ ]` checklist,
    - an `## Implementation Plan` section with the **full plan content inlined
      verbatim** (not a link) — read `plan=` and paste its contents in, so the
@@ -472,7 +478,13 @@ Then dispatch to the matching phase below.
 1. Replace the issue body via API PATCH using the **typed** field `-F` so the file
    is read (`-f` stores the literal string; `tea issues edit` has no body flag):
    `tea api -X PATCH "repos/$repo/issues/<issue>" -F body=@bodyfile.md` — with:
-   - the original description (keep it for humans),
+   - the original description, kept for humans, **with any previous enrichment
+     stripped**: read the body with `/enrich` Step 6's guarded fetch, then strip
+     that file into `kept-body.md` with `enrich_body_strip_markdown`, exactly as
+     Step 6 does (it is the source of truth for that block). Never pipe the read
+     straight into the filter, which skips the fetch's guard. Without the strip a
+     re-run appends a second `## Acceptance Criteria` instead of replacing the
+     first (#499),
    - an `## Acceptance Criteria` section as a `- [ ]` checklist,
    - a `## Spec & Implementation Plan` section linking the **relative paths** to
      `spec=` and `plan=`, plus: *"Read the plan before writing any code — it contains
@@ -566,12 +578,29 @@ Acquire once, before the spec phase, and release once, after the body write:
 azdo_comment <issue> "🔒 Enrichment lock acquired at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 azdo_add_tag <issue> enrichment-ongoing
 # ... spec phase, /clear, plan phase, /clear, body write ...
-azdo_remove_tag <issue> enrichment-ongoing
+rc=64
+for _ in 1 2 3; do
+  rc=0; azdo_remove_tag <issue> enrichment-ongoing >/dev/null || rc=$?
+  [[ $rc -eq 64 ]] || break
+done
+[[ $rc -eq 0 ]] || { echo "could not release the enrichment lock"; exit 1; }
 ```
 
 `azdo_add_tag` and `azdo_remove_tag` read the current tags and write the whole
 set back, aborting if the read fails — so a transient error cannot strip
-`parked` or `roadmap` off the item along with the lock.
+`parked` or `roadmap` off the item along with the lock. Each guards its write
+with the revision it just read, so exit 64 means someone edited the item
+between that read and this call. The library never retries internally — what
+the caller does next depends on which call it is:
+
+- **`azdo_add_tag`** (acquiring): stop and report it — re-run the detect step
+  rather than retrying the same call. Two sessions racing to acquire is
+  exactly the unprotected window called out below.
+- **`azdo_remove_tag`** (releasing, shown above): retry instead of stopping.
+  Removing a tag is idempotent, so re-read and remove again, bounded, the way
+  `scripts/azdo-tag-guard.sh`'s own tag-removal loop does. Treating a
+  release's exit 64 as fatal leaves `enrichment-ongoing` on the item with no
+  way to clear it short of a human, blocking every later enrichment run.
 
 **There is no race re-check between detect and acquire here**, unlike the
 GitHub phased flow's step 4: two sessions can both pass detection before either

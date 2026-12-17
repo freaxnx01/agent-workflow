@@ -10,12 +10,18 @@
 # $REVIEW_ENV_LOG, when set, records one line per call with the env the loop
 # hands the re-review (#593) — review-pr.sh reads these to build its ai-review
 # marker, so the loop forwarding them is worth asserting.
+#
+# $REVIEW_HEAD_LOG, when set, records one line per call with the SHA the loop
+# asks for a review of (#738). An empty log means no re-review happened.
 set -euo pipefail
 IFS=$'\n\t'
 : "${REVIEW_VERDICTS:?REVIEW_VERDICTS must be set}"
 : "${ITERATION:?ITERATION must be set}"
 if [[ -n "${REVIEW_ENV_LOG:-}" ]]; then
   printf 'iteration=%s self_fix_max=%s\n' "$ITERATION" "${SELF_FIX_MAX:-}" >> "$REVIEW_ENV_LOG"
+fi
+if [[ -n "${REVIEW_HEAD_LOG:-}" ]]; then
+  printf 'iteration=%s head_sha=%s\n' "$ITERATION" "${HEAD_SHA:-}" >> "$REVIEW_HEAD_LOG"
 fi
 IFS=',' read -ra verdicts <<< "$REVIEW_VERDICTS"
 idx=$((ITERATION - 1))

@@ -4,7 +4,7 @@ How to wire `agent-workflow` into a consumer repo. Three flows:
 
 1. **Minimum stub** — labeled-issue → draft PR (no auto-merge).
 2. **Auto-review + auto-merge** — labeled-issue → draft PR → agent review → squash-merge, inside ADR-002's safety envelope.
-3. **AI review, human merge** — labeled-issue → draft PR → agent reviews its own PR → on approve, promote draft→ready; a human merges. No envelope, no auto-merge. Opt in with `ai-review-human-merge: true` + the `ai-review-human-merge` label. On `request_changes` from either this flow or the AI-merge flow above, optionally opt into a bounded self-fix pass with `self-fix: true` (+ `self-fix-max-iterations`, default 2) — the *original implementer's* agent (Claude or OpenCode, whichever wrote the PR) attempts to fix its own findings and re-review before falling back to `ai:review-blocked`. See ADR-004.
+3. **AI review, human merge** — labeled-issue → draft PR → agent reviews its own PR → on approve, promote draft→ready unless a plan task is missing from the PR (plan coverage `partial` on the final head — the PR then stays draft with `ai:review-blocked`); a human merges. No envelope, no auto-merge. Opt in with `ai-review-human-merge: true` + the `ai-review-human-merge` label. On `request_changes` from either this flow or the AI-merge flow above, optionally opt into a bounded self-fix pass with `self-fix: true` (+ `self-fix-max-iterations`, default 2) — the *original implementer's* agent (Claude or OpenCode, whichever wrote the PR) attempts to fix its own findings and re-review before falling back to `ai:review-blocked`. See ADR-004.
 
 > **Agent selection — two independent mechanisms, don't conflate them:**
 >
@@ -30,6 +30,12 @@ example see `ai-notes/quicktask-vikunja-pipeline-runbook.md`.
 - [ ] Decide **public vs private**. Public → GitHub-hosted runners only
       (`'["ubuntu-latest"]'`). **Never attach a self-hosted runner to a public
       repo** — fork-PR attack surface (DESIGN.md, non-negotiable).
+- [ ] `runner-labels` anything other than a GitHub-hosted image? Decide where
+      the **gate jobs** run. They never run an agent and must not land on the
+      machine that just did, so either point `gate-runner-labels` at a hosted or
+      ephemeral pool, or set `allow-shared-gate-runner: true` to accept the
+      risk. With neither, the run is **refused before the agent starts**
+      (#592 F7 — see §1).
 - [ ] Confirm the pipeline ref to pin. `@vX` is a **moving** tag that follows
       the newest non-prerelease `vX.*.*` release, updated automatically by
       `release.yml` when a release is published — a consumer pinned to `@vX`
@@ -66,6 +72,74 @@ gh secret list -R <owner>/<repo>   # value never displayed
 
 Only if using the OpenCode/OpenRouter backend (§3 below): also set
 `OPENROUTER_API_KEY`. Skip for the Claude path.
+
+#### Optional: bill Claude implement runs to API credit (`ANTHROPIC_API_KEY`)
+
+By default every Claude run — implement, review, self-fix — counts against the
+Max subscription's usage limit. The Max plan also comes with monthly API
+credit, which covers the Claude API and the **Claude Agent SDK** but not Claude
+Code. A repo can move its **implement** runs onto that credit by setting an API
+key from the Console organization linked to the subscription:
+
+```bash
+gh secret set ANTHROPIC_API_KEY -R <owner>/<repo>   # paste, then Ctrl-D
+```
+
+- With the secret set, the implement step runs through the Claude Agent SDK
+  ("Run Claude Agent SDK") instead of `claude-code-base-action`, with the same
+  prompt, model, turn budget and tools. Remove the secret to go back to the
+  subscription.
+- Anthropic spends included credit before purchased credit, so the monthly
+  Max credit is used first. Once it is used up, purchased credit is spent.
+  Without a payment method or purchased credit the run fails, and today that
+  is classified as a failed run, not as a credit problem (#713). If runs start
+  failing right after the key was set, or once the month's credit is used up,
+  check the Console balance first.
+- The API key only bills the implement step. Review and self-fix stay on an
+  OAuth token (see "Per-billing OAuth tokens" below), so one is still required.
+- With the secret set, `cost-usd` in the run report is actual spend; track it in the Console.
+- Verify after the first run: the run report on the issue shows
+  `**Billing:** API key` (without the key it shows `subscription`; OpenCode
+  runs show `OpenRouter`). For the deeper proof, download the
+  `claude-raw-output` artifact and check that the `init` object reports
+  `apiKeySource: ANTHROPIC_API_KEY`. The report names the credential, not the
+  credit pool: in the Console, the "API credit (Max)" balance goes down while
+  purchased credit stays the same.
+- Self-hosted runners need network access to the npm registry (`npm ci` from a
+  pinned lockfile) and to the Node.js download source, since `actions/setup-node`
+  fetches Node 22 when it is not in the runner's tool cache. On this path the
+  agent's own shell also sees Node 22 on `PATH`.
+- The stub generated by `scripts/onboard-consumer.sh` already forwards
+  `ANTHROPIC_API_KEY`. Hand-written stubs without `secrets: inherit` must add
+  `ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}` to the `secrets:` block.
+- **Release ordering matters.** A caller may only pass a secret the called
+  workflow declares; passing an undeclared one is a workflow-validation error,
+  so the run dies at `startup_failure` rather than ignoring the line. The pin
+  (`pipeline-ref` / `@vN`) therefore has to resolve to a release that contains
+  #540. `onboard-consumer.sh` pins the newest released major, and that moving
+  `vN` tag only advances when a release is cut — so a repo onboarded after
+  #540 merged but before the next release is pinned to a line that predates
+  the secret. Cut the release first, or pass `--ref main` for that run.
+
+#### Optional: per-billing OAuth tokens (`billing:team` / `billing:personal`)
+
+A repo worked from both a team host and a personal host can keep one OAuth
+token per subscription and let a label pick the right one (#824).
+
+- Store the tokens as repo secrets `CLAUDE_CODE_OAUTH_TOKEN_TEAM` and
+  `CLAUDE_CODE_OAUTH_TOKEN_PERSONAL` (both optional; generate each with
+  `claude setup-token` on the matching account).
+- The issue's `billing:team` or `billing:personal` label selects the secret,
+  for implement, review **and** self-fix.
+- Fallback: with neither label, with both labels at once, or when the selected
+  secret is unset, the run uses `CLAUDE_CODE_OAUTH_TOKEN` and logs a
+  `::warning::` where the label could not be honoured. Nothing fails.
+- The dispatchers add the label from the host's
+  `~/.config/agent-workflow/host.conf` (`billing=team` or `billing=personal`,
+  see `setup/host.conf.example`); you can also apply the label by hand.
+- The stub generated by `scripts/onboard-consumer.sh` forwards both secrets;
+  hand-written stubs without `secrets: inherit` must list them, and the same
+  release-ordering caveat as above applies.
 
 > Secret hygiene: keep the token on the path secrets-manager → your shell →
 > GitHub's encrypted store. Don't paste it into files, issues, commits, or an
@@ -165,6 +239,8 @@ jobs:
     uses: freaxnx01/agent-workflow/.github/workflows/agent-implement.yml@v2
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
     with:
       issue-number: ${{ github.event.issue.number }}
       runner-labels: '["ubuntu-latest"]'
@@ -175,6 +251,47 @@ Drop in:
 
 - `CLAUDE_CODE_OAUTH_TOKEN` secret (generate via `claude setup-token` against your Max subscription).
 - Repo labels — the pipeline self-heals these, but a manual `bash scripts/ensure-issue-labels.sh` before the first run keeps the first issue tidy.
+
+### Isolation inputs (#592)
+
+Three inputs govern how far an agent's run can reach. All three default to the
+safe value, so a consumer on GitHub-hosted runners needs none of them.
+
+| Input | Default | When to set it |
+|---|---|---|
+| `gate-runner-labels` | `''` (uses `runner-labels`) | **Required whenever `runner-labels` is not a GitHub-hosted image.** A JSON array naming where the gate jobs run — hosted runners, or an ephemeral self-hosted pool. The gate decides the verdict and must not inherit the workspace and `$HOME` the agent just wrote: a planted git hook or a modified `~/.local/bin` tool would otherwise run inside the job that judges the run. |
+| `allow-shared-gate-runner` | `false` | Only as the explicit way out of the above, e.g. ephemeral self-hosted runners, or GitHub-hosted larger runners, that start clean per job. The run proceeds with a `::warning::`. |
+| `app-token-workflows-write` | `false` | Set it when plans will edit files under `.github/workflows/`. The implement job's App token is minted with an explicit scope (contents, pull requests, issues — never `actions`), so `workflows: write` has to be asked for. It also requires the **App** to hold the Workflows permission: without it the token mint fails, which is why this is opt-in. Off, a push touching a workflow file is rejected by GitHub (`… without 'workflows' permission`). See `PIPELINE-APP-SETUP.md`. |
+
+No consumer stub change is required for the gate jobs.
+
+With a `runner-labels` that may be a persistent machine, an empty
+`gate-runner-labels` and no opt-out, the implement job **refuses before the
+agent starts**:
+
+```text
+::error title=Gate shares the agent's runner::runner-labels names a self-hosted
+pool, and gate-runner-labels is empty …
+```
+
+Nothing is spent, and `implement_prefail` reports the refusal on the issue.
+
+**What counts as "may be a persistent machine".** Not the `self-hosted` label —
+GitHub dispatches to a self-hosted runner on custom labels alone, so
+`runner-labels: '["homelab","claude"]'` names the same machine as
+`'["self-hosted","homelab"]'`. The check is therefore the other way round: a
+pool is accepted only when **every** label is a GitHub-hosted image
+(`ubuntu-*`, `windows-*`, `macos-*`, matched case-insensitively, so
+`Self-Hosted` cannot slip past either). Anything else is refused.
+
+That deliberately includes **GitHub-hosted larger runners**, whose group name is
+indistinguishable from a self-hosted label. They are ephemeral and start clean
+per job, so `allow-shared-gate-runner: true` is the right answer there — the
+guard fails closed rather than guessing.
+
+`gate-runner-labels: '[]'` counts as unset; a `gate-runner-labels` that is not a
+JSON array of strings is refused as a usage error, since the gate job could not
+start on it either.
 
 ### Required repo settings (even for draft-only runs)
 
@@ -230,6 +347,8 @@ App* (triggers required checks; stable bot login). To enable:
          pipeline-author-allowlist: my-app[bot]
        secrets:
          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+         CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+         CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
          PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
          PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
    ```
@@ -278,6 +397,8 @@ jobs:
       ai-review-ai-merge: true        # per-repo opt-in (ADR-002 gate 3)
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
 ```
 
 Then apply both `ai-implement` AND `ai-review-ai-merge` to the issue (ADR-002 gate 2). Either alone leaves the PR draft.
@@ -350,6 +471,8 @@ jobs:
       agent: opencode             # ← workflow-input default for this repo
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
 ```
 
@@ -440,6 +563,16 @@ An exhausted OpenRouter key fails every dispatch in the repo within minutes.
 The pipeline recognises that as the `out_of_credits` **pause class**: it raises
 one alarm issue, pushes one ntfy notification, and stops new dispatches until
 the alarm is closed. Full operator guide: [ALARMS.md](ALARMS.md).
+
+The Claude path has the same failure with a different bill. When Anthropic
+refuses a run for billing — an API key past its spend limit, a subscription past
+its monthly spend limit, or an account past its usage cap — that is the
+`claude_billing` pause class (#797): same alarm issue, same ntfy push, same
+resume flow, and likewise never counted as an attempt. It needs no extra secret
+or variable; the pipeline reads it out of the run's own result. Note that this
+includes the 5-hour usage cap, which resets on its own — closing the alarm after
+the reset re-dispatches everything that queued behind it
+([why](ALARMS.md#claude_billing-covers-limits-that-reset-on-their-own--deliberately)).
 
 Nothing here is required — with none of it configured, the alarm issue is still
 raised and read; only the push is skipped.
@@ -574,6 +707,82 @@ jobs:
     steps:
       - run: echo "not stamped — ${{ needs.intake.outputs.reason }}"
 ```
+
+## 3d. Backlog milestone guard (recommended)
+
+Every open issue carries a milestone (freaxnx01/ai-instructions#61); the
+standing `backlog` milestone holds whatever is not scheduled. Issues filed by
+agents and scripts often arrive without one. This stub assigns `backlog` to an
+issue opened or reopened without a milestone (#646).
+`scripts/onboard-consumer.sh` writes it on every onboarding.
+
+A consumer onboarded before the guard existed gets the same stub from the
+rollout mode (#653) — one PR per repo, and `backlog` created where it is
+missing:
+
+```bash
+scripts/migrate-consumers.sh --owner <owner> --add-milestone-guard          # dry run: reports per repo
+scripts/migrate-consumers.sh --owner <owner> --add-milestone-guard --apply  # creates backlog, opens the PRs
+```
+
+Per repo it prints the current pin, whether the stub and `backlog` are there,
+and how many open issues carry no milestone. A repo pinned below `v2.3.0`
+(the release that shipped the guard) is skipped rather than handed a stub that
+404s on every issue event; a **closed** `backlog` fails the repo rather than
+being reopened. The rollout opens the PRs — merging them, and the backfill
+below, stay separate steps. This is meant for repos whose milestones are
+planning buckets; a repo that scopes releases by milestone wants a decision
+about the default, not this command.
+
+```yaml
+# .github/workflows/issue-milestone.yml
+name: Issue milestone
+on:
+  issues:
+    types: [opened, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  milestone:
+    permissions:
+      contents: read
+      issues: write
+    uses: freaxnx01/agent-workflow/.github/workflows/backlog-milestone.yml@v2
+    with:
+      issue-number: ${{ github.event.issue.number }}
+      pipeline-ref: v2
+```
+
+Rules (`scripts/assign-backlog-milestone.sh`):
+
+- An issue that already has **any** milestone is left alone.
+- Closed issues and pull requests are left alone.
+- Only an **open** milestone titled exactly `backlog` counts. If there is
+  none, the run logs a `::warning::` and exits green — it **never creates**
+  the milestone. Create it with `/milestone new backlog`.
+- Only the issue number is passed in; the script re-reads the issue itself.
+  No title, body or author ever reaches a step, so the stub is safe in a
+  public repo where anyone can open an issue.
+
+Not covered:
+
+- **Issues created with a workflow's `GITHUB_TOKEN`** start no workflow, so
+  the guard never sees them — for example the pipeline alarm that
+  `pipeline-health.yml` raises. Sweep those, and every issue opened before the
+  stub was merged, with the backfill:
+
+  ```bash
+  scripts/backfill-backlog-milestone.sh -R <owner/repo>          # dry run: prints the count
+  scripts/backfill-backlog-milestone.sh -R <owner/repo> --apply  # assigns
+  ```
+
+- **Forgejo.** GitHub-only for now: there is no Forgejo Actions tier yet
+  (ADR-005, `docs/DESIGN.md`), and most Forgejo repos have no runner
+  (`docs/FACTORY-MAP.md`).
+- **Azure DevOps** needs nothing: every work item has at least the root
+  iteration.
 
 ## 4. Issue chaining (optional, requires ai-review-ai-merge)
 

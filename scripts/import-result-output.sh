@@ -25,7 +25,11 @@
 #     cache_creation_input}_tokens, api_error_status
 #                    integer, 0 ≤ n ≤ 2^53 − 1
 #   total_cost_usd   number, 0 ≤ n ≤ 2^53 − 1
-#   subtype, result, session_id, api_error, api_error_host     string
+#   subtype, result, session_id, api_error, api_error_host, terminal_reason
+#                    string — terminal_reason carries why the CLI stopped
+#                    (`api_error`), which classify-failure.sh gates
+#                    claude_billing on (#797), so dropping it here would
+#                    classify every billing refusal as `bug`.
 #   subtype additionally ^[A-Za-z0-9_]{1,64}$: it is an enum and the run marker
 #   (ADR-021) and the report read it back line by line.
 #   usage            object; its other keys are dropped
@@ -73,14 +77,14 @@ rebuilt_result() {
     | select(type == "object" and .type == "result" and (.is_error | type) == "boolean")
     | select(.usage | ok(type == "object"))
     | {type, subtype, is_error, duration_ms, num_turns, total_cost_usd, session_id,
-       result, api_error, api_error_status, api_error_host,
+       result, api_error, api_error_status, api_error_host, terminal_reason,
        usage: (.usage | if . == null then null else
          {input_tokens, output_tokens, cache_read_input_tokens, cache_creation_input_tokens}
          | present end)}
     | present
     | select(all(.duration_ms, .num_turns, .api_error_status, (.usage // {})[]; ok(count)))
     | select(.total_cost_usd | ok(amount))
-    | select(all(.subtype, .result, .session_id, .api_error, .api_error_host; ok(type == "string")))
+    | select(all(.subtype, .result, .session_id, .api_error, .api_error_host, .terminal_reason; ok(type == "string")))
     | select(.subtype | ok(test("^[A-Za-z0-9_]{1,64}$")))' \
     2>/dev/null || true
 }
@@ -113,7 +117,7 @@ if [[ -n "$result" ]]; then
 else
   write_synthetic
   valid=false
-  printf '::warning title=No valid result evidence::the implement job handed over no canonical result; reporting the run as failed\n'
+  printf '::warning title=No valid result evidence::the implement job handed over no canonical result; reporting the run as failed; if the agent did report a result, GitHub may have dropped the output because it contained a secret-masked value (for example a numeric PIPELINE_APP_ID)\n'
 fi
 
 execution_file=''

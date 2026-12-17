@@ -38,7 +38,8 @@
 #   - file lines are `- Create|Modify|Test|Delete|Rename: ...`; each backticked
 #     token on the line counts when it is path-shaped (contains `/` or ends in
 #     a `.ext`), with a trailing `:<digit>...` line range stripped. A Rename
-#     line contributes both paths.
+#     line contributes both paths. A one-line `**Files:** ...` (with or
+#     without a verb in front of the paths) is read the same way.
 #
 # Env (required):
 #   ISSUE_BODY_FILE     the issue body
@@ -76,6 +77,14 @@ emit() {
 parse_plan() {
   awk '
     function ticks(s,   n) { n = 0; while (substr(s, n + 1, 1) == "`") n++; return n }
+    function paths(line, task,   path) {
+      while (match(line, /`[^`]+`/)) {
+        path = substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+        sub(/:[0-9].*$/, "", path)
+        if (path ~ /\// || path ~ /\.[A-Za-z0-9]+$/) print "F\t" task "\t" path
+      }
+    }
     {
       t = ticks($0)
       if (infence) { if (t >= flen && $0 ~ /^`+[[:space:]]*$/) infence = 0; next }
@@ -91,15 +100,12 @@ parse_plan() {
     }
     /^## / && task != "" { exit }
     task != "" && tolower($0) ~ /^\*\*files:\*\*[[:space:]]*none/ { print "N\t" task; next }
-    task != "" && /^- (Create|Modify|Test|Delete|Rename): / {
-      line = $0
-      while (match(line, /`[^`]+`/)) {
-        path = substr(line, RSTART + 1, RLENGTH - 2)
-        line = substr(line, RSTART + RLENGTH)
-        sub(/:[0-9].*$/, "", path)
-        if (path ~ /\// || path ~ /\.[A-Za-z0-9]+$/) print "F\t" task "\t" path
-      }
-    }
+    task != "" && /^- (Create|Modify|Test|Delete|Rename): / { paths($0, task); next }
+    # One-line forms, as headless /enrich writes them in some repos:
+    #   **Files:** modify `game.js` (line 1987, ...) and create `docs/x.md`   (game-rhyflitzer #454)
+    #   **Files:** `world.js` (`cutNetwork`, `world.js:425-431`), `tests/x.mjs` (#147, #449)
+    # The prose is free; only backticked tokens that look like paths count.
+    task != "" && tolower($0) ~ /^\*\*files:\*\*/ { paths($0, task); next }
   ' "$ISSUE_BODY_FILE"
 }
 

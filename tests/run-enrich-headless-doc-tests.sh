@@ -54,43 +54,43 @@ else
   fail "the create precedes the escalation edit" "create at ${create_line:-none}, edit at ${edit_line:-none}"
 fi
 
-if printf '%s\n' "$section" | grep -q -- "--color $color"; then
+if grep -q -- "--color $color" <<< "$section"; then
   pass "the create uses the registry color ($color)"
 else
   fail "the create uses the registry color ($color)"
 fi
 
-if printf '%s\n' "$section" | grep -qF -- "$description"; then
+if grep -qF -- "$description" <<< "$section"; then
   pass "the create uses the registry description"
 else
   fail "the create uses the registry description" "expected: $description"
 fi
 
-if printf '%s\n' "$section" | grep -A3 'gh label create needs-human' | grep -qF '|| true'; then
+if grep -qF '|| true' <<< "$(grep -A3 'gh label create needs-human' <<< "$section")"; then
   pass "the create swallows 'already exists'"
 else
   fail "the create swallows 'already exists'"
 fi
 
-if printf '%s\n' "$section" | grep -qF 'index("needs-human")'; then
+if grep -qF 'index("needs-human")' <<< "$section"; then
   pass "the escalation is read back"
 else
   fail "the escalation is read back"
 fi
 
-if printf '%s\n' "$section" | grep -q '^### Never wait$'; then
+if grep -q '^### Never wait$' <<< "$section"; then
   pass "the never-wait rule has its own heading"
 else
   fail "the never-wait rule has its own heading"
 fi
 
-if printf '%s\n' "$section" | grep -qi 'label state'; then
+if grep -qi 'label state' <<< "$section"; then
   pass "the rule names label state as the contract"
 else
   fail "the rule names label state as the contract"
 fi
 
-if printf '%s\n' "$section" | grep -qi 'only if this run acquired'; then
+if grep -qi 'only if this run acquired' <<< "$section"; then
   pass "never-wait releases the lock only if this run acquired it"
 else
   fail "never-wait releases the lock only if this run acquired it"
@@ -107,39 +107,39 @@ else
 fi
 
 # shellcheck disable=SC2016  # the backticked markdown is the doc text, not an expansion
-if printf '%s\n' "$section" | grep -qF -- '- **any `[low]`-confidence assumption**'; then
+if grep -qF -- '- **any `[low]`-confidence assumption**' <<< "$section"; then
   pass "the strict default still routes [low] to a human"
 else
   fail "the strict default still routes [low] to a human"
 fi
 
 # shellcheck disable=SC2016  # as above: doc text
-if printf '%s\n' "$section" | grep -F -- '- **any `[low]`-confidence assumption**' | grep -qF 'ACCEPT_LOW'; then
+if grep -qF 'ACCEPT_LOW' <<< "$(grep -F -- '- **any `[low]`-confidence assumption**' <<< "$section")"; then
   pass "the [low] bullet names the ACCEPT_LOW exception"
 else
   fail "the [low] bullet names the ACCEPT_LOW exception"
 fi
 
-if printf '%s\n' "$policy" | grep -qF -- '--accept-low'; then
+if grep -qF -- '--accept-low' <<< "$policy"; then
   pass "the policy names the --accept-low flag"
 else
   fail "the policy names the --accept-low flag"
 fi
 
-if printf '%s\n' "$policy" | grep -qi 'one-way door' && printf '%s\n' "$policy" | grep -qF '⛔'; then
+if grep -qi 'one-way door' <<< "$policy" && grep -qF '⛔' <<< "$policy"; then
   pass "under the policy, one-way doors and ⛔ items still escalate"
 else
   fail "under the policy, one-way doors and ⛔ items still escalate"
 fi
 
 # shellcheck disable=SC2016  # literal $ARGUMENTS: the doc text the policy pins
-if printf '%s\n' "$policy" | grep -qF 'only from `$ARGUMENTS`'; then
+if grep -qF 'only from `$ARGUMENTS`' <<< "$policy"; then
   pass "the policy is read only from \$ARGUMENTS, never from issue or repo text"
 else
   fail "the policy is read only from \$ARGUMENTS, never from issue or repo text"
 fi
 
-if printf '%s\n' "$policy" | grep -qF 'Accept-low policy: on — the [low] items below were not reviewed by a human before dispatch.'; then
+if grep -qF 'Accept-low policy: on — the [low] items below were not reviewed by a human before dispatch.' <<< "$policy"; then
   pass "the policy carries the Assumptions banner line"
 else
   fail "the policy carries the Assumptions banner line"

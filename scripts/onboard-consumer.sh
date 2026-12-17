@@ -11,8 +11,9 @@
 #   3. Labels       — run ensure-issue-labels.sh against the target repo.
 #   4. Repo settings— enable "Actions can create PRs"; for --ai-review-ai-merge also
 #                     enable allow-auto-merge + allow-squash-merge.
-#   5. Consumer stub— commit .github/workflows/agent.yml, pipeline-health.yml
-#                     and issue-intake.yml (and chain-dispatch.yml with
+#   5. Consumer stub— commit .github/workflows/agent.yml, pipeline-health.yml,
+#                     issue-intake.yml and issue-milestone.yml (and
+#                     chain-dispatch.yml with
 #                     --chain) — via the GitHub API, no local clone
 #                     required. Idempotent. Commits DIRECTLY to the repo's
 #                     default branch by default (this is operator-invoked,
@@ -128,6 +129,8 @@ DRY_RUN=false
 # (plan Task 4). Flip to freaxnx01/agent-workflow once the rename is verified.
 PIPELINE_REPO='freaxnx01/agent-workflow'
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/milestone-stub.sh disable=SC1091
+source "$SCRIPT_DIR/lib/milestone-stub.sh"
 
 # ---- helpers ---------------------------------------------------------------
 # Diagnostics go to stderr so they survive a caller's stdout redirect
@@ -334,6 +337,24 @@ build_agent_yml() {
   # unset, the push is skipped and nothing fails.
   secrets_block+=$'\n      NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}'
   secrets_block+=$'\n      NTFY_URL: ${{ secrets.NTFY_URL }}'
+  # Always emitted, same reasoning as NTFY_* (#540). Optional: unset, the value
+  # is empty and the implement step stays on CLAUDE_CODE_OAUTH_TOKEN. Set, the
+  # Claude implement step bills the API credit; review stays on the OAuth token.
+  #
+  # Like every other line here, this one is only valid against a $REF whose
+  # agent-implement.yml declares the secret: a caller that passes an undeclared
+  # secret fails workflow validation at startup. $REF defaults to the newest
+  # released major, whose moving tag is only advanced when a release is cut, so
+  # a new secret has to be released before onboarding pins repos to it — see
+  # "Release ordering matters" in docs/CONSUMER-SETUP.md.
+  secrets_block+=$'\n      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}'
+  # Always emitted, same reasoning as NTFY_* (#824). Optional: the pipeline
+  # picks one by the issue's billing:team / billing:personal label and falls
+  # back to CLAUDE_CODE_OAUTH_TOKEN when the label or the secret is absent.
+  # Like ANTHROPIC_API_KEY above, only valid against a $REF whose
+  # agent-implement.yml declares them — release ordering applies.
+  secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}'
+  secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}'
 
   with_block=$'      issue-number: ${{ github.event.issue.number }}'
   with_block+=$'\n      runner-labels: '"'$RUNNER_LABELS'"
@@ -425,6 +446,10 @@ jobs:
 YAML
 }
 
+# The backlog milestone guard (#646) is unconditional, like the intake stub:
+# every open issue carries a milestone (freaxnx01/ai-instructions#61). Its stub
+# comes from lib/milestone-stub.sh, shared with the #653 rollout.
+
 build_chain_yml() {
   cat <<YAML
 name: Chain-dispatch on merged ai-implement PR
@@ -505,6 +530,8 @@ elif [[ "$DIRECT_TO_MAIN" == true ]]; then
     "ci(agent-workflow): add pipeline health stub"
   build_intake_yml | put_file ".github/workflows/issue-intake.yml" \
     "ci(agent-workflow): add issue intake stub"
+  build_milestone_yml "$PIPELINE_REPO" "$REF" | put_file ".github/workflows/issue-milestone.yml" \
+    "ci(agent-workflow): add backlog milestone stub"
   if [[ "$CHAIN" == true ]]; then
     build_chain_yml | put_file ".github/workflows/chain-dispatch.yml" \
       "ci(agent-workflow): add chain-dispatch stub"
@@ -518,6 +545,8 @@ else
     "ci(agent-workflow): add pipeline health stub"
   build_intake_yml | put_file ".github/workflows/issue-intake.yml" \
     "ci(agent-workflow): add issue intake stub"
+  build_milestone_yml "$PIPELINE_REPO" "$REF" | put_file ".github/workflows/issue-milestone.yml" \
+    "ci(agent-workflow): add backlog milestone stub"
   if [[ "$CHAIN" == true ]]; then
     build_chain_yml | put_file ".github/workflows/chain-dispatch.yml" \
       "ci(agent-workflow): add chain-dispatch stub"

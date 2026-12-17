@@ -1,0 +1,10 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": true,
+  "num_turns": 16,
+  "total_cost_usd": 0.58,
+  "terminal_reason": "api_error",
+  "api_error_status": 429,
+  "result": "You've hit your org's monthly spend limit · ask your admin to raise it at claude.ai/admin-settings/usage · your weekly limit resets Dec 18, 8am (UTC)"
+}

@@ -332,10 +332,11 @@ for wiring in \
   'ATTEMPT: ${{ needs.implement.outputs.attempt }}' \
   'RETRY_ATTEMPT: ${{ inputs.attempt }}' \
   'RETRY_DECISION: ${{ steps.retry.outputs.decision }}' \
-  'PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}'
+  'PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}' \
+  'HAS_API_KEY: ${{ needs.implement.outputs.has-api-key }}'
 do
   name="wiring: ${wiring%%:*}"
-  if printf '%s\n' "$STEP_ENV" | grep -qxF -- "$wiring"; then
+  if grep -qxF -- "$wiring" <<< "$STEP_ENV"; then
     pass "$name"
   else
     fail "$name" "no '$wiring' in the Post run report step"

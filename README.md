@@ -1,8 +1,8 @@
 # agent-workflow
 
-The personal Issue→PR pipeline, end to end: the **CI side** that runs Claude Code
-in GitHub Actions, and the **operator console** — the user-level slash commands you
-drive it with.
+An Issue→PR pipeline, end to end: the **CI side** that runs Claude Code in
+GitHub Actions and opens a draft PR, and the **operator console** — the
+user-level slash commands you drive it with.
 
 Two halves, one repo (see [ADR-005](docs/DECISIONS.md)):
 
@@ -11,11 +11,33 @@ Two halves, one repo (see [ADR-005](docs/DECISIONS.md)):
 | **CI pipeline** | `.github/workflows/`, `.github/actions/`, `scripts/`, `gate-tests/` | Reusable workflows a consumer repo calls with a ~15-line stub, plus the quality gates and their self-tests |
 | **Operator console** | `commands/`, `skills/`, `hooks/`, `setup/` | 45 forge-agnostic slash commands, the user-level skills, and the `handoff-resume` hook — installed once into `~/.claude/` and available in every repo |
 
-Design notes: [`docs/DESIGN.md`](docs/DESIGN.md) · decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md) · consumer onboarding: [`docs/CONSUMER-SETUP.md`](docs/CONSUMER-SETUP.md) · glossary: [`docs/glossary.md`](docs/glossary.md) · unattended enrich lane + kill switch: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md)
+Design notes: [`docs/DESIGN.md`](docs/DESIGN.md) · decisions: [`docs/DECISIONS.md`](docs/DECISIONS.md) · consumer onboarding: [`docs/CONSUMER-SETUP.md`](docs/CONSUMER-SETUP.md) · glossary: [`docs/glossary.md`](docs/glossary.md) · unattended enrich lane + kill switch: [`docs/AUTOPILOT.md`](docs/AUTOPILOT.md) · browser-game release on every push: [`docs/GAME-RELEASE.md`](docs/GAME-RELEASE.md)
+
+## Getting started
+
+New machine, one line — it installs the console into `~/.claude/`:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/freaxnx01/agent-workflow/main/setup/bootstrap.sh | bash
+```
+
+Then start a **new** Claude Code session: `/commands` should list the console.
+
+[**`docs/GETTING-STARTED.md`**](docs/GETTING-STARTED.md) has the rest — the
+[prerequisites](docs/GETTING-STARTED.md#prerequisites) and how to verify each,
+what the bootstrap does and where it clones to, and a first-hour walkthrough
+from onboarding a repo to reviewing the pipeline's first draft PR.
+
+On Azure DevOps instead of GitHub? See
+[Other forges](docs/GETTING-STARTED.md#other-forges).
 
 ---
 
 ## Diagram
+
+The diagram below shows the owner's full setup; the components a new operator
+won't have are listed under
+[Owner-specific — skip these](docs/GETTING-STARTED.md#owner-specific--skip-these).
 
 Source of truth: [`docs/FACTORY-MAP.md`](docs/FACTORY-MAP.md). Use the pan/zoom
 controls in the top-right corner of the diagram to view it fullscreen, or open the
@@ -170,15 +192,21 @@ executes, not the file in this repo.
 
 `partials/` follows the same pattern for CLAUDE.md content: `@`-imported
 fragments, installed by [`setup/link-partials.sh`](setup/link-partials.sh) into
-`~/.claude/CLAUDE.md`, so they apply to every project on the machine. New `*.md`
-files dropped into `partials/` are picked up automatically on the next install.
+`~/.claude/CLAUDE.md`, so they apply to every project on the machine. Only the
+**Default** partials — the ones listed in [`partials/defaults.txt`](partials/defaults.txt) —
+are installed everywhere; the **Opt-in** ones load only on machines that name them
+in `~/.claude/agent-workflow-partials.conf` (see
+[Opting in](partials/README.md#opting-in)). A new `*.md` dropped into `partials/`
+is opt-in until it is listed in `defaults.txt`. A machine that predates the conf
+file gets it seeded, once, from the partials it already imports, so an upgrade
+never drops a partial it was using.
 
-| File | Good for |
-|---|---|
-| [`task-checklist.md`](partials/task-checklist.md) | Getting action items back as `- [ ]` Markdown checkboxes instead of prose, so they're easy to tick off and reference by number. |
-| [`skill-authoring.md`](partials/skill-authoring.md) | Making self-authored skills self-improving — each one is told to fix its own blockers and write the fix back into `SKILL.md` for next time. |
-| [`subagent-driven-default.md`](partials/subagent-driven-default.md) | Defaulting implementation-plan execution to `superpowers:subagent-driven-development` instead of inline work, without having to ask for it each time — except issue-based plans in agent-workflow-enabled repos, which dispatch via `/gh:implement` instead. |
-| [`scope-boundary.md`](partials/scope-boundary.md) | Avoiding scope creep — state scope up front, treat incidental findings as discoveries to capture (not auto-tasks), and ask before a fix chain drifts into a different project. |
+| File | Group | Good for |
+|---|---|---|
+| [`task-checklist.md`](partials/task-checklist.md) | Opt-in | Getting action items back as `- [ ]` Markdown checkboxes instead of prose, so they're easy to tick off and reference by number. |
+| [`skill-authoring.md`](partials/skill-authoring.md) | Default | Making self-authored skills self-improving — each one is told to fix its own blockers and write the fix back into `SKILL.md` for next time. |
+| [`subagent-driven-default.md`](partials/subagent-driven-default.md) | Default | Defaulting implementation-plan execution to `superpowers:subagent-driven-development` instead of inline work, without having to ask for it each time — except issue-based plans in agent-workflow-enabled repos, which dispatch via `/gh:implement` instead. |
+| [`scope-boundary.md`](partials/scope-boundary.md) | Default | Avoiding scope creep — state scope up front, treat incidental findings as discoveries to capture (not auto-tasks), and ask before a fix chain drifts into a different project. |
 
 See [`partials/README.md`](partials/README.md) for setup and verification steps —
 that file isn't itself imported, it documents the directory for humans.
@@ -272,6 +300,8 @@ will only ever remove names listed there; a hand-written skill is never touched.
 ```text
 skills/
   processing-test-feedback/SKILL.md   → /processing-test-feedback
+  reclaim-memory/SKILL.md             → /reclaim-memory
+  gpu-resources/SKILL.md              → /gpu-resources
   retitle/SKILL.md                    → /retitle
 ```
 

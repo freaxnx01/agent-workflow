@@ -468,6 +468,8 @@ path specifically) is tracked as a follow-up: [#238](https://github.com/freaxnx0
 
 **Resolved (2026-08-04):** A bounded wait — `gh pr checks --required --watch`, capped at 3 minutes via `continue-on-error: true` + the step's own `timeout-minutes` — now runs after a self-fix approve and before this envelope re-check, giving required checks on the fresh commit a real chance to finish. Gate 5's semantics are unchanged (pending still fails); the wait just buys the pending state more time to resolve before the decision is made. On timeout, execution falls through to the same envelope re-check and block path described above, unchanged. Scoped to the post-self-fix approve path only — the plain (non-self-fix) approve path is untouched.
 
+**Widened (2026-12-08):** The plain approve path raced too. On game-rhyflitzer the required `tests` check takes ~20 min while review finishes ~7 min after the PR opens, so every approve reached gate 5 with `tests` pending and the envelope never merged a PR. The wait now runs on every approve that reaches the envelope, via `scripts/wait-required-checks.sh`: it reads the required context names from the base branch (classic protection and rulesets) and waits until each is present and completed on the PR head, because a required job that `needs:` others has no check run yet and `gh pr checks --required --watch` returned at once. It waits up to 50 min on a GitHub-hosted gate runner (gate job cap raised to 65 min) and keeps the 3-min window on a self-hosted one, which may be the runner a required check needs. Gate 5's semantics are unchanged: the script never decides, a failed check ends the wait early, and on timeout the envelope fails gate 5 as before.
+
 ---
 
 ## ADR-003 — Issue-chain dispatch on auto-merge (2026-05-24)
@@ -787,6 +789,32 @@ wrapper regardless of which agent actually implemented the issue.
   env; `scripts/lib/agent-cmd-opencode-fix.sh` mirrors the existing Claude
   wrapper for the OpenCode case.
 
+### Addendum — The re-review is stamped with the pushed SHA (2026-12-07)
+
+**Tracking:** [#738](https://github.com/freaxnx01/agent-workflow/issues/738)
+
+The SHA a self-fix re-review is stamped with is the one the fix pushed. The
+fix command reports it through `SELF_FIX_SHA_FILE` — a file, so nothing has
+to parse the fix agent's stdout — and `scripts/self-fix-loop.sh` hands that
+value to `review-pr.sh` as `HEAD_SHA`. It is never an API read-back.
+
+`forge_pr_head_sha` survives only as a bounded confirmation that the forge
+shows that head (`SELF_FIX_HEAD_WAIT_SECONDS`, default 30;
+`SELF_FIX_HEAD_POLL_SECONDS`, default 3), because GitHub updates a PR's head
+and diff asynchronously after a push. Measured on #635: a read taken right
+after the push returned the previous head, so the approving verdict was
+stamped `b6c797c` while the PR's head was already `4b9849f`, and the merge
+gate kept the PR blocked as "review on older commit". The wait exists
+because `review-pr.sh` reads the diff through the same lagging API, so
+reviewing an unconfirmed head would pair the new SHA with the old diff.
+
+A missing or malformed SHA, or a PR that never shows the pushed commit,
+aborts the iteration through the existing `abort_iteration` path — nothing
+is reviewed, the last real verdict (`request_changes`) stands, and the
+loop's `head-sha` output names the pushed commit rather than a stale one.
+
+Source: `docs/superpowers/specs/2026-12-07-self-fix-stale-head-sha-design.md`.
+
 ## ADR-005 — Operator console lives here; user-level vs project-scoped commands (2026-07-12)
 
 ### Context
@@ -1072,10 +1100,35 @@ sentence rather than needing the comment that used to explain it.
 **Status:** Accepted
 **Tracking:** none — direct change, no issue
 
+> **Amended 2026-11-19:** the `none` option and the zero-milestone
+> `general-<month>-<year>` offer no longer hold (#645, ai-instructions#61). `backlog`
+> is the default milestone: it replaces `none`, it is what a silent or declined
+> answer and zero active milestones resolve to, and it is not counted as an active
+> milestone. A missing `backlog` is reported, never created. The proposal ordering,
+> the sort rule and the silent single assignment stand.
+>
 > **Amended 2026-10-04:** "midday UTC" below no longer holds. GitHub keeps only the
 > date of a milestone's `due_on` and stores any time as `T00:00:00Z` — a midday write
 > to `agent-workflow` milestone #5 read back as midnight. `/new` and `/milestone`
 > now send `T00:00:00Z`, so the read-back matches the request.
+>
+> **Amended 2026-11-19 (#644):** "roadmap/parked carry no milestone" no longer
+> holds. Every open issue now has a milestone, and unscheduled, parked and
+> roadmap work lives in a standing `backlog` milestone
+> (freaxnx01/ai-instructions#61). `/parked repark` and `/roadmap defer` **move**
+> the issue to `backlog` instead of stripping its milestone, and stop with a
+> pointer to `/milestone new backlog` when it is missing. `repark` still records
+> `milestone-was:`, except when the issue was already in `backlog`. `unpark`
+> offers that record back and otherwise leaves the milestone untouched, reporting
+> where the issue sits from its own read-back rather than assuming `backlog` (a
+> hand-parked issue keeps the milestone it had, a legacy one may have none).
+> `/milestone triage` walks `backlog` minus
+> `parked`/`roadmap`, plus every issue with no milestone. On Azure DevOps,
+> `backlog` is the root iteration, and `repark`/`unpark` carry the same round
+> trip under the name `iteration-was:` — written as its own comment, because
+> `azdo_comments` strips the HTML a multi-line body arrives in and would glue a
+> second line onto the reason. The "Consequences" bullets about stripping
+> describe the old behaviour.
 
 ### Context
 
@@ -1092,7 +1145,7 @@ a config mechanism agent-workflow does not have, an onboarding step to write it,
 and a monthly edit to roll it forward.
 
 Sorting by nearest due date was also considered and is **provably wrong**: in
-August 2026 the open milestones were `finnova-tellco-august-2026` (due 08-10),
+August 2026 the open milestones were `customer-a-august-2026` (due 08-10),
 `baloise-august-2026` (08-23) and `general-august-2026` (08-30), so it would have
 proposed a customer milestone for general work for three weeks.
 
@@ -1611,7 +1664,7 @@ one label in the scheme that carried any.
 **Context.** `/enrich`'s GitHub path inlines the whole implementation plan into
 the issue body, because the pipeline agent reads *only* that body.
 `System.Description` on Azure DevOps is an HTML field (`type=html`, read live
-from `AndreasImboden0022` on 2026-10-08); there is no Markdown-format field,
+from `<personal-org>` on 2026-10-08); there is no Markdown-format field,
 and neither `python-markdown` nor `pandoc` is available.
 
 **Decision.** On Azure DevOps the work item gets the original description, the
@@ -1633,6 +1686,10 @@ dependency the guardrails forbid adding unasked, and makes the write lossy.
 **Consequence.** `/enrich` reports the paths and stops; it never claims the item
 is dispatchable, because nothing dispatches it.
 
+**Amended by ADR-025 (2026-11-23):** the "no Markdown-format field" premise no
+longer holds. A Markdown-format work item carries the plan inline; this ADR
+stays in force for HTML items only.
+
 **Amendment (2026-11-02, #573).** A pipeline now runs on this forge: tagging a
 work item `ai-implement` dispatches `scripts/azdo-pipeline-run.sh` from an Azure
 Pipeline. The "no pipeline agent here" reason above no longer holds, but the
@@ -1644,6 +1701,20 @@ the agent implemented it from the pointed-to files
 the HTML field. The consequence changes accordingly: an enriched item **is**
 dispatchable where the pipeline is installed; `/enrich`'s own wording is not
 changed by the PoC.
+
+**Amendment (2026-11-20, #651).** The pipeline now sizes the agent's turn budget
+from the pointed-to plan **file**, not from the description. `classify-turns.sh`
+counts `## Task` headings under an `## Implementation Plan` section, and a
+description that cannot hold the plan cannot hold those headings either — so
+every ADO run scored as un-enriched and took the 120-turn discovery default:
+far too much for a one-task item, too little for a large plan.
+`implement-azdo.sh` now resolves the pointer (`scripts/lib/azdo-plan-pointer.sh`),
+reads the file with `git show "HEAD:<path>"`, and injects it as the `ISSUE_BODY`
+of that one classifier call; the work item's own body is what the agent prompt
+and `classify-agent.sh` still see. A missing or traversing pointer keeps the
+unplanned default and says so on the `turns :` line. The decision stands: the
+plan stays out of the HTML field, and the reader — human, `/work` session or
+pipeline agent — reads it from the checkout.
 
 ## ADR-018 — The pause state is an open labelled issue, not a repo variable (2026-10-12)
 
@@ -1729,7 +1800,47 @@ body, and must be re-dispatched by hand.
 agent runs as the same user as the post-run steps, so it can append a forged
 `APIError` line to opencode's output file, or rewrite the pipeline's own
 scripts in the checked-out workspace before they run. Isolating the pipeline
-from the agent is tracked in #535.
+from the agent is tracked in #535. Closed by ADR-020 for the pipeline's own
+decisions; the residuals are listed there.
+
+## ADR-020 — Agents produce evidence; a fresh gate job decides (2026-10-19)
+
+**Status:** accepted
+
+**Context.** ADR-019's known gap: the implement agent and the self-fix agent ran
+with a bash tool as the same user, in the same job, as the steps that judged
+them. They could rewrite `.claude-pipeline/scripts/`, forge the result stream or
+the verdict, and write `$GITHUB_ENV` to run code in every later step (#535).
+
+**Decision.** A job that runs an agent only produces job outputs. Every decision
+— failure class, pause, retry, outcome, labels, run report, plan coverage,
+verdict, merge envelope, promotion, auto-merge — runs in a gate job
+(`implement_gate`, `ai_review_ai_merge_gate`, `ai_review_human_merge_gate`) on
+its own runner, with fresh checkouts of the consumer repo (no persisted token)
+and of `.claude-pipeline` at `pipeline-ref`. Outputs of steps that finished
+before the first agent step are trusted; everything later is evidence. The
+gates re-derive the PR, recompute plan coverage from the PR diff, bind the
+verdict to the PR head and merge with `--match-head-commit`.
+`tests/run-agent-isolation-tests.sh` enforces the layout.
+
+**Rejected: re-checkout inside the same job** — `$GITHUB_ENV`, `$GITHUB_PATH` and
+detached processes survive it. **Rejected: the agent as a separate user** —
+brittle on self-hosted runners. **Rejected: artifacts for the evidence** — they
+fail on a full artifact quota (#404); job outputs carry the few KB needed.
+
+**Residual risk.** The evidence is still forgeable: a forged 402 can only pause a
+repo whose budget already reads low (ADR-019); a forged verdict after self-fix
+still has to pass the envelope, plan coverage, head binding and the required
+checks branch protection enforces, but its quality judgement is not re-checked.
+On persistent self-hosted runners the review jobs' pre-agent outputs are
+evidence too (an earlier agent on the same machine can leave tooling in
+`$HOME`), so those bounds (envelope, plan coverage, head binding, required
+checks) apply even when no self-fix ran; `gate-runner-labels` moves only the
+gates, not the producer jobs.
+The agents' own write tokens can push and enable auto-merge directly, bounded
+only by branch protection. On persistent self-hosted runners an agent can leave
+changes for a later job; `gate-runner-labels` moves the gates elsewhere. See the
+spec `docs/superpowers/specs/2026-10-19-agent-isolation-gate-jobs-design.md`.
 
 ## ADR-021 — The run report carries a machine-readable run marker (2026-11-10)
 
@@ -2146,3 +2257,187 @@ that the failure is now visible on the issue.
 + Visible text on every existing report is unchanged — `PRE_AGENT_STEP` unset
   renders byte-identically, which `tests/run-run-report-golden-tests.sh` holds
   to unmodified.
+
+## ADR-024 — The Azure DevOps agent runs as its own user, not in its own job (2026-11-16)
+
+**Status:** accepted
+
+**Context.** ADR-020 (#535) established that an implement run must not be judged
+by the job that ran the agent. #571 did that for GitHub by moving every decision
+into a separate `implement_gate` job.
+
+The Azure DevOps path had the same weakness and a worse one.
+`scripts/implement-azdo.sh` ran the agent and then judged it in the same bash
+process, in the same job and container, as the same Linux user (`azp`, uid
+1000). That user could:
+
++ **read the job's access token.** `AZURE_DEVOPS_EXT_PAT` was exported into the
+  agent's environment (from `SYSTEM_ACCESSTOKEN`, `lib/ci-host.sh`), and even
+  without it, `/proc/<pid>/environ` of the agent worker is readable by the same
+  uid, and `/proc/<pid>/cmdline` by anyone — and the token was in the argv of
+  every authenticated git call (`git -c http.extraheader=...`). With the token
+  the agent can push branches, open PRs, and post or delete the run reports
+  `check-attempt-cap.sh` counts.
++ **rewrite the judge.** The pipeline scripts, the run's temp dir and the
+  consumer checkout were all writable by it, and bash reads a running script
+  lazily.
++ **persist past the run.** `/azp/agent` is a persistent Docker volume owned by
+  `azp`, holding the agent binaries and its registration credentials. An agent
+  that rewrites them controls every later job on that registration, secrets
+  included; one that copies them can impersonate the agent.
+
+**Decision.** A **user boundary inside the same job**, not a job split.
+
+1. **The agent runs as `awf-agent`**, a second unprivileged user in the image
+   with its own uid and home, not in group `azp`. It holds no Azure DevOps
+   credential: sudo's `env_reset` plus an `env_keep` of exactly
+   `CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY MODEL MAX_TURNS` drops every other
+   variable, and the entry point rebuilds the environment from the same
+   allowlist, so a misconfigured rule cannot hand it the token either.
+2. **Three fixed, root-owned entry points** are all `azp` may run as that user:
+   `awf-agent-run` (the CLI in the agent's workspace), `awf-agent-git` (seed,
+   commit, bundle) and `awf-agent-reap` (end every process of that uid and
+   report survivors). One sudoers rule names exactly those three, as
+   `awf-agent` only, never root. Each answers `--protocol` with a version the
+   driver refuses if it does not know it.
+3. **Everything that crosses back is hostile data.** The agent's commits return
+   only as a git bundle, verified in the driver's checkout — which the agent
+   cannot write — with `core.hooksPath=/dev/null` and `core.fsmonitor=false` on
+   every call, with the bundle's branch name validated (`git check-ref-format`
+   plus `^[A-Za-z0-9._/-]{1,100}$`) before it can reach a git command line, and
+   with the commits required to descend from the attempt's base. The result JSON
+   is capped at 64 KiB and rebuilt field by field by `import-result-output.sh`,
+   as on GitHub.
+4. **It fails closed, with no fallback.** A missing user, a missing or wrong
+   sudo rule, a sudo that refuses, a checkout that carries a credential: the run
+   exits 1 before any agent starts. A surviving agent process, a bundle that
+   does not verify, an unusable branch name or a rejected result end the attempt
+   as `failed: bug` with an `evidence:` line, and `bug` does not retry. There is
+   no path on which the agent runs as `azp`.
+5. **The token leaves argv.** Authenticated git calls pass `http.extraheader`
+   through `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_0` / `GIT_CONFIG_VALUE_0`.
+6. **Local runs are unchanged.** `RUN_CONTEXT=local` is a human at a terminal in
+   a repo they chose; the boundary is a pipeline-mode requirement only.
+
+**Rejected: the GitHub job split.** A separate gate *job* on this pool runs on
+the same persistent `/azp/agent` volume, so it is not a fresh judge, and it
+shares the uid that can read the registration credentials — the token theft and
+the volume access survive the split untouched. A genuinely fresh judge would
+need a second agent registration and pool, plus retry and self-fix rebuilt as
+unrolled stages. The user boundary addresses the actual reachability, in one
+job, for the cost of one image change.
+
+**Consequences.**
+
++ The image must be rebuilt before an `ai-implement` run will start; nothing in
+  the pipeline YAML changes.
++ The container must not run with `no-new-privileges` (sudo is setuid). A broken
+  sudo is detected and named.
++ A logged-in CLI session under `/home/azp` is not usable in pipeline mode; the
+  token variable is.
++ `persistCredentials: false` is enforced by the driver, since nothing in this
+  repo can enforce it on a consumer's pipeline YAML.
++ An agent can still write a plausible lie in its own result text, exactly as on
+  GitHub; the draft PR, the AI review, PR build validation and the human merge
+  are what catch that.
++ `tests/run-azdo-isolation-tests.sh` keeps the boundary from regressing, the
+  counterpart of `run-agent-isolation-tests.sh` for this forge.
+
+**Source:** `docs/superpowers/specs/2026-11-16-azdo-agent-user-boundary-design.md`
+
+## ADR-025 — A Markdown work item carries the plan inline (2026-11-23)
+
+**Status:** accepted; amends ADR-017 for Markdown items.
+
+**Context.** ADR-017 kept the plan out of the work item because
+`System.Description` was HTML-only. The work item API takes
+`{"op":"add","path":"/multilineFieldsFormat/System.Description","value":"Markdown"}`
+and stores Markdown verbatim (probed on a sandbox project on 2026-11-23). #642
+creates Markdown-format items. `/enrich` writing HTML into one stores raw tags,
+and the format cannot be patched back without a value.
+
+**Decision.**
+
++ `/enrich` reads the item's format with `azdo_description_format`. A
+  Markdown item gets the GitHub-shaped body: the original description, then
+  `## Acceptance Criteria`, `## Implementation Plan` (the full plan) and
+  `## Spec`, written with `azdo_set_markdown_description`.
++ An HTML item keeps ADR-017's criteria and pointers.
++ `/new` creates Markdown items through `azdo_create_markdown_item`.
++ `classify_issue` sizes the turn budget from an inlined plan when the body has
+  no plan pointer, and prints no fallback suffix. A pointer still wins.
++ A failed format read stops the run and releases the lock; it never falls
+  through to HTML.
+
+**Rejected.** Forcing every item to Markdown on first enrich: an HTML
+description written as Markdown renders as raw tags, and converting HTML needs a
+converter the host does not have.
+
+**Consequences.**
+
++ Parity with the GitHub body, so one reader contract serves both forges.
++ Mixed boards work: old HTML items and new Markdown items coexist.
++ #651's plan-file lookup is the fallback for HTML items.
++ No elision below 1,000,000 characters; above that the run stops.
+
+**Source:** `docs/superpowers/specs/2026-11-23-azdo-markdown-work-items-design.md`
+
+## ADR-026 — PR validation runs on its own agent pool (2026-11-27)
+
+**Status:** accepted; completes ADR-024 for the job before the run.
+
+**Context.** The Azure DevOps PR build validation (`docs/AZDO-PIPELINE-SETUP.md`
+section 9) runs the PR's own `azure-pipelines-pr.yml`, and its build step runs
+as the agent's user (`azp`). With the reference host setup each job gets a fresh
+`--rm` container, but the volume at `/azp/agent` persists across jobs and is
+owned by that user. It holds the agent binaries and the registration files
+`.credentials` and `.credentials_rsaparams` — readable by `azp`, confirmed on a
+sandbox agent on 2026-11-27.
+
+ADR-024's third context bullet already names this: an agent that copies those
+credentials can impersonate the agent, and one that rewrites the binaries
+controls every later job on that registration, secrets included. Its boundary
+answers the inverse case — it protects an implement run from the agent *it*
+starts — and so does not cover a validation job that ran earlier on the same
+registration and then hands the next `ai-implement` job, with its job token and
+its Claude token, to an impersonator.
+
+A `pool:` value in the PR's YAML is no boundary either: the PR controls that
+file (9.4).
+
+**Decision.** PR validation runs on **its own agent pool**, with its own
+registration, its own volume and its own systemd unit — never the implement
+agent's.
+
+1. `templates/azdo/pr-validation.yml` says `pool: <validation-pool>`, and its
+   header says why the implement pool is never a valid value there.
+2. The implement pool's *Pipeline permissions* list only the `ai-implement`
+   pipeline, with **Grant access permission to all pipelines** off. Authorizing
+   `ai-implement` explicitly while open access stays on changes nothing.
+3. The enforcement is Azure DevOps pool authorization, not YAML and not a
+   script: a pipeline the pool does not admit gets no agent, whatever its YAML
+   asks for.
+
+**Rejected.**
+
++ **A `sudo`-to-`awf-agent` wrapper around the validation build step**, as in
+  ADR-024. The PR controls the YAML that would call it, so it can simply not
+  call it.
++ **Mounting `/azp/agent` read-only.** The agent writes `_diag/` while a job
+  runs, so the mount breaks the agent; and reading the credentials — the theft
+  this ADR is about — stays possible either way.
++ **Verifying the agent binaries' integrity at container start.** It covers
+  tampering only. Credential theft leaves the volume byte-identical.
+
+**Consequences.**
+
++ A second agent container per consumer, with its own registration and volume
+  (9.7). The dotnet image is needed for it too when the repo's validation
+  builds .NET.
++ The validation agent's own registration stays readable by the PR's code.
+  Stolen, it yields validation jobs only, plus what those carry — with #699,
+  the feed-read token of the restore step.
++ Operator setup, so nothing enforces it from inside the repo; 9.7 carries the
+  `Check:` that an operator runs once.
+
+**Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`

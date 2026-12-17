@@ -20,7 +20,7 @@ Results append to `docs/model-comparison.md` as Rounds 4 (bugfix) and 5 (refacto
 
 - **Spec:** `docs/superpowers/specs/2026-07-01-qwen3-27b-benchmark-campaign-design.md` — read it first.
 - **Consumer repo:** `freaxnx01/quotes`. **Target file:** `WebApplication/Controllers/QuotesApiController.cs`.
-- **Credentials:** active `gh` account (`anim-bossinfo-ch`) is **pull-only** on `freaxnx01`.
+- **Credentials:** active `gh` account (`work-org`) is **pull-only** on `freaxnx01`.
   Prefix every write with `direnv exec /home/admin/repos/github/freaxnx01 bash -c '...'` and
   use `GH_TOKEN="${GH_TOKEN}"` inside (the `.envrc` carries the `freaxnx01` token).
 - **Models/labels:** qwen3-27b → `agent:opencode` + `model:qwen3-27b`; gpt-oss-120b →

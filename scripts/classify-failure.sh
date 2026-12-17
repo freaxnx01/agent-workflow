@@ -13,9 +13,12 @@
 #                       (check-openrouter-budget.sh). Unset means "not
 #                       confirmed": never out_of_credits.
 #
-# Output (stdout one line; GITHUB_OUTPUT key=value when set):
-#   class=success | out_of_credits | model_not_found | rate_limit | api_auth |
-#         transient | task_failure | bug
+# Output (stdout two lines; the same keys to GITHUB_OUTPUT when set):
+#   class=success | out_of_credits | claude_billing | model_not_found |
+#         rate_limit | api_auth | transient | task_failure | agent_timeout | bug
+#   pause=true | false   — true exactly for a pause class
+#                          (scripts/lib/pause-reasons.sh), so a caller does not
+#                          hard-code the pause list (#797)
 #
 #   - success      → no retry, post-run-report handles it
 #   - out_of_credits → the provider refused its OWN call AND the budget check
@@ -23,6 +26,9 @@
 #                    limit or account balance), a 403 only when it reads
 #                    exhausted — pauses the whole pipeline
 #                    (scripts/lib/pause-reasons.sh), no retry
+#   - claude_billing → Anthropic refused the call for billing: an API key's
+#                    spend limit, or a subscription's spend / usage limit
+#                    (#797) — pauses the whole pipeline, no retry
 #   - model_not_found → the model id is not on OpenRouter's list — operator
 #                    fixes the id; no retry, not an attempt, one ntfy push
 #   - rate_limit   → 429 / quota exceeded, or a provider 402 the budget check
@@ -33,6 +39,7 @@
 #   - transient    → 5xx / network / timeout, or an opencode run cut off after
 #                    a tool-calls step (#558) — retry with exponential backoff
 #   - task_failure → max-turns or similar Claude-side failure — at most one retry
+#   - agent_timeout → no retry: the agent step hit its wall-clock cap (#567)
 #   - bug          → unclassified is_error=true — no retry, ping operator
 #
 # Exit codes:
@@ -63,6 +70,9 @@ result_text="$(jq -r '.result // ""' "$RESULT_FILE")"
 # repo (#521).
 api_status="$(jq -r '.api_error_status // ""' "$RESULT_FILE")"
 api_host="$(jq -r '.api_error_host // ""' "$RESULT_FILE")"
+# Why the run ended, as the Claude CLI reports it — `api_error` means the call
+# itself was refused, which no agent text can claim (#797).
+terminal_reason="$(jq -r '.terminal_reason // ""' "$RESULT_FILE")"
 # A constant, not derived from OPENROUTER_API_BASE: an env-derived allowlist is
 # one more thing to get wrong, and no consumer sets another base (spec A10).
 PROVIDER_HOST='openrouter.ai'
@@ -94,6 +104,26 @@ budget_confirms_refusal() {
   [[ "$api_status" == "402" && "$verdict" == "warn" ]]
 }
 
+# claude_refused_billing — Anthropic refused the call because the account is
+# out of budget: an API key past its spend limit (400), a subscription past its
+# monthly spend or weekly usage limit (429), or an empty credit balance (402).
+#
+# Two gates, and both are needed (#521). The STRUCTURAL one — a terminal
+# `api_error` with a billing-shaped status, from a call that is not the
+# OpenRouter one `provider_refused_payment` already owns — is what an issue
+# body or a tool output cannot forge, because only the CLI writes it. The TEXT
+# one is what separates billing from the other refusals that share those codes:
+# a plain 429 rate limit has the same shape and must stay retryable. Unlike
+# out_of_credits there is no budget API to confirm against — Anthropic exposes
+# no spend endpoint — so the text carries the distinction the status cannot.
+claude_refused_billing() {
+  [[ "$terminal_reason" == "api_error" ]] || return 1
+  [[ "$api_host" != "$PROVIDER_HOST" ]] || return 1
+  [[ "$api_status" == "400" || "$api_status" == "402" || "$api_status" == "429" ]] || return 1
+  printf '%s' "$result_text" \
+    | grep -qiE 'usage limits?|spend limit|credit balance is too low|hit your .{0,40}limit|usage limit reached'
+}
+
 # A terminal `subtype` of error_* is authoritative even when is_error is false:
 # the CLI reports `error_max_turns` with `"is_error": false`, so keying off
 # is_error alone buckets a turn-budget exhaustion as a success and no retry is
@@ -109,6 +139,12 @@ elif [[ "$subtype" == "error_agent_cut_off" ]]; then
   # weigh. Keyed on the structural subtype, never on result text (#521). A
   # hiccup, not a verdict on the issue: retry within the transient cap.
   class=transient
+elif [[ "$subtype" == "error_agent_timeout" ]]; then
+  # The agent step used its whole wall-clock cap (#567). detect-agent-timeout.sh
+  # writes this subtype in the gate from trusted inputs only. Not retried: a
+  # retry is a second full-length run that starts from the issue, while the
+  # first run's work already sits on the PR.
+  class=agent_timeout
 elif provider_refused_payment && ! budget_confirms_refusal; then
   # The provider refused its own call, but the budget does not confirm it.
   # Matched BEFORE rate_limit and api_auth, which would otherwise claim these
@@ -129,6 +165,14 @@ elif provider_refused_payment; then
   # pipeline pause, not a per-issue failure (#517, #521). The budget check ran
   # once, in the branch above.
   class=out_of_credits
+elif claude_refused_billing; then
+  # Anthropic refused the call for billing (#797). Matched AFTER the
+  # out_of_credits branches, which own the OpenRouter host, and BEFORE
+  # rate_limit and api_auth, whose text rules would otherwise claim the 429 and
+  # 402 shapes. Every dispatch in the repo fails the same way until the limit
+  # is raised or resets, so it pauses the pipeline rather than failing one
+  # issue — and, as a pause class, never counts as an attempt.
+  class=claude_billing
 elif [[ "$num_turns" == "0" ]] && printf '%s' "$result_text" | grep -qiE 'model not found|ProviderModelNotFoundError'; then
   # The model id is not one OpenRouter lists (check-opencode-model.sh's
   # preflight event), or opencode itself could not resolve it. A configuration
@@ -160,7 +204,13 @@ else
   class=bug
 fi
 
+# shellcheck source=scripts/lib/pause-reasons.sh
+source "$_CF_HERE/lib/pause-reasons.sh"
+if is_pause_class "$class"; then pause=true; else pause=false; fi
+
 printf 'class=%s\n' "$class"
+printf 'pause=%s\n' "$pause"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'class=%s\n' "$class" >> "$GITHUB_OUTPUT"
+  printf 'pause=%s\n' "$pause" >> "$GITHUB_OUTPUT"
 fi

@@ -1,0 +1,73 @@
+[
+  {
+    "number": 60,
+    "body": "oldest, no milestone",
+    "createdAt": "2026-09-01T00:00:00Z",
+    "labels": [
+      {
+        "name": "needs-enrichment"
+      }
+    ],
+    "milestone": null
+  },
+  {
+    "number": 61,
+    "body": "undated milestone",
+    "createdAt": "2026-09-02T00:00:00Z",
+    "labels": [
+      {
+        "name": "needs-enrichment"
+      }
+    ],
+    "milestone": {
+      "number": 1,
+      "title": "backlog",
+      "dueOn": null
+    }
+  },
+  {
+    "number": 62,
+    "body": "later due date",
+    "createdAt": "2026-09-03T00:00:00Z",
+    "labels": [
+      {
+        "name": "needs-enrichment"
+      }
+    ],
+    "milestone": {
+      "number": 2,
+      "title": "january",
+      "dueOn": "2027-01-30T00:00:00Z"
+    }
+  },
+  {
+    "number": 63,
+    "body": "earliest due, newer issue",
+    "createdAt": "2026-09-05T00:00:00Z",
+    "labels": [
+      {
+        "name": "needs-enrichment"
+      }
+    ],
+    "milestone": {
+      "number": 3,
+      "title": "december",
+      "dueOn": "2026-12-30T00:00:00Z"
+    }
+  },
+  {
+    "number": 64,
+    "body": "earliest due, older issue",
+    "createdAt": "2026-09-04T00:00:00Z",
+    "labels": [
+      {
+        "name": "needs-enrichment"
+      }
+    ],
+    "milestone": {
+      "number": 3,
+      "title": "december",
+      "dueOn": "2026-12-30T00:00:00Z"
+    }
+  }
+]

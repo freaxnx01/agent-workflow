@@ -5,6 +5,268 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.11.0) - 2026-12-17
+
+### Added
+
+- **skills:** Add context-usage skill, judge reclaim-memory age by activity (#818)
+- **skills:** Auto-resetting context watcher and credits-refilled skill (#819)
+- **pipeline:** Choose the Claude OAuth secret per dispatch via a billing label (#827)
+  Optional label `billing:team` / `billing:personal` selects `CLAUDE_CODE_OAUTH_TOKEN_TEAM` / `_PERSONAL`, falling back to `CLAUDE_CODE_OAUTH_TOKEN`. Consumer stubs may forward the two new optional secrets (see `docs/CONSUMER-SETUP.md`); dispatch hosts opt in via `~/.config/agent-workflow/host.conf` (#824).
+
+### Fixed
+
+- **skills:** Let the context watcher push to an ntfy server without auth (#820)
+- **azdo:** Open the draft PR with a real title and description (#821) (#823)
+
+### Documentation
+
+- **azdo:** Add spec for the draft PR title and description (#821)
+- **azdo:** Add plan for the draft PR title and description (#821)
+- **pipeline:** Add spec and plan for the claude_billing pause class (#797) (#826)
+
+## [2.9.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.9.1) - 2026-12-08
+
+### Fixed
+
+- **gate:** Arm the AI auto-merge with the App token (#795)
+
+## [2.9.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.9.0) - 2026-12-08
+
+### Added
+
+- **azdo:** Give the write functions optimistic concurrency via /rev (#786)
+
+### Fixed
+
+- **enrich:** Replace a previous enrichment instead of appending a second one (#634)
+- **coverage:** Read a one-line **Files:** list without a verb (#789)
+- **gate:** Wait for required checks on every AI-merge approve (#790)
+
+### Documentation
+
+- **readme:** Add getting-started guide and entry path for new operators (#780)
+
+## [2.8.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.8.0) - 2026-12-07
+
+### Added
+
+- **setup:** Make personal partials opt-in instead of force-installed (#749)
+
+### Fixed
+
+- **autopilot:** Enrich the earliest-due milestone first, skip roadmap (#764)
+- **autopilot:** Stop the run on the subscription usage limit, don't escalate (#766)
+- **security:** Isolate the review side in gate jobs (#535 part 2) (#763)
+- **review:** Hold human-merge promotion when plan coverage is partial (#568) (#770)
+- **pipeline:** Report an agent wall-clock timeout from the gate (#567) (#774)
+- **coverage:** Read the one-line **Files:** form of a plan task (#771)
+
+### Documentation
+
+- **plan:** Add spec and plan for getting-started guide (#745)
+- **pause:** Add spec and plan for pipeline-resume re-label dispatch
+- **self-fix:** Add spec and plan for the stale re-review head SHA (#738)
+- **plan:** Add spec and plan for review-only re-run (#739)
+- **spec:** Add design for /enrich size labels (#694)
+- **spec:** Refine size heuristic numbers (#694)
+- **plan:** Add implementation plan for /enrich size labels (#694)
+- **plan:** Keep size-label plan lint-clean per task (#694)
+
+## [2.7.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.7.0) - 2026-12-06
+
+**Upgrading from 2.6.x:** no change to a consumer's `agent.yml` is needed. The
+run report now names the billing source (#757). The autopilot lane can enrich
+through the Claude Agent SDK, so it draws the Max plan's monthly API credit:
+opt in per host with `enrich_runtime=sdk` in `autopilot.conf`, run `npm ci` in
+`scripts/sdk-runner`, and set `AUTOPILOT_ANTHROPIC_API_KEY` in `autopilot.env`
+(#758, see `docs/AUTOPILOT.md`). Hosts without the key stay on the CLI path.
+
+### Added
+
+- **report:** Show the billing source in the run report (#757)
+- **autopilot:** Run headless enrichment through the Agent SDK (#758) (#760)
+
+### Documentation
+
+- **report:** Add spec and plan for the billing source in the run report (#751) (#756)
+- **autopilot:** Add spec and plan for Agent SDK enrichment (#758) (#759)
+
+## [2.6.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.6.0) - 2026-12-05
+
+**Upgrading from 2.5.x:** no change to a consumer's `agent.yml` is needed. A
+repo that sets `ANTHROPIC_API_KEY` now runs the Claude implement step through
+the Claude Agent SDK instead of `claude-code-base-action`, so it draws the Max
+plan's monthly API credit before purchased credit (#752). The step needs Node
+(installed by `actions/setup-node`) and npm registry access on the runner.
+Repos without the key are unchanged.
+
+### Added
+
+- **azdo:** Add pwsh to the dotnet agent image (#735)
+- **autopilot:** Enrich-only mode for human-merge repos (#740)
+- **implement:** Add Agent SDK runner script (#752)
+- **implement:** Run the Claude implement step via the Agent SDK when ANTHROPIC_API_KEY is set (#752)
+
+### Fixed
+
+- **implement:** Stream Agent SDK messages to the step log and tidy #752 docs
+- **implement:** Log only a sanitized summary from the Agent SDK runner (#752)
+
+### Documentation
+
+- **azdo:** Record the PR-validation Layer-3 run (#732)
+- **azdo:** Add spec and plan for pwsh in the dotnet image (#733) (#734)
+- **spec:** Partials defaults vs opt-in design (#746)
+- **plan:** Partials defaults vs opt-in implementation plan (#746)
+- **implement:** Add design for the Agent SDK implement runtime (#752)
+- **implement:** Add plan for the Agent SDK runtime (#752)
+- **consumer-setup:** Describe the Agent SDK path for ANTHROPIC_API_KEY (#752)
+
+## [2.5.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.5.0) - 2026-11-30
+
+**Upgrading from 2.4.x:** no change to a consumer's `agent.yml` is needed. To
+bill Claude implement runs to API credit instead of the Max subscription, set an
+`ANTHROPIC_API_KEY` secret and forward it from `agent.yml` (#540, see
+`docs/CONSUMER-SETUP.md`). Stubs generated by `onboard-consumer.sh` now forward
+it; they need this release or newer, because a caller may only pass a secret the
+called workflow declares.
+
+### Added
+
+- **skills:** Add /reclaim-memory — free RAM by closing stale sessions safely (#675)
+- **azdo:** Restore from a private package feed under the agent user boundary (#641) (#678)
+- **azdo:** Migrate a consumer's open GitHub issues to work items (#642) (#687)
+- **azdo:** Write Markdown into Markdown-format work items (#683) (#696)
+- **azdo:** Restore private NuGet feeds in PR build validation (#699) (#705)
+- **migrate:** Roll the backlog milestone guard out to existing consumers (#653) (#666)
+- **enrich:** Flag plans that edit workflow files before dispatch (#720)
+- **implement:** Optional ANTHROPIC_API_KEY for the Claude implement step (#715)
+
+### Fixed
+
+- **azdo:** Size the turn budget from the plan file the work item points to (#651) (#680)
+- **azdo:** Restore a solution outside the repo root via AWF_NUGET_RESTORE (#682) (#691)
+- **skills:** Reclaim-memory ignores NBSP on empty input lines (#716)
+- **azdo:** Accept the checkout task's sparse-checkout config (#719) (#722)
+- **azdo:** Stop handing NuGet an empty file as its plugin path (#723) (#724)
+- **milestone:** Warn when Forgejo triage hits its 100-issue cap (#663) (#721)
+- **tests:** Feed grep -q a here-string, not a pipe, under pipefail (#660) (#727)
+- **azdo:** Honour the feed scripts' test hooks only behind --test-hooks (#725) (#726)
+
+### Documentation
+
+- **specs:** Spec and plan for the Forgejo triage truncation guard (#663) (#673)
+- **azdo:** Add spec and plan for the private-feed pre-restore (#641) (#674)
+- **azdo:** Add spec and plan for sizing the ADO turn budget from the plan file (#651) (#677)
+- **azdo:** Add spec and plan for migrating open GitHub issues to work items (#642) (#685)
+- **azdo:** Add spec and plan for the cutover runbook (#643) (#686)
+- **azdo:** Add spec and plan for Markdown work items with the plan inline (#683) (#688)
+- **azdo:** Add spec and plan for private-feed restore targets (#682) (#689)
+- **azdo:** Cutover runbook from GitHub to Azure DevOps (#643) (#690)
+- **azdo:** Record the private-feed pre-restore Layer-3 run (#701)
+- **azdo:** Spec and plan for PR validation with a private feed (#699) (#704)
+- **azdo:** Spec and plan for PR validation on its own pool (#703) (#706)
+- **azdo:** Run PR validation on its own agent pool (#703) (#710)
+- **spec:** Optional ANTHROPIC_API_KEY for the Claude implement step (#540)
+- **plan:** Implementation plan for optional ANTHROPIC_API_KEY (#540)
+- **specs:** #645 spec and plan say next is deprecated, not kept (#709)
+- **tests:** Spec and plan for grep -q SIGPIPE flake (#660) (#717)
+- **specs:** #664 spec and plan for the workflow-file dispatch guard (#718)
+
+## [2.4.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.4.0) - 2026-11-20
+
+**Upgrading from 2.3.x:** no change to a consumer's `agent.yml` is needed. This
+release restores the AI review: `claude.ai/install.sh` changed upstream, and
+with the old pinned checksum every review job failed with "installer checksum
+mismatch" (#669).
+
+### Added
+
+- **commands:** /parked and /roadmap move issues to backlog instead of stripping the milestone (#656)
+
+### Fixed
+
+- **azdo:** Judge the implement run behind an agent user boundary (#626)
+- **runners:** Re-pin the Claude installer checksum (#669)
+
+### Documentation
+
+- **specs:** Spec for the backlog guard rollout (#653)
+- **plans:** Plan for the backlog guard rollout (#653)
+- Replace the personal Azure DevOps org name with a placeholder (#668)
+
+## [2.3.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.3.0) - 2026-11-19
+
+**Upgrading from 2.2.x:** no change to a consumer's `agent.yml` is needed on
+GitHub-hosted runners. **Self-hosted consumers must act:** when `runner-labels`
+names a self-hosted pool, set `gate-runner-labels` to GitHub-hosted or
+ephemeral runners, or opt in with `allow-shared-gate-runner: true` (ephemeral
+runners only) — otherwise the run is refused before the agent starts
+(#592 F7, #640). New behaviour a consumer will see:
+
+- **Backlog milestone guard (opt-in).** A new reusable workflow
+  `backlog-milestone.yml` gives an issue opened or reopened without a milestone
+  the standing `backlog` milestone (#646, freaxnx01/ai-instructions#61). Repos
+  onboarded with `scripts/onboard-consumer.sh` from now on get the
+  `issue-milestone.yml` caller; existing consumers add it per
+  `docs/CONSUMER-SETUP.md` §3d. A repo without an open `backlog` milestone gets a
+  warning, never a new milestone.
+- A failure of the implement job before the agent starts now posts a run report
+  and stamps `ai:failed` (#597), and the run is judged in a separate gate job
+  (#571, #640).
+- Every review comment carries a machine-readable `ai-review` marker (#593).
+
+### Added
+
+- **commands:** Add /release-package to drive a repo's release recipes (#572)
+- **intake:** Label new issues needs-enrichment on intake (#549) (#556)
+- **integration:** Flag path-scoped rules opencode cannot see (#563)
+- **docs:** Self-updating Software Factory knowledge bundle (#601) (#603)
+- **review:** Machine-readable ai-review marker (#593) (#604)
+- **enrich:** Per-repo policy to let headless enrich proceed on [low] assumptions (#610)
+- **new:** Fall back to the backlog milestone instead of none (#649)
+- **milestone:** Assign the backlog milestone to issues opened without one (#646) (#654)
+
+### Fixed
+
+- **alarm:** Keep the ntfy server address out of the repo and run logs (#524)
+- **security:** Judge the implement run in a separate gate job (#535) (#571)
+- **pipeline:** Retry apt and report pre-agent failures (#597) (#607)
+- **azdo:** Guard the two unchecked paths in azdo.sh (#623)
+- **security:** Close the remaining gate-isolation gaps after #571 (#640)
+
+### Documentation
+
+- **partials:** Drop the 'Details gerne auf Anfrage' offer line from mails (#595)
+- **review:** Spec and plan for the ai-review marker (#593)
+- **review:** Reword plan verification step (#593)
+- **partials:** Require leading TL;DR in /btw side answers (#600)
+- **pipeline:** Spec and plan for apt retry and pre-agent failure reports (#597)
+- **pipeline:** Spec and plan for the Software Factory knowledge bundle (#601)
+- **pipeline:** Record operator decisions in the #597 spec
+- **pipeline:** Mark #601 open questions as accepted calls
+- Spec and plan for #495
+- **azdo:** Add spec and plan for #498
+- Spec and plan for #501
+- **azdo:** Spec and plan for the /rev write guard (#500)
+- **enrich:** Add spec for re-enrichment replacing its own sections (#499)
+- **enrich:** Add implementation plan for re-enrichment replacing its own sections (#499)
+- **azdo:** Spec and plan an agent user boundary (#591) (#614)
+- **specs:** Record landing order for #498, #499 and #500
+- **todo:** Park the leak-term find from the #591 enrichment (#625)
+- **adr:** Cite ADR-017 for the GitHub-only pipeline claim in /new and /route (#622)
+- **gate:** Spec and plan for the remaining gate-isolation gaps (#592) (#631)
+- **enrich-batch:** Add spec and plan for #618
+- **specs:** Spec and plan for #616 (stale GitHub-only pipeline claim)
+- **specs:** Widen #616 to five files, add commands/queue.md
+- **specs:** Spec and plan for /new backlog fallback (#645) (#647)
+- **specs:** Spec and plan for #644 (parked/roadmap move to backlog)
+- **specs:** Drop next from #644 spec and fixtures (deprecated by ai-instructions#62)
+- **milestone:** Spec and plan for the backlog milestone guard (#646)
+- **milestone:** Fix a shellcheck directive in the #646 plan
+- **milestone:** Rename the #646 test runner to avoid #644's runner
+
 ## [2.2.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.2.1) - 2026-11-11
 
 Hotfix on top of 2.2.0; no change to a consumer's `agent.yml` is needed.
@@ -371,6 +633,14 @@ additions are the optional `NTFY_TOKEN` secret and the
 
 ### Added
 
+- **azdo:** The dotnet agent image ships a pinned, hash-verified PowerShell (pwsh 7.7.0) (#733)
+- *(migrate)* `scripts/migrate-consumers.sh --add-milestone-guard` rolls the backlog milestone guard out to existing consumers, one PR per repo (#653). Dry run by default; per repo it reports the pinned ref, whether the `issue-milestone.yml` stub and the `backlog` milestone are there, and how many open issues carry no milestone. `--apply` creates a missing `backlog` and opens the PR on `ci/backlog-milestone-guard`. A repo pinned below `v2.3.0` is skipped rather than handed a stub that 404s, and a closed `backlog` fails the repo rather than being reopened.
+- **azdo:** Azure DevOps PR build validation restores private NuGet feeds from the target branch (#699). Two trusted steps in `templates/azdo/pr-validation.yml`, skipped while `AWF_NUGET_FEEDS` is empty: one clones agent-workflow at the pinned ref, the other (`scripts/azdo-pr-feed-restore.sh`, the only step the job token is mapped into) restores the PR merge commit's first parent hermetically and hands the untokened build step `NUGET_FALLBACK_PACKAGES`; `scripts/azdo-pr-feed-cleanup.sh` empties the cache on every outcome. A PR that adds or raises a private reference still needs a human override. The template's `fetchDepth: 2` applies to every copy, private feeds or not; a repo without private feeds whose build needs history (GitVersion, MinVer, Nerdbank.GitVersioning) may drop that line. See `docs/AZDO-PIPELINE-SETUP.md` section 9.6.
+- **azdo:** `azdo_description_format` and `azdo_set_markdown_description` in `scripts/lib/azdo.sh` read a work item's description format and write a Markdown description, keeping the Markdown format (#683).
+- **azdo:** `scripts/migrate-gh-issues-to-azdo.sh` migrates a consumer's **open** GitHub issues to Azure DevOps work items for the cutover (#642). One Markdown-format work item per issue, so the body arrives verbatim; comments copied in order with an author/date header; labels mapped to tags with the pipeline's own left behind. Each migrated issue gets a link comment carrying a marker, so a re-run skips it, and `--dry-run` writes nothing. See `docs/AZDO-PIPELINE-SETUP.md` section 15.
+- **azdo:** `docs/AZDO-CUTOVER.md` — the ordered runbook for moving a consumer repository from GitHub to Azure DevOps as its only forge, with the GitHub repository kept as a read-only archive (#643). Ten checkable steps: preconditions, backup, freeze, last mirror sync, disabling the GitHub workflows, the ADO setup, the issue migration, verification, closing and archiving, and rollback. Linked from `docs/AZDO-PIPELINE-SETUP.md`.
+- **azdo:** The driver restores private Azure Artifacts feeds (`AWF_NUGET_FEEDS`) into a read-only package folder before the agent starts, and refuses the run when the restore fails (#641). See `docs/AZDO-PIPELINE-SETUP.md` section 14.
+- *(milestone)* Issues opened or reopened without a milestone get the standing `backlog` milestone (#646, freaxnx01/ai-instructions#61). New reusable workflow `backlog-milestone.yml`; `scripts/onboard-consumer.sh` writes the `issue-milestone.yml` stub. A repo without an open `backlog` milestone gets a warning — it is never created. `scripts/backfill-backlog-milestone.sh -R <owner/repo> [--apply]` sweeps existing issues (dry run by default). GitHub-only.
 - *(pipeline)* A failure of the implement job **before the agent starts** now posts a run report on the issue naming the failed step, stamps `ai:failed`, and carries an `ai-run` marker with `class: "pre_agent"` (ADR-023, #597). It does not count as an attempt, so a repeated outage is bounded by `MAX_NON_STARTS` rather than burning the issue's budget.
 - **review:** Every GitHub review comment ends with one hidden
   `<!-- ai-review: {…} -->` marker carrying the verdict, the full head SHA it
@@ -661,6 +931,18 @@ additions are the optional `NTFY_TOKEN` secret and the
 
 ### Changed
 
+- **setup:** `setup/link-partials.sh` installs only the factory-default partials listed in `partials/defaults.txt`; the personal ones (`email-style`, `german-correspondence`, `response-formatting`, `task-checklist`) are opt-in via `~/.claude/agent-workflow-partials.conf`, read on every run so `bootstrap.sh` and `/update-commands` keep a machine's selection without flags (#746). Existing machines are migrated automatically: the first run seeds the conf from the partials their managed block already imports, and prints what it kept, so no machine loses a partial it was using. A partial added to the repo later is off until it is listed in `defaults.txt`. An unknown name in the conf, or a conf that can't be read, fails the install naming the problem rather than quietly installing fewer partials — so `bootstrap.sh` now runs the partials step **last**, leaving the commands, hooks and skills refresh unaffected by a stale conf line.
+- **azdo:** PR build validation runs on its own agent pool, never the `ai-implement` one (#703, ADR-026). `templates/azdo/pr-validation.yml` now says `pool: <validation-pool>`. A validation build step runs as the agent's user, which owns the persistent `/azp/agent` volume and so can read the registration's `.credentials_rsaparams` and impersonate the agent for the next `ai-implement` job — the ADR-024 boundary covers an implement run's own agent, not an earlier job on the same registration. **Operator action:** register a second agent with its own volume and unit, and set the implement pool's *Pipeline permissions* to list only the `ai-implement` pipeline with **Grant access permission to all pipelines** off. See `docs/AZDO-PIPELINE-SETUP.md` section 9.7.
+- **azdo:** The package-cache path check is shared by the implement run and PR validation (`feed_cache_path_check` in `scripts/lib/private-feed-restore.sh`), so both refuse the same values with the same words (#699).
+- **azdo:** `/enrich` on a Markdown work item writes the GitHub-shaped body with the plan inlined (`## Acceptance Criteria`, `## Implementation Plan`, `## Spec`); an HTML item behaves as before. `/new` creates Markdown items. Recorded as ADR-025, which amends ADR-017 (#683).
+- **commands:** `/parked repark` and `/roadmap defer` move an issue to the
+  standing `backlog` milestone instead of stripping its milestone, and stop with
+  a pointer to `/milestone new backlog` when that milestone is missing — never
+  creating it. `/milestone triage` now walks `backlog` (minus `parked` /
+  `roadmap`) plus every issue with no milestone. Azure DevOps uses the root
+  iteration as `backlog`, and `/parked repark` records the sprint it left in an
+  `iteration-was:` comment so `/parked unpark` can offer it back. Follows
+  freaxnx01/ai-instructions#61 (#644).
 - **runners:** opencode installs via its native installer (checksum-pinned)
   instead of `npm install -g`, which resolved to the shared global prefix and
   died with `EACCES` on a persistent runner whose prefix was ever written as
@@ -747,9 +1029,26 @@ additions are the optional `NTFY_TOKEN` secret and the
   contract by issue shape — the TDD contract for code changes, a before/after
   verification contract for docs-only issues — from the new shared
   `/gh:implementation-contract` (#177)
+- **new:** `/new` falls back to the `backlog` milestone instead of `none` (#645). `backlog` replaces the `none` option, is what a silent or declined answer and zero active milestones resolve to, and is not counted as an active milestone; it is reported, never created, when missing. `/new` no longer offers or creates `general-<month>-<year>`.
 
 ### Fixed
 
+- **azdo:** The `AWF_TEST_*` test hooks of the private-feed scripts (`azdo-pr-feed-restore.sh`, `azdo-pr-feed-cleanup.sh`, `implement-azdo.sh`) are honoured only behind a `--test-hooks` argument (#725). Layer 3 showed that Azure DevOps drops an `env:` entry whose value is empty, so the template's `AWF_TEST_*: ''` lines blanked nothing and a pipeline variable could replace the token-holding step's `PATH`; those lines are removed.
+- **azdo:** The PR-validation feed restore no longer fails every `dotnet restore` with `Problem starting the plugin` (#723). `NUGET_PLUGIN_PATHS` named an empty file, which NuGet starts as a plugin; it now names a path in the fresh home that is never created, so plugin discovery still finds nothing.
+- **azdo:** The PR-validation feed restore no longer refuses every real Azure Pipelines checkout (#719). The checkout task runs `git sparse-checkout disable`, which sets `extensions.worktreeConfig` and writes a `.git/config.worktree` that only switches sparse checkout off; that exact file is now accepted, and any other entry in it, or a linked worktree's `config.worktree`, is still refused.
+- **azdo:** The driver sizes the turn budget from a plan inlined in a Markdown work item and prints no "unplanned default" suffix for it (#683). A plan pointer still wins.
+- **azdo:** Restore the named solution when the repo root holds none, through the new `AWF_NUGET_RESTORE` pipeline variable (#682)
+- **azdo:** Refuse a private-feed run that has nothing to restore by naming `AWF_NUGET_RESTORE` instead of the Feed Reader role, which pointed at the wrong cause. A root holding a project but no solution keeps restoring as before, so no consumer has to set the new variable to stay working (#682)
+- **azdo:** an `ai-implement` run now sizes its turn budget from the plan file
+  the work item points to, instead of always taking the 120-turn unplanned
+  default. ADR-017 keeps the plan out of the HTML description field, so the body
+  carried no `## Implementation Plan` section for `classify-turns.sh` to count —
+  every ADO run was budgeted as un-enriched, which is far too much for a
+  one-task item and too little for a large plan. The driver resolves the
+  pointer, reads it with `git show "HEAD:<path>"` and sizes from it, reaching
+  the same tiers a GitHub issue with that plan inlined gets. A `turns:N` tag
+  still wins; a missing or traversing pointer keeps the unplanned default and
+  says which on the `turns :` line (#651).
 - *(pipeline)* `ensure-toolchain.sh` retries transient apt failures (3 attempts, 5s/10s backoff, `APT_ATTEMPTS` / `APT_RETRY_DELAY`) before the release-binary fallback (#597). A mirror failing DNS for one attempt no longer fails the run.
 - **autopilot:** the test-gate eligibility condition now verifies the gate
   gates. "Has completed a run on the default branch" was satisfied by a

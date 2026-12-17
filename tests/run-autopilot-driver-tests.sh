@@ -54,6 +54,11 @@ export AUTOPILOT_DISABLE_FLAG="$TMPDIR_T/disabled"
 # mocked, and the guard checks presence, never validity.
 export GH_TOKEN=test-token-not-real
 
+# Never read the real host.conf of the machine running the tests (#824): a
+# team or personal host would otherwise change every dispatch assertion.
+# Cases that test the billing label point this at their own temp file.
+export AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/no-host.conf"
+
 # Config: one allowlisted repo.
 printf 'max_per_run=2\nrepo=o/r:ci.yml\n' > "$TMPDIR_T/ap.conf"
 
@@ -348,7 +353,7 @@ esac
 # creates an enrichment-ongoing LABEL as part of bootstrapping the repo's
 # label registry, which legitimately puts the substring in the log — the
 # thing under test is that the driver's own issue-edit writes never touch it.
-if grep 'issue edit' "$GH_MOCK_LOG" | grep -q 'enrichment-ongoing'; then
+if grep -q 'enrichment-ongoing' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
   fail "the driver never touches enrichment-ongoing on success" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "the driver never touches enrichment-ongoing on success"
@@ -387,7 +392,7 @@ case "$edits" in
     pass "an incomplete enrich adds needs-human and releases the lock (#458)" ;;
   *) fail "an incomplete enrich adds needs-human and releases the lock (#458)" "edits were: $edits" ;;
 esac
-if printf '%s\n' "$edits" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$edits"; then
   fail "an incomplete enrich dispatches nothing (Fix 1)" "$edits"
 else
   pass "an incomplete enrich dispatches nothing (Fix 1)"
@@ -403,7 +408,7 @@ case "$out" in
     pass "a failed escalation of an incomplete enrich is called out (#458)" ;;
   *) fail "a failed escalation of an incomplete enrich is called out (#458)" "output was: $out" ;;
 esac
-if grep 'issue edit' "$GH_MOCK_LOG" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
   fail "a failed escalation of an incomplete enrich dispatches nothing (#458)" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "a failed escalation of an incomplete enrich dispatches nothing (#458)"
@@ -490,7 +495,7 @@ esac
 # Scoped to 'issue edit' lines (not the whole log, #380): ensure-issue-labels.sh
 # creates the ai-implement LABEL as part of bootstrapping the repo's label
 # registry, which legitimately puts the substring in the log.
-if grep 'issue edit' "$GH_MOCK_LOG" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
   fail "needs-human withholds ai-implement" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "needs-human withholds ai-implement"
@@ -515,7 +520,7 @@ assert_eq "the failure escalation is a single call" "1" "$(printf '%s\n' "$edits
 # Scoped to $edits (already filtered to 'issue edit' lines, #380): the
 # ai-implement LABEL created by ensure-issue-labels.sh's bootstrap
 # legitimately puts the substring elsewhere in the raw log.
-if printf '%s\n' "$edits" | grep -q 'ai-implement'; then
+if grep -q 'ai-implement' <<< "$edits"; then
   fail "a failed session withholds ai-implement" "$edits"
 else
   pass "a failed session withholds ai-implement"
@@ -785,6 +790,300 @@ assert_eq "the issue edit before the SIGPIPE really landed" "1" \
 # would still pass if the whole AUTOPILOT_WROTE/trap mechanism were deleted
 # and the process just died by the raw signal instead of the trap's `exit 1`.
 assert_eq "SIGPIPE after a write exits exactly 1" "1" "$rc"
+
+section "enrich-only repos (#737)"
+
+printf 'max_per_run=1\nenrich=o/r\n' > "$TMPDIR_T/ap-enrich.conf"
+
+# --- the merge gates are skipped, not passed: this map would FAIL every one of
+#     them (agent.yml without ai-review-ai-merge, no protection key at all), so
+#     reaching the enrich stub alone does not prove much — the mock log must
+#     also show no gate query was ever made. ---
+{
+  printf 'contents/.github/workflows/agent.yml\t%s\n' "$FIX/agent-yml-no-merge.yml"
+  printf 'issue list\t%s\n' "$FIX/issues-mixed.json"
+  printf 'issue view\t%s\n' "$TMPDIR_T/labels-clean.json"
+  printf 'repos/o/r\t%s\n' "$FIX/repo-meta.json"
+} > "$TMPDIR_T/gh-enrich-nogates.map"
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-enrich-nogates.map" \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" 2>&1)"
+assert_eq "an enrich-only repo still reaches the enrich stub" "41" "$(cat "$ENRICH_STUB_LOG")"
+gate_calls="$(grep -E 'agent\.yml|actions/workflows|protection' "$GH_MOCK_LOG" || true)"
+assert_eq "an enrich-only repo makes no merge-gate query" "" "$gate_calls"
+
+# --- a clean enrich: no dispatch write at all ---
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" 2>&1)"
+assert_eq "a clean enrich-only run writes no issue labels" "0" "$(grep -c 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$out" in
+  *"o/r#41 enriched (enrich-only, not dispatched)"*) pass "a clean enrich-only run logs 'not dispatched'" ;;
+  *) fail "a clean enrich-only run logs 'not dispatched'" "output was: $out" ;;
+esac
+
+# --- the dry run says what it would and would not do ---
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" --dry-run 2>&1)"
+case "$out" in
+  *"would: enrich headless (enrich-only)"*) pass "the dry run names enrich-only" ;;
+  *) fail "the dry run names enrich-only" "output was: $out" ;;
+esac
+case "$out" in
+  *"then dispatch"*) fail "the dry run does not promise a dispatch" "output was: $out" ;;
+  *) pass "the dry run does not promise a dispatch" ;;
+esac
+
+# --- parity: the escalation path is shared code ---
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC=7 \
+  "$DRIVER" --config "$TMPDIR_T/ap-enrich.conf" 2>&1)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+assert_eq "a failed enrich-only session escalates in one call" "1" "$(grep -c 'issue edit' <<< "$edits" || true)"
+case "$edits" in
+  *"--add-label needs-human"*) pass "a failed enrich-only session gets needs-human" ;;
+  *) fail "a failed enrich-only session gets needs-human" "edits were: $edits" ;;
+esac
+
+# --- a repo listed both ways is a config error ---
+printf 'repo=o/r:ci.yml\nenrich=o/r\n' > "$TMPDIR_T/ap-both.conf"
+rc=0; "$DRIVER" --config "$TMPDIR_T/ap-both.conf" --dry-run >/dev/null 2>&1 || rc=$?
+assert_eq "a repo listed as both repo= and enrich= exits 4" "4" "$rc"
+
+section "the SDK runtime (#758)"
+
+printf 'max_per_run=2\nenrich_runtime=sdk\nrepo=o/r:ci.yml\n' > "$TMPDIR_T/ap-sdk.conf"
+mkdir -p "$TMPDIR_T/sdk-empty" "$TMPDIR_T/sdk-ok/node_modules/@anthropic-ai/claude-agent-sdk"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+rc=0; out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD -u AUTOPILOT_ANTHROPIC_API_KEY \
+  AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" 2>&1)" || rc=$?
+assert_eq "sdk without the key exits 4" "4" "$rc"
+case "$out" in
+  *AUTOPILOT_ANTHROPIC_API_KEY*) pass "the error names the key variable" ;;
+  *) fail "the error names the key variable" "output was: $out" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then fail "no issue write without the key"; else pass "no issue write without the key"; fi
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+rc=0; GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD AUTOPILOT_ANTHROPIC_API_KEY=k \
+  AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-empty" "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" >/dev/null 2>&1 || rc=$?
+assert_eq "sdk without the runner's node_modules exits 3" "3" "$rc"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"
+rc=0; out="$(env -u ENRICH_CMD -u AUTOPILOT_ANTHROPIC_API_KEY \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --dry-run 2>&1)" || rc=$?
+assert_eq "a dry run with sdk and no key still exits 0" "0" "$rc"
+case "$out" in
+  *"would: enrich headless via sdk, then dispatch"*) pass "the dry run names the sdk runtime" ;;
+  *) fail "the dry run names the sdk runtime" "output was: $out" ;;
+esac
+
+rm -rf "$AUTOPILOT_CACHE_DIR"
+out="$("$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run --max 1 2>&1)"
+case "$out" in
+  *"via sdk"*) fail "a cli dry run does not mention sdk" "output was: $out" ;;
+  *) pass "a cli dry run does not mention sdk" ;;
+esac
+
+# An explicit ENRICH_CMD wins: no key or deps check, the stub runs, and the
+# log must say what actually ran — not what enrich_runtime says (#758).
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+rc=0; GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u AUTOPILOT_ANTHROPIC_API_KEY \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 >/dev/null 2>&1 || rc=$?
+assert_eq "an explicit ENRICH_CMD skips the sdk checks" "0" "$rc"
+assert_eq "an explicit ENRICH_CMD is the command that runs" "41" "$(cat "$ENRICH_STUB_LOG")"
+# The runtime suffix only reaches the dry-run lines, so assert it there.
+rm -rf "$AUTOPILOT_CACHE_DIR"
+out="$(env -u AUTOPILOT_ANTHROPIC_API_KEY "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 --dry-run 2>&1)"
+case "$out" in
+  *"via sdk"*) fail "an explicit ENRICH_CMD override is not logged as sdk" "output was: $out" ;;
+  *) pass "an explicit ENRICH_CMD override is not logged as sdk" ;;
+esac
+
+# cli runtime, exit 75: undocumented for `claude --print`, not a billing
+# signal — must escalate like any other crash, not silently skip (#758).
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC=75 run_driver)"
+case "$out" in
+  *"o/r#41 failed (enrich exited 75)"*) pass "a cli-runtime exit 75 is a generic crash, not a billing refusal" ;;
+  *) fail "a cli-runtime exit 75 is a generic crash, not a billing refusal" "output was: $out" ;;
+esac
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$edits" in
+  *"--add-label needs-human"*"--remove-label enrichment-ongoing"*)
+    pass "a cli-runtime exit 75 escalates to needs-human" ;;
+  *) fail "a cli-runtime exit 75 escalates to needs-human" "edits were: $edits" ;;
+esac
+
+# sdk runtime, a genuine billing refusal through the real wrapper (a stubbed
+# `node` stands in for the SDK runner): logged, not escalated, run stops.
+mkdir -p "$TMPDIR_T/node-bin"
+cat > "$TMPDIR_T/node-bin/node" <<'STUB'
+#!/usr/bin/env bash
+exit "${NODE_STUB_RC:-0}"
+STUB
+chmod +x "$TMPDIR_T/node-bin/node"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 2 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated)"*)
+    pass "a genuine sdk billing refusal logs the skip" ;;
+  *) fail "a genuine sdk billing refusal logs the skip" "output was: $out" ;;
+esac
+case "$out" in
+  *"#49"*) fail "a genuine sdk billing refusal stops before the next issue" "output was: $out" ;;
+  *) pass "a genuine sdk billing refusal stops before the next issue" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "a genuine sdk billing refusal writes no label" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+else
+  pass "a genuine sdk billing refusal writes no label"
+fi
+
+# Same refusal, but THIS session had already taken the enrichment-ongoing
+# lock (/enrich Step 2.5) before the API refused — the skip line must name
+# that explicitly so a wedged issue is visible without reading the spec.
+sed "s#labels-clean.json#labels-held-lock.json#" "$TMPDIR_T/gh-clean.map" > "$TMPDIR_T/gh-sdk-locked.map"
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-sdk-locked.map" env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing still set)"*)
+    pass "a billing refusal with the lock still held says so" ;;
+  *) fail "a billing refusal with the lock still held says so" "output was: $out" ;;
+esac
+
+# Same refusal, and the label read fails: "unknown", never "no lock".
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" GH_MOCK_FAIL_MAP="$TMPDIR_T/gh-fail-view.map" \
+  GH_RETRY_MAX=1 env -u ENRICH_CMD \
+  AUTOPILOT_ANTHROPIC_API_KEY=k AUTOPILOT_SDK_RUNNER_DIR="$TMPDIR_T/sdk-ok" \
+  NODE_STUB_RC=75 PATH="$TMPDIR_T/node-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap-sdk.conf" --max 1 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (API unavailable — spend limit or credit; not escalated; enrichment-ongoing state unknown)"*)
+    pass "a billing refusal with unreadable labels says the lock state is unknown" ;;
+  *) fail "a billing refusal with unreadable labels says the lock state is unknown" "output was: $out" ;;
+esac
+
+# cli runtime, the 5-hour subscription window spent: the real CLI wrapper
+# (a stubbed `claude` prints the limit message and exits 1) maps it to 76.
+# Logged, not escalated, and the run stops before the next issue.
+mkdir -p "$TMPDIR_T/claude-bin"
+cat > "$TMPDIR_T/claude-bin/claude" <<'STUB'
+#!/usr/bin/env bash
+cat > /dev/null
+printf 'Claude AI usage limit reached|1765000000\n'
+exit 1
+STUB
+chmod +x "$TMPDIR_T/claude-bin/claude"
+
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" env -u ENRICH_CMD \
+  PATH="$TMPDIR_T/claude-bin:$PATH" \
+  "$DRIVER" --config "$TMPDIR_T/ap.conf" --max 2 2>&1)"
+case "$out" in
+  *"o/r#41 skipped (usage limit — subscription window spent; not escalated)"*)
+    pass "a cli usage limit logs the skip" ;;
+  *) fail "a cli usage limit logs the skip" "output was: $out" ;;
+esac
+case "$out" in
+  *"#49"*) fail "a cli usage limit stops before the next issue" "output was: $out" ;;
+  *) pass "a cli usage limit stops before the next issue" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "a cli usage limit writes no label" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+else
+  pass "a cli usage limit writes no label"
+fi
+
+# 76 from anything but the resolved CLI wrapper is not a usage-limit signal.
+rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC=76 run_driver)"
+case "$out" in
+  *"o/r#41 failed (enrich exited 76)"*) pass "an override's exit 76 is a generic crash" ;;
+  *) fail "an override's exit 76 is a generic crash" "output was: $out" ;;
+esac
+
+# resolve_enrich_cmd, called on the sourced driver.
+resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
+assert_eq "sdk resolves to the SDK wrapper" "$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh" "$resolved"
+resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=cli; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
+assert_eq "cli resolves to the CLI wrapper" "$ROOT/scripts/lib/agent-cmd-enrich.sh" "$resolved"
+
+section "the host's billing label rides on the dispatch (#824)"
+
+# No host.conf: the dispatch call is exactly what it was before #824.
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$edits" in
+  *"--add-label ai-implement,ai-review-ai-merge") pass "no host.conf: dispatch carries no billing label" ;;
+  *) fail "no host.conf: dispatch carries no billing label" "edits were: $edits" ;;
+esac
+case "$edits" in
+  *billing*) fail "no host.conf: no billing label anywhere in the edit" "edits were: $edits" ;;
+  *) pass "no host.conf: no billing label anywhere in the edit" ;;
+esac
+
+# billing=team: the label and the removal of the stale opposite label share
+# the one dispatch call (#365 — a second call spawns a racing run).
+printf '# team host\nbilling = team\n' > "$TMPDIR_T/host-team.conf"
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-team.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+assert_eq "billing=team: still exactly one label write" "1" "$(printf '%s\n' "$edits" | grep -c 'issue edit')"
+case "$edits" in
+  *"--add-label ai-implement,ai-review-ai-merge,billing:team --remove-label billing:personal")
+    pass "billing=team: one call adds billing:team and removes billing:personal" ;;
+  *) fail "billing=team: one call adds billing:team and removes billing:personal" "edits were: $edits" ;;
+esac
+
+printf 'billing=personal\n' > "$TMPDIR_T/host-personal.conf"
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-personal.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$edits" in
+  *"--add-label ai-implement,ai-review-ai-merge,billing:personal --remove-label billing:team")
+    pass "billing=personal: one call adds billing:personal and removes billing:team" ;;
+  *) fail "billing=personal: one call adds billing:personal and removes billing:team" "edits were: $edits" ;;
+esac
+
+# --dry-run says which billing label a real run would apply.
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-team.conf" "$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run 2>&1)"
+case "$out" in
+  *"billing label: billing:team"*) pass "dry-run logs the billing label (team)" ;;
+  *) fail "dry-run logs the billing label (team)" "output was: $out" ;;
+esac
+out="$("$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run 2>&1)"
+case "$out" in
+  *"billing label: none"*) pass "dry-run logs billing label none without host.conf" ;;
+  *) fail "dry-run logs billing label none without host.conf" "output was: $out" ;;
+esac
+
+# An invalid value bills nobody silently: exit 4 before any write.
+printf 'billing=Team\n' > "$TMPDIR_T/host-bad.conf"
+rc=0; out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-bad.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)" || rc=$?
+assert_eq "invalid host.conf exits 4" "4" "$rc"
+case "$out" in
+  *"$TMPDIR_T/host-bad.conf"*) pass "the error names the host.conf" ;;
+  *) fail "the error names the host.conf" "output was: $out" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "invalid host.conf: no issue write" "$(cat "$GH_MOCK_LOG")"
+else
+  pass "invalid host.conf: no issue write"
+fi
+if grep -q 'label create' "$GH_MOCK_LOG"; then
+  fail "invalid host.conf: no label create" "$(cat "$GH_MOCK_LOG")"
+else
+  pass "invalid host.conf: no label create"
+fi
+assert_eq "invalid host.conf: the enrich session never ran" "" "$(cat "$ENRICH_STUB_LOG")"
 
 section "the unit loads GH_TOKEN through direnv (#509)"
 

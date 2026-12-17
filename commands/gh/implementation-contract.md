@@ -55,7 +55,7 @@ Four traps worth naming:
 - A change under `scripts/**` or `tests/**` **is** code even in a
   CI-automation repo, and takes the code variant.
 - Rule 1's phrase list is a **whole-repo** claim, and a scoped keep-out reads
-  identically at a glance. `BI-ArchiveUploader#308` (hide a login-screen
+  identically at a glance. `work-uploader#308` (hide a login-screen
   indicator behind a debug flag) carried the AC "No file under
   `source/BI.ArchivingService.Api/` is modified" — a fence around the backend
   project in a change that edits `.razor` and `.js` under `source/UploadClient/`

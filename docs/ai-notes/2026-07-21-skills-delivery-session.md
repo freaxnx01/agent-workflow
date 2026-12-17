@@ -71,7 +71,7 @@ its description.
 ## Environment
 
 - Pushes to `freaxnx01/*` need the direnv token; the ambient credential resolves to
-  `anim-bossinfo-ch` and 403s:
+  `work-org` and 403s:
   `direnv exec ~/repos/github/freaxnx01 bash -c 'GITHUB_TOKEN="$GH_TOKEN" git push …'`
 - `shellcheck` **is** available. No `npx`/`pre-commit`/`markdownlint` — CI's `pre-commit`
   job is the first Markdown lint gate (it passed on #135 and #137).

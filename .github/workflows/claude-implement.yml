@@ -28,6 +28,17 @@ on:
       runner-labels:
         type: string
         default: '["ubuntu-latest"]'
+      # #592: a shim consumer on self-hosted runners needs a way to place the
+      # gate jobs elsewhere, and a way out of the refusal when it can't.
+      gate-runner-labels:
+        type: string
+        default: ''
+      allow-shared-gate-runner:
+        type: boolean
+        default: false
+      app-token-workflows-write:
+        type: boolean
+        default: false
       default-model:
         type: string
         default: claude-sonnet-5
@@ -88,6 +99,17 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      # Optional (#824): picked by the issue's `billing:team` /
+      # `billing:personal` label; unset falls back to CLAUDE_CODE_OAUTH_TOKEN.
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL:
+        required: false
+      # Optional (#540). Declared here too: this shim forwards with
+      # `secrets: inherit`, but a caller can only pass a secret the shim
+      # declares.
+      ANTHROPIC_API_KEY:
+        required: false
       OPENROUTER_API_KEY:
         required: false
       PIPELINE_APP_ID:
@@ -123,6 +145,9 @@ jobs:
     with:
       issue-number: ${{ inputs.issue-number }}
       runner-labels: ${{ inputs.runner-labels }}
+      gate-runner-labels: ${{ inputs.gate-runner-labels }}
+      allow-shared-gate-runner: ${{ inputs.allow-shared-gate-runner }}
+      app-token-workflows-write: ${{ inputs.app-token-workflows-write }}
       default-model: ${{ inputs.default-model }}
       agent: ${{ inputs.agent }}
       timeout-minutes: ${{ inputs.timeout-minutes }}

@@ -9,7 +9,7 @@
 ## Constraints — read before starting
 
 - **The label is bare lowercase `roadmap`.** Verified against
-  `anim-bossinfo-ch/BI-ArchiveUploader`, where it reads
+  `work-org/work-uploader`, where it reads
   `roadmap | Planned for future work, not yet scheduled to a milestone | #0e8a16`.
   It does **not** carry an emoji prefix — unlike `🧊 parked`. Writing `📍 roadmap`
   or `Roadmap` produces a filter that never matches and still passes a naive
@@ -22,7 +22,7 @@
   concrete shell check written into its steps.
 - **No live-forge calls from a task step.** This plan is executed by the
   agent-workflow in CI, which has no `tea` login and no access to the private
-  BI-ArchiveUploader repo. Running `/gh:issues` against a real repo lives in the
+  work-uploader repo. Running `/gh:issues` against a real repo lives in the
   **Manual verification** section at the end.
 - **The Forgejo flag is `--labels` (plural), verified — not guessed.** #172 shipped
   an entirely unverified `/fj:milestone` surface because `tea` wasn't installed;
@@ -405,7 +405,7 @@ git commit -m "docs: note roadmap exclusion in /issues router and changelog (#17
 Not task steps — these need a real forge and a local install.
 
 1. Reinstall commands (`setup/link-commands.sh`), then run `/gh:issues` inside
-   `anim-bossinfo-ch/BI-ArchiveUploader`. Issue **#164**
+   `work-org/work-uploader`. Issue **#164**
    (`needs-enrichment | roadmap`) must **not** appear. Confirm it is still findable
    with `gh issue list --label roadmap`.
 2. Run `/gh:issues` in `freaxnx01/agent-workflow`, which has **no** `roadmap`

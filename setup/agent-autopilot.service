@@ -7,6 +7,8 @@
 #   mkdir -p ~/.config/systemd/user
 #   cp setup/agent-autopilot.{service,timer} ~/.config/systemd/user/
 #   $EDITOR ~/.config/systemd/user/agent-autopilot.service   # fix the paths
+#   # EDIT POINT: the directory whose .envrc exports GH_TOKEN (on some hosts one
+#   # level up). Use the same directory here and in ExecStart below.
 #   direnv allow ~/repos/github/freaxnx01/public              # once, as this user
 #   systemctl --user daemon-reload
 #   systemctl --user enable --now agent-autopilot.timer
@@ -31,6 +33,12 @@ Type=oneshot
 # GH_TOKEN does NOT go in here (#509). GitHub auth is only the PAT that direnv
 # exports from Passbolt; a second copy drifts, outlives a rotation and hides an
 # expiry. ExecStart below runs the driver under `direnv exec`, which loads it.
+#
+# With enrich_runtime=sdk (#758) this file also holds
+#   AUTOPILOT_ANTHROPIC_API_KEY=…
+# under that name on purpose: the `env -u ANTHROPIC_API_KEY` below still
+# strips the plain name, so CLI sessions never see a key, and the SDK wrapper
+# hands it to the Agent SDK process alone.
 EnvironmentFile=%h/.config/agent-workflow/autopilot.env
 
 # Absolute path to this clone of agent-workflow. Edit after copying.
@@ -48,6 +56,9 @@ WorkingDirectory=%h/repos/github/freaxnx01/public/agent-workflow
 # known case in the operator's tree is ANTHROPIC_API_KEY, which Claude prefers
 # over the OAuth token (a run would bill API credit, or fail outright on a
 # stale key), so `env -u` strips it back out after direnv has run.
+#
+# EDIT POINT: the directory after `direnv exec` must be the one whose .envrc
+# you `direnv allow`ed above.
 #
 # No `bash -c '…'` and no `$` here: systemd expands $VAR in ExecStart itself,
 # before any shell sees it.

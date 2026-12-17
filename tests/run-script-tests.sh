@@ -1862,6 +1862,30 @@ for step in 'Wait for required checks' 'Check merge envelope'; do
     "'$step' reads checks with the App token, falling back to github.token (#482)"
 done
 
+# A merge that github.token arms is carried out as github-actions[bot], and
+# GitHub then leaves the PR's `Closes #N` issue open (game-rhyflitzer #1554 →
+# #1088): bridge would dispatch the finished issue again the next night. The
+# App token arms it, so the merge closes the issue like any other.
+block="$(awk -v s="      - name: Promote draft to ready + enable auto-merge" 'index($0,s)==1{on=1;next} on&&/^      - name: /{on=0} on' "$ROOT/.github/workflows/agent-implement.yml")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$block" 'GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}' \
+  "AI merge arms auto-merge with the App token, so the linked issue closes"
+
+# Envelope wait: every approve that reaches the envelope waits for required
+# checks (not only post self-fix), never fails the job, and the gate job's cap
+# leaves room for the 50-minute wait on a GitHub-hosted runner only.
+wait_block="$(awk -v s="      - name: Wait for required checks" 'index($0,s)==1{on=1;next} on&&/^      - name: /{on=0} on' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wait_block" 'scripts/wait-required-checks.sh' \
+  "envelope wait runs wait-required-checks.sh"
+assert_not_contains "$wait_block" 'iterations-used' \
+  "envelope wait is not limited to the post-self-fix path"
+assert_contains "$wait_block" 'continue-on-error: true' "envelope wait never fails the job"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$wait_block" "runner.environment == 'github-hosted' && '3000' || '180'" \
+  "envelope wait is 50 min on GitHub-hosted runners, 3 min on self-hosted"
+gate_cap="$(awk '/^  ai_review_ai_merge_gate:/{on=1} on&&/^    timeout-minutes:/{print $2; exit}' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_equals "$gate_cap" "65" "AI-merge gate job cap leaves room for the 50-min wait"
+
 # #474: wiring — both review jobs give the self-fix step a step-level timeout
 # and keep it non-fatal, both job caps leave room for it, and both blocked
 # steps receive the self-fix outcome.
@@ -1874,8 +1898,8 @@ assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -c 'continue-on-error: 
 assert_equals "$(grep -cE '^    timeout-minutes: 45$' "$WF")" "2" \
   "both review jobs are capped at 45 minutes (#474)"
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ steps.self_fix.outcome }}' "$WF")" "2" \
-  "both blocked steps receive the self-fix outcome (#474)"
+assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "2" \
+  "both gates' blocked steps receive the self-fix outcome (#474, #535)"
 
 # #593: the first review builds its ai-review marker from SELF_FIX_MAX, so both
 # real review steps must receive the cap — but only when self-fix is on, since
@@ -1952,8 +1976,8 @@ assert_contains "$calls" '--body Review held: review could not complete — no u
 
 # Both blocked steps hand the review reason to post-auto-review-block.sh (#490).
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
-assert_equals "$(grep -c 'REVIEW_REASON: ${{ steps.review.outputs.reason }}' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
-  "both blocked steps pass REVIEW_REASON (#490)"
+assert_equals "$(grep -c 'REVIEW_REASON: ${{ needs.ai_review_' "$ROOT/.github/workflows/agent-implement.yml")" "2" \
+  "blocked steps in the gate jobs pass the review reason (#490, #535)"
 
 # #490: review-pr.sh overwrites the agent's summary/concerns with its own
 # review_failed JSON. That is only safe while the sole consumer of
@@ -2092,6 +2116,39 @@ out="$(WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
 assert_contains "$out" 'fixed=true' "agent edit → fixed=true"
 commit_msg="$(git -C "$REPO_DIR" log -1 --format=%s)"
 assert_equals "$commit_msg" "address self-review (iteration 1)" "commit message includes iteration number"
+rm -rf "$REPO_DIR"
+
+# #738: after a real push the script reports the SHA it pushed, so the loop can
+# re-review that commit instead of re-reading a lagging PR head from the API.
+REPO_DIR="$(make_self_fix_repo)"
+BARE_REMOTE="$(mktemp -d)"
+git init --bare -q -b main "$BARE_REMOTE"
+git -C "$REPO_DIR" remote add origin "$BARE_REMOTE"
+git -C "$REPO_DIR" push --quiet origin main
+SHA_FILE="$(mktemp)"
+out="$(WORK_DIR="$REPO_DIR" SKIP_CLONE=1 \
+       REPO=o/r HEAD_REF=main ITERATION=1 \
+       FIX_AGENT_CMD="$MOCKS/self-fix-agent" SELF_FIX_SHA_FILE="$SHA_FILE" \
+       bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_contains "$out" 'fixed=true' "push path → fixed=true (#738)"
+assert_equals "$(cat "$SHA_FILE")" "$(git -C "$REPO_DIR" rev-parse HEAD)" \
+  "SELF_FIX_SHA_FILE holds the work dir's HEAD after the push (#738)"
+assert_equals "$(cat "$SHA_FILE")" "$(git -C "$BARE_REMOTE" rev-parse main)" \
+  "SELF_FIX_SHA_FILE holds the SHA the remote actually received (#738)"
+rm -f "$SHA_FILE"
+rm -rf "$REPO_DIR" "$BARE_REMOTE"
+
+# SKIP_PUSH=1 → nothing pushed, so HEAD is not a pushed commit: write nothing.
+REPO_DIR="$(make_self_fix_repo)"
+SHA_FILE="$(mktemp)"
+out="$(WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
+       REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
+       FIX_AGENT_CMD="$MOCKS/self-fix-agent" SELF_FIX_SHA_FILE="$SHA_FILE" \
+       bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_contains "$out" 'fixed=true' "SKIP_PUSH=1 path still reports fixed=true (#738)"
+assert_equals "$(wc -c < "$SHA_FILE" | tr -d ' ')" "0" \
+  "SKIP_PUSH=1 → SELF_FIX_SHA_FILE stays empty (#738)"
+rm -f "$SHA_FILE"
 rm -rf "$REPO_DIR"
 
 # Agent creates a new untracked file (not editing the tracked file) →
@@ -2272,21 +2329,66 @@ REVIEW_STUB="$MOCKS/self-fix-loop-review-stub"
 LOOP_CONCERNS="$(mktemp --suffix=.json)"
 printf '{"verdict":"request_changes","summary":"x","concerns":[]}' > "$LOOP_CONCERNS"
 
+# #738: the loop reviews the SHA the fix reported pushing, so every SHA it
+# handles must have a real SHA's shape. These stand in for the PR head before
+# the fix (OLD) and after iterations 1 and 2.
+OLD_SHA=1111111111111111111111111111111111111111
+NEW1_SHA=2222222222222222222222222222222222222222
+NEW2_SHA=3333333333333333333333333333333333333333
+
 loop_run() {
   # args: <fix-log> <review-verdicts-csv> [extra env assignments...]
   local fix_log="$1" verdicts="$2"; shift 2
   local go; go="$(mktemp)"
   GITHUB_OUTPUT="$go" \
-  PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
+  PR_NUMBER=42 REPO=o/r HEAD_SHA="$OLD_SHA" HEAD_REF=fix-branch \
   INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" \
   MAX_ITERATIONS=3 \
-  FIX_CMD="$FIX_STUB" FIX_LOG="$fix_log" \
+  FIX_CMD="$FIX_STUB" FIX_LOG="$fix_log" FIX_PUSHED_SHA="$NEW1_SHA" \
   REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS="$verdicts" \
-  NEW_HEAD_SHA=newsha \
+  NEW_HEAD_SHA="$NEW1_SHA" \
   "$@" \
     bash "$SELF_FIX_LOOP" >/dev/null
   cat "$go"
   rm -f "$go"
+}
+
+# make_fake_gh <sha>... — a `gh` on PATH that ignores its arguments and prints
+# the next SHA of the sequence per call, repeating the last one. Stands in for
+# the `gh pr view --json headRefOid` read-back that lags a push (#738).
+make_fake_gh() {
+  local dir; dir="$(mktemp -d)"
+  printf '%s\n' "$@" > "$dir/shas"
+  cat > "$dir/gh" <<'FAKE_GH'
+#!/usr/bin/env bash
+set -euo pipefail
+dir="$(cd "$(dirname "$0")" && pwd)"
+n=1
+[[ ! -f "$dir/count" ]] || n=$(( $(cat "$dir/count") + 1 ))
+printf '%s' "$n" > "$dir/count"
+total="$(wc -l < "$dir/shas")"
+(( n <= total )) || n="$total"
+sed -n "${n}p" "$dir/shas"
+FAKE_GH
+  chmod +x "$dir/gh"
+  printf '%s' "$dir"
+}
+
+# loop_run_pushed — like loop_run but with no NEW_HEAD_SHA seam: the read-back
+# goes through a real forge_pr_head_sha call against the fake gh on PATH.
+# Returns the loop's own stdout (verdict/iterations-used/head-sha + warnings).
+loop_run_pushed() {
+  # args: <fix-log> <review-verdicts-csv> [extra env assignments...]
+  local fix_log="$1" verdicts="$2"; shift 2
+  GITHUB_OUTPUT='' \
+  PR_NUMBER=42 REPO=o/r HEAD_SHA="$OLD_SHA" HEAD_REF=fix-branch \
+  INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" \
+  MAX_ITERATIONS=3 \
+  FIX_CMD="$FIX_STUB" FIX_LOG="$fix_log" \
+  REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS="$verdicts" \
+  SELF_FIX_HEAD_WAIT_SECONDS=2 SELF_FIX_HEAD_POLL_SECONDS=0 \
+  "$@" \
+    bash "$SELF_FIX_LOOP" 2>/dev/null
 }
 
 # Fix succeeds, second re-review approves → stop at iteration 2
@@ -2382,7 +2484,8 @@ GITHUB_OUTPUT="$go" \
 PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
 INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 \
 FIX_CMD="$FIX_STUB" FIX_LOG="$LOG" FIX_AGENT=opencode FIX_MODEL=some-model \
-REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' NEW_HEAD_SHA=newsha \
+REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' \
+FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
 AGENT=claude MODEL=review-model-value \
   bash "$SELF_FIX_LOOP" >/dev/null
 rm -f "$go"
@@ -2403,7 +2506,8 @@ GITHUB_OUTPUT="$go" \
 PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
 INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 \
 FIX_CMD="$FIX_STUB" FIX_LOG="$LOG" \
-REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' NEW_HEAD_SHA=newsha \
+REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' \
+FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
 MODEL=review-model-value \
   bash "$SELF_FIX_LOOP" >/dev/null
 rm -f "$go"
@@ -2418,12 +2522,82 @@ GITHUB_OUTPUT="$go" \
 PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
 INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 \
 FIX_CMD="$FIX_STUB" FIX_LOG="$LOG" \
-REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' NEW_HEAD_SHA=newsha \
+REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' \
+FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
   bash "$SELF_FIX_LOOP" >/dev/null
 rm -f "$go"
 fix_calls="$(cat "$LOG")"; rm -f "$LOG"
 assert_equals "$fix_calls" 'pr=42 iteration=1 agent=claude model=' \
   "FIX_AGENT/FIX_MODEL/MODEL all unset → defaults to claude, empty model, forwarded to FIX_CMD"
+
+# #738: the reviewed SHA is the one the fix pushed, never the forge read-back.
+# GitHub updates a PR's head asynchronously, so `gh pr view --json headRefOid`
+# right after the push can still answer with the pre-push head — stamping the
+# re-review's verdict onto an older commit and leaving the PR blocked as
+# "review on older commit".
+GHDIR="$(make_fake_gh "$OLD_SHA" "$OLD_SHA" "$NEW1_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' \
+  env FIX_PUSHED_SHA="$NEW1_SHA" REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(cat "$RHEAD")" "iteration=1 head_sha=$NEW1_SHA" \
+  "stale read-back does not change the SHA passed to review-pr.sh (#738)"
+assert_contains "$out" "head-sha=$NEW1_SHA" "head-sha output is the pushed SHA (#738)"
+assert_contains "$out" 'verdict=approve' "stale read-back case still approves (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# Two iterations, two commits → each re-review sees its own iteration's SHA,
+# and the loop's head-sha output is the last one pushed.
+GHDIR="$(make_fake_gh "$NEW1_SHA" "$NEW2_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'request_changes,approve' \
+  env FIX_PUSHED_SHA="$NEW1_SHA" FIX_PUSHED_SHA_1="$NEW1_SHA" FIX_PUSHED_SHA_2="$NEW2_SHA" \
+  REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(cat "$RHEAD")" \
+  "$(printf 'iteration=1 head_sha=%s\niteration=2 head_sha=%s' "$NEW1_SHA" "$NEW2_SHA")" \
+  "each re-review is stamped with its own iteration's pushed SHA (#738)"
+assert_contains "$out" "head-sha=$NEW2_SHA" "head-sha output is the last pushed SHA (#738)"
+assert_contains "$out" 'iterations-used=2' "two iterations ran (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# The PR never shows the pushed commit → abort rather than review an
+# unconfirmed head (pairing a new SHA with the forge's stale diff).
+GHDIR="$(make_fake_gh "$OLD_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' \
+  env FIX_PUSHED_SHA="$NEW1_SHA" REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(wc -c < "$RHEAD" | tr -d ' ')" "0" \
+  "read-back never catches up → no re-review at all (#738)"
+assert_contains "$out" 'verdict=request_changes' "unconfirmed head → verdict stays request_changes (#738)"
+assert_contains "$out" 'iterations-used=1'       "unconfirmed head → the fix itself still counted (#738)"
+assert_contains "$out" "head-sha=$NEW1_SHA"      "unconfirmed head → head-sha is the pushed SHA (#738)"
+assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/review attempt (iteration 1)' \
+  "unconfirmed head → the existing abort warning is annotated (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# FIX_CMD reports no SHA → nothing is reviewed and head-sha stays put.
+GHDIR="$(make_fake_gh "$NEW1_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' env REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(wc -c < "$RHEAD" | tr -d ' ')" "0" \
+  "fix reports no pushed SHA → no re-review (#738)"
+assert_contains "$out" "head-sha=$OLD_SHA"  "fix reports no pushed SHA → head-sha unchanged (#738)"
+assert_contains "$out" 'iterations-used=1'  "fix reports no pushed SHA → the fix still counted (#738)"
+assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/review attempt (iteration 1)' \
+  "fix reports no pushed SHA → abort warning (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# FIX_CMD reports something that isn't a SHA → same refusal.
+GHDIR="$(make_fake_gh "$NEW1_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' \
+  env FIX_PUSHED_SHA=newsha REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(wc -c < "$RHEAD" | tr -d ' ')" "0" \
+  "fix reports a malformed SHA → no re-review (#738)"
+assert_contains "$out" "head-sha=$OLD_SHA"  "fix reports a malformed SHA → head-sha unchanged (#738)"
+assert_contains "$out" 'iterations-used=1'  "fix reports a malformed SHA → the fix still counted (#738)"
+assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/review attempt (iteration 1)' \
+  "fix reports a malformed SHA → abort warning (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
 
 # Error paths
 ec="$(run_capture_ec env REPO=o/r HEAD_SHA=x HEAD_REF=y INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 bash "$SELF_FIX_LOOP")"
@@ -3509,6 +3683,11 @@ assert_contains "$out" 'class=task_failure' "max-turns fixture → task_failure"
 out="$(RESULT_FILE="$FIXTURES/result-max-turns-unflagged.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=task_failure' "max-turns with is_error=false → task_failure"
 
+# #567: a wall-clock timeout is its own class — never a retry, and keyed on
+# the structural subtype, not on the word in the text.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_timeout"
+
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
@@ -3557,7 +3736,7 @@ assert_equals "$ec" "64" "unreadable RESULT_FILE → exit 64"
 section "gh:implement — points the operator at parallel enrichment"
 
 # Enrichment is the throughput bottleneck, not the pipeline (5 of 30 dispatchable on
-# BI-ArchiveUploader, 2026-09-09), so the dispatch command must hand the operator the
+# work-uploader, 2026-09-09), so the dispatch command must hand the operator the
 # next action rather than leaving them watching a 10-25 minute unattended run. The
 # rule itself lives in the @-included partial; this pins the cross-reference so the
 # two cannot drift apart silently.
@@ -3581,7 +3760,7 @@ section "gh:implement — label application cannot deadlock the dispatch (#301)"
 # (agent-implement.yml, "Ensure issue labels"). So on a consumer onboarded before
 # ADR-009 the label only comes into existence once a run has already started — and the
 # run cannot start, because applying the label is what fails. Observed on
-# anim-bossinfo-ch/BI-ArchiveUploader: "failed to update 1 issue", both labels
+# work-org/work-uploader: "failed to update 1 issue", both labels
 # unapplied, no run, no diagnostic naming the label.
 IMPLEMENT_MD="$ROOT/commands/gh/implement.md"
 
@@ -3603,7 +3782,7 @@ section "agent-implement.yml — no install into a shared npm prefix (#302)"
 # runner user cannot rename the existing package directory and dies with
 # `EACCES / syscall rename` before the reviewer ever starts.
 #
-# Observed on anim-bossinfo-ch/BI-ArchiveUploader: the implement job succeeded and the
+# Observed on work-org/work-uploader: the implement job succeeded and the
 # review job failed in the SAME run, on the same host, as the same user — because the
 # implement job delegates to anthropics/claude-code-base-action (which installs the CLI
 # itself) while the review/self-fix jobs shelled out to `npm install -g`. Not
@@ -3733,6 +3912,10 @@ assert_contains "$out" 'decision=retry' "task_failure attempt=1 → retry once"
 out="$(CLASS=task_failure ATTEMPT=2 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
 assert_contains "$out" 'decision=stop'  "task_failure attempt=2 → stop"
 
+out="$(CLASS=agent_timeout ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
+assert_contains "$out" 'decision=stop' "agent_timeout attempt=1 → stop (#567)"
+assert_not_contains "$out" 'unknown CLASS' "agent_timeout is a known class, not the default branch"
+
 # operator-intervention classes never auto-retry
 out="$(CLASS=api_auth ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
 assert_contains "$out" 'decision=stop'  "api_auth → stop (operator intervention)"
@@ -3804,6 +3987,12 @@ assert_contains "$log" 'label create turns:50 --repo owner/repo'  "creates turns
 assert_contains "$log" 'label create turns:80 --repo owner/repo'  "creates turns:80"
 assert_contains "$log" 'label create turns:120 --repo owner/repo' "creates turns:120"
 assert_contains "$log" 'label create turns:160 --repo owner/repo' "creates turns:160"
+
+# Billing labels (applied by the dispatchers from the host's host.conf, read
+# by agent-implement.yml to pick the OAuth secret). Both must exist before a
+# dispatch: the edit adds one and removes the other (#824).
+assert_contains "$log" 'label create billing:team --repo owner/repo'     "creates billing:team (#824)"
+assert_contains "$log" 'label create billing:personal --repo owner/repo' "creates billing:personal (#824)"
 
 ec="$(run_capture_ec env bash "$ROOT/scripts/ensure-issue-labels.sh")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
@@ -4144,6 +4333,37 @@ out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
         bash "$ROOT/scripts/post-run-report.sh")"
 assert_not_contains "$out" '**Plan:**' "HAS_PLAN unset → no Plan field (older runs stay parseable)"
 
+# #751: the meta line names who paid for the run. HAS_API_KEY is the trusted
+# has-api-key output of the implement job's "Detect API key" step.
+billing_report() {
+  RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
+    WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+    MODEL=claude-sonnet-5 HAS_PLAN=true "$@" \
+    bash "$ROOT/scripts/post-run-report.sh"
+}
+out="$(billing_report env AGENT=claude HAS_API_KEY=true)"
+assert_contains "$out" '**Plan:** enriched · **Billing:** API key' "claude + key → Billing: API key"
+out="$(billing_report env AGENT=claude HAS_API_KEY=false)"
+assert_contains "$out" '**Plan:** enriched · **Billing:** subscription' "claude without key → Billing: subscription"
+out="$(billing_report env AGENT=opencode HAS_API_KEY=true)"
+assert_contains "$out" '**Billing:** OpenRouter' "opencode → Billing: OpenRouter, even with the key set"
+out="$(billing_report env AGENT=opencode HAS_API_KEY=false)"
+assert_contains "$out" '**Billing:** OpenRouter' "opencode without key → Billing: OpenRouter"
+out="$(billing_report env AGENT=claude)"
+assert_not_contains "$out" '**Billing:**' "HAS_API_KEY unset → no Billing field"
+out="$(billing_report env AGENT=claude HAS_API_KEY=yes)"
+assert_not_contains "$out" '**Billing:**' "HAS_API_KEY not true/false → no Billing field"
+out="$(billing_report env AGENT=opencode)"
+assert_not_contains "$out" '**Billing:**' "opencode, HAS_API_KEY unset → no Billing field"
+
+# #751: has-api-key is captured before any agent step, so it belongs to the
+# implement job's trusted outputs, above the post-agent "Evidence" group.
+WF751="$ROOT/.github/workflows/agent-implement.yml"
+out751="$(awk '/^      has-plan: /{p=1} /# Evidence: produced after the agent ran/{p=0} p' "$WF751")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$out751" 'has-api-key:         ${{ steps.api_key.outputs.has-api-key }}' \
+  "has-api-key is a trusted implement-job output (#751)"
+
 # A salvaged PR is reported as such, not as an ordinary success — otherwise the
 # /ai-stats ship rate counts salvage as if the agent had done it cleanly.
 out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 \
@@ -4315,6 +4535,57 @@ assert_contains "$out" 'pr-present=false'  "failed pr create → pr-present=fals
 assert_contains "$out" 'pr-number='        "failed pr create → pr-number key emitted"
 assert_not_contains "$out" 'pr-number=not' "failed pr create → error prose is not a PR number"
 
+section "agent wall-clock timeout (#567)"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=11 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":warning: timed out at the agent's 100-minute wall-clock cap: plan task(s) 11 have no file in the PR" \
+  "timeout with a partial PR names the cap and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with a PR labels ai:partial"
+assert_contains "$out" '101m 30s' "the duration is the measured elapsed time"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "timeout with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "timeout with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=unverifiable \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'work was pushed to the PR; plan coverage unverifiable' \
+  "timeout with unverifiable coverage says so"
+
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ":x: failed: timed out at the agent's 100-minute wall-clock cap before a PR was opened" \
+  "timeout without a PR is a failure (Review Focus 5)"
+assert_contains "$out" 'LABELS: ai:failed' "timeout without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "timeout without a PR is never ai:partial"
+
+# I1: a timed-out run is a real attempt for check-attempt-cap.sh, never a
+# non-start — its report must not read 0 turns AND $0.00.
+out="$(RESULT_FILE="$FIXTURES/result-agent-timeout.json" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" '**Turns:** unknown' "timeout report renders turns as unknown, not 0"
+assert_contains "$out" '**Cost:** unknown' "timeout report renders cost as unknown, not zero"
+assert_contains "$out" '"counts":true' "timeout marker counts as an attempt"
+timeout_body="${out%%$'\n---\nLABELS:'*}"
+timeout_comment="$(jq -n --arg b "$timeout_body" '{body: $b}')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="[$timeout_comment]" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a timed-out run counts as one attempt for the cap"
+assert_contains "$cap_out" 'non-starts=0' "a timed-out run is not a non-start"
+
 section "check-attempt-cap — stop redispatching an issue forever"
 
 CAP="$ROOT/scripts/check-attempt-cap.sh"
@@ -4444,24 +4715,27 @@ section "setup/link-partials.sh"
 
 LINK_PARTIALS="$ROOT/setup/link-partials.sh"
 
-# Fresh machine: empty HOME -> block created, all three partials imported.
+# shellcheck disable=SC2088  # literal ~ — these are the @-import paths as written
+#                              into CLAUDE.md, not a path the test resolves.
+LP_P="@~/repos/github/freaxnx01/public/agent-workflow/partials"
+
+# Fresh machine: empty HOME -> the five factory defaults only, no conf written.
 lp_home1="$(mktemp -d)"
 env HOME="$lp_home1" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
 lp_md1="$(cat "$lp_home1/.claude/CLAUDE.md")"
 assert_contains "$lp_md1" \
   "<!-- BEGIN provisioned:claude-partials (managed by setup/link-partials.sh) -->" \
   "fresh HOME -> managed block created"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
-  "fresh HOME -> task-checklist imported"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/skill-authoring.md" \
-  "fresh HOME -> skill-authoring imported"
-assert_contains "$lp_md1" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/subagent-driven-default.md" \
-  "fresh HOME -> subagent-driven-default imported"
+for d in decision-interview scope-boundary skill-authoring subagent-driven-default temp-files; do
+  assert_contains "$lp_md1" "$LP_P/$d.md" "fresh HOME -> default $d imported"
+done
+for o in email-style german-correspondence response-formatting task-checklist; do
+  assert_not_contains "$lp_md1" "$LP_P/$o.md" "fresh HOME -> opt-in $o NOT imported"
+done
 assert_not_contains "$lp_md1" "partials/README.md" \
   "fresh HOME -> README.md is not imported"
+assert_equals "$([ -e "$lp_home1/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "fresh HOME -> no conf file written"
 
 # Idempotency: two consecutive runs leave CLAUDE.md byte-identical.
 cp "$lp_home1/.claude/CLAUDE.md" "$lp_home1/snapshot"
@@ -4472,6 +4746,10 @@ else
   fail "re-run is byte-idempotent" \
     "$(diff "$lp_home1/snapshot" "$lp_home1/.claude/CLAUDE.md" | head -5)"
 fi
+# The re-run sees a managed block holding defaults only, so the migration seed
+# has nothing to carry forward and must leave the machine conf-free.
+assert_equals "$([ -e "$lp_home1/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "re-run over a defaults-only block -> still no conf"
 
 # Migration: seeded legacy block + a stray config/claude line, plus unrelated
 # user content that must survive verbatim and in order.
@@ -4505,6 +4783,10 @@ assert_equals "$(grep -c 'BEGIN provisioned:claude-partials' "$lp_home2/.claude/
 assert_contains "$lp_md2" \
   "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
   "migration -> new paths present"
+# The legacy block imported task-checklist, an opt-in. The seed has to carry it
+# forward, or this machine silently loses a partial it used yesterday.
+assert_contains "$(cat "$lp_home2/.claude/agent-workflow-partials.conf")" "task-checklist" \
+  "migration -> legacy block's opt-in seeded into the conf"
 
 # Non-destructive: unrelated user content survives, order preserved.
 assert_contains "$lp_md2" "# My personal instructions" "migration -> user heading survives"
@@ -4523,6 +4805,119 @@ cp "$LINK_PARTIALS" "$lp_scratch/setup/link-partials.sh"
 lp_home3="$(mktemp -d)"
 lp_ec="$(run_capture_ec env HOME="$lp_home3" bash "$lp_scratch/setup/link-partials.sh" --no-sync)"
 assert_equals "$lp_ec" "1" "empty partials/ -> hard fail, not silent success"
+
+# Opt-in via the conf file. One file exercises every tolerated bit of the format:
+# a comment, a blank line, CRLF endings (edited on Windows), a name with the .md
+# suffix and surrounding whitespace, a duplicate, and a default listed again.
+lp_home4="$(mktemp -d)"; mkdir -p "$lp_home4/.claude"
+printf '# my picks\r\n\r\ngerman-correspondence\r\n  email-style.md  \r\ngerman-correspondence\r\nscope-boundary\r\n' \
+  > "$lp_home4/.claude/agent-workflow-partials.conf"
+env HOME="$lp_home4" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+lp_md4="$(cat "$lp_home4/.claude/CLAUDE.md")"
+assert_contains "$lp_md4" "$LP_P/german-correspondence.md" "conf -> opt-in added (CRLF tolerated)"
+assert_contains "$lp_md4" "$LP_P/email-style.md" "conf -> name with .md + whitespace accepted"
+assert_not_contains "$lp_md4" "$LP_P/task-checklist.md" "conf -> unlisted opt-in stays out"
+assert_equals "$(grep -c 'partials/german-correspondence.md' "$lp_home4/.claude/CLAUDE.md")" "1" \
+  "conf -> duplicate entry imported once"
+assert_equals "$(grep -c 'partials/scope-boundary.md' "$lp_home4/.claude/CLAUDE.md")" "1" \
+  "conf -> default listed in conf imported once"
+
+# A name that isn't a partial is a typo, not something to skip quietly. README is
+# documentation, so it counts as unknown too. Fail before CLAUDE.md is written.
+for bad in no-such-partial README; do
+  lp_home5="$(mktemp -d)"; mkdir -p "$lp_home5/.claude"
+  printf 'keep me\n' > "$lp_home5/.claude/CLAUDE.md"
+  printf '%s\n' "$bad" > "$lp_home5/.claude/agent-workflow-partials.conf"
+  lp_err="$(env HOME="$lp_home5" bash "$LINK_PARTIALS" --no-sync 2>&1 >/dev/null || true)"
+  lp_ec5="$(run_capture_ec env HOME="$lp_home5" bash "$LINK_PARTIALS" --no-sync)"
+  assert_equals "$lp_ec5" "1" "conf names '$bad' -> exit 1"
+  assert_contains "$lp_err" "unknown partial in" "conf names '$bad' -> error says unknown partial"
+  assert_contains "$lp_err" "$bad" "conf names '$bad' -> error names it"
+  assert_equals "$(cat "$lp_home5/.claude/CLAUDE.md")" "keep me" "conf names '$bad' -> CLAUDE.md untouched"
+done
+
+# Idempotency with a conf present.
+cp "$lp_home4/.claude/CLAUDE.md" "$lp_home4/snapshot"
+env HOME="$lp_home4" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+assert_equals "$(diff -q "$lp_home4/snapshot" "$lp_home4/.claude/CLAUDE.md" >/dev/null && echo same || echo diff)" \
+  "same" "re-run with conf is byte-idempotent"
+
+# Manifest guards, against a scratch repo copy: defaults.txt missing entirely, and
+# one naming a partial that isn't there.
+lp_s2="$(mktemp -d)"; mkdir -p "$lp_s2/setup" "$lp_s2/partials"
+cp "$LINK_PARTIALS" "$lp_s2/setup/link-partials.sh"
+printf 'x\n' > "$lp_s2/partials/scope-boundary.md"
+assert_equals "$(run_capture_ec env HOME="$(mktemp -d)" bash "$lp_s2/setup/link-partials.sh" --no-sync)" "1" \
+  "defaults.txt missing -> exit 1"
+printf 'scope-boundary\nghost\n' > "$lp_s2/partials/defaults.txt"
+lp_err2="$(env HOME="$(mktemp -d)" bash "$lp_s2/setup/link-partials.sh" --no-sync 2>&1 >/dev/null || true)"
+assert_contains "$lp_err2" "defaults.txt names a missing partial: ghost" \
+  "defaults.txt names missing file -> named"
+
+# One-time migration seed. A machine provisioned by the import-everything
+# installer records its opt-ins nowhere but the managed block, so the first run
+# of this installer has to lift them into the conf -- otherwise the upgrade
+# silently drops four partials the machine used yesterday.
+lp_home6="$(mktemp -d)"; mkdir -p "$lp_home6/.claude"
+{
+  echo "<!-- BEGIN provisioned:claude-partials (managed by setup/link-partials.sh) -->"
+  for lp_n in decision-interview email-style german-correspondence response-formatting \
+              scope-boundary skill-authoring subagent-driven-default task-checklist temp-files; do
+    echo "$LP_P/$lp_n.md"
+  done
+  echo "<!-- END provisioned:claude-partials -->"
+} > "$lp_home6/.claude/CLAUDE.md"
+lp_out6="$(env HOME="$lp_home6" bash "$LINK_PARTIALS" --no-sync 2>&1)"
+assert_equals "$(grep -v '^#' "$lp_home6/.claude/agent-workflow-partials.conf" | tr '\n' ' ')" \
+  "email-style german-correspondence response-formatting task-checklist " \
+  "seed -> conf lists exactly the four opt-ins, sorted"
+assert_contains "$lp_out6" "seeded" "seed -> notice printed"
+assert_equals "$(grep -c "^$LP_P/" "$lp_home6/.claude/CLAUDE.md")" "9" \
+  "seed -> block keeps all nine"
+
+# The user's own conf always wins: no seed, not even when it opts into nothing.
+lp_home7="$(mktemp -d)"; cp -r "$lp_home6/.claude" "$lp_home7/"
+printf '# nothing for me\n' > "$lp_home7/.claude/agent-workflow-partials.conf"
+lp_out7="$(env HOME="$lp_home7" bash "$LINK_PARTIALS" --no-sync 2>&1)"
+assert_not_contains "$lp_out7" "seeded" "existing conf -> no seed"
+assert_equals "$(cat "$lp_home7/.claude/agent-workflow-partials.conf")" "# nothing for me" \
+  "existing conf -> never rewritten"
+assert_not_contains "$(cat "$lp_home7/.claude/CLAUDE.md")" "$LP_P/task-checklist.md" \
+  "comment-only conf -> defaults only"
+
+# A hand-written @-line OUTSIDE the block is not a second opt-in route: it never
+# feeds the seed, and it is still swept.
+lp_home8="$(mktemp -d)"; mkdir -p "$lp_home8/.claude"
+printf 'Notes\n%s/email-style.md\n' "$LP_P" > "$lp_home8/.claude/CLAUDE.md"
+env HOME="$lp_home8" bash "$LINK_PARTIALS" --no-sync >/dev/null 2>&1
+assert_equals "$([ -e "$lp_home8/.claude/agent-workflow-partials.conf" ] && echo yes || echo no)" "no" \
+  "stray opt-in line outside block -> no seed"
+assert_not_contains "$(cat "$lp_home8/.claude/CLAUDE.md")" "$LP_P/email-style.md" \
+  "stray opt-in line -> swept"
+
+# A conf that is there but cannot be read as a name list must stop the run. An
+# empty selection would reinstall defaults only and report success, which is the
+# silent loss the conf exists to prevent. A directory at the path covers it
+# regardless of the test user's uid.
+lp_home9="$(mktemp -d)"; mkdir -p "$lp_home9/.claude"
+printf 'keep me\n' > "$lp_home9/.claude/CLAUDE.md"
+mkdir "$lp_home9/.claude/agent-workflow-partials.conf"
+lp_err9="$(env HOME="$lp_home9" bash "$LINK_PARTIALS" --no-sync 2>&1 >/dev/null || true)"
+assert_equals "$(run_capture_ec env HOME="$lp_home9" bash "$LINK_PARTIALS" --no-sync)" "1" \
+  "a directory at the conf path -> exit 1"
+assert_contains "$lp_err9" "cannot read" "unreadable conf -> error says it cannot be read"
+assert_equals "$(cat "$lp_home9/.claude/CLAUDE.md")" "keep me" \
+  "unreadable conf -> CLAUDE.md untouched"
+
+# Same for a regular file the user cannot read. Skipped as root, where mode 000
+# is still readable and the installer would legitimately succeed.
+if [ "$(id -u)" != 0 ]; then
+  lp_home10="$(mktemp -d)"; mkdir -p "$lp_home10/.claude"
+  printf 'german-correspondence\n' > "$lp_home10/.claude/agent-workflow-partials.conf"
+  chmod 000 "$lp_home10/.claude/agent-workflow-partials.conf"
+  assert_equals "$(run_capture_ec env HOME="$lp_home10" bash "$LINK_PARTIALS" --no-sync)" "1" \
+    "conf with no read permission -> exit 1"
+fi
 
 # --- setup/link-commands.sh --------------------------------------------------
 
@@ -4610,7 +5005,7 @@ assert_contains "$bs_out" "normalizing" "bootstrap -> link-partials step ran"
 assert_contains "$bs_out" "installing hooks" "bootstrap -> link-hooks step ran"
 assert_contains "$bs_out" "installing agent-workflow skills" "bootstrap -> link-skills step ran"
 assert_contains "$(cat "$bs_home/.claude/CLAUDE.md")" \
-  "@~/repos/github/freaxnx01/public/agent-workflow/partials/task-checklist.md" \
+  "@~/repos/github/freaxnx01/public/agent-workflow/partials/subagent-driven-default.md" \
   "bootstrap -> partials landed in CLAUDE.md"
 
 # Argument passthrough: --link must survive bootstrap -> link-commands.sh and
@@ -4635,6 +5030,23 @@ mkdir -p "$bs_home3/repos/github/freaxnx01/public"
 ln -s "$ROOT" "$bs_home3/repos/github/freaxnx01/public/agent-workflow"
 bs_ec="$(run_capture_ec env HOME="$bs_home3" bash "$BOOTSTRAP" --no-sync --copy)"
 assert_equals "$bs_ec" "0" "--copy accepted end-to-end"
+
+# A stale name in the user-owned conf hard-fails link-partials, and the repo can
+# invalidate that file unilaterally by renaming a partial. The partials step
+# therefore runs LAST, so one bad line can't also block the commands, hooks and
+# skills refresh on an otherwise healthy machine. The run still fails.
+bs_home4="$(mktemp -d)"
+mkdir -p "$bs_home4/repos/github/freaxnx01/public" "$bs_home4/.claude"
+ln -s "$ROOT" "$bs_home4/repos/github/freaxnx01/public/agent-workflow"
+printf 'no-such-partial\n' > "$bs_home4/.claude/agent-workflow-partials.conf"
+bs_ec4="$(run_capture_ec env HOME="$bs_home4" bash "$BOOTSTRAP" --no-sync)"
+assert_equals "$bs_ec4" "1" "a stale conf line still fails the bootstrap"
+assert_equals "$([ -e "$bs_home4/.claude/commands/issues.md" ] && echo yes || echo no)" "yes" \
+  "stale conf line -> commands still installed"
+assert_equals "$([ -e "$bs_home4/.claude/settings.json" ] && echo yes || echo no)" "yes" \
+  "stale conf line -> hooks still wired"
+assert_equals "$([ -d "$bs_home4/.claude/skills" ] && echo yes || echo no)" "yes" \
+  "stale conf line -> skills still installed"
 
 section "link-commands — installs every scripts/lib helper, not just detect-forge"
 
@@ -4861,25 +5273,58 @@ fi
 # The pipeline-ref checkouts fetch agent-workflow itself and must keep the
 # default token — scoping the change.
 # The count tracks the number of jobs that check the pipeline out, not the rule
-# — #597's implement_prefail job brought its own and made it five.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "5" \
-  "the five pipeline-ref checkouts are still present and untouched"
+# — #597's implement_prefail job brought its own and made it five; the two
+# gate jobs (#535) made it seven.
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "7" \
+  "the seven pipeline-ref checkouts are still present and untouched"
 
 # Both review jobs and the implement gate must mint their own token. Passing one
 # between jobs via a job output is not an option: job outputs are not
 # secret-masked.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "4" \
-  "all four jobs that call the App mint their own token"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "5" \
+  "all five jobs that call the App mint their own token"
 
 # The mint's if: tests env.PIPELINE_APP_ID because the secrets context is not
 # available in if:. Without the job-level env line the condition evaluates
 # empty and the step silently never runs.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "4" \
-  "all four jobs declare PIPELINE_APP_ID at job level"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "5" \
+  "all five jobs declare PIPELINE_APP_ID at job level"
 
 # self-fix pushes; it must not be handed the ambient token.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "14" \
-  "App token consumers: 6 implement + 4 implement gate + 2 self-fix + 2 AI-merge checks readers (#482, #535)"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "17" \
+  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge (#482, #535, #752, #1554)"
+
+section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
+aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$aigate" "needs.ai_review_ai_merge.result == 'success'" "the gate runs after a completed review job"
+# shellcheck disable=SC2016  # literal shell text searched for in the workflow
+assert_contains "$aigate" '--match-head-commit "$HEAD_SHA"' "the merge is pinned to the gate's head"
+assert_contains "$aigate" 'check-verdict-binding.sh' "the verdict is bound to the PR head"
+assert_contains "$aigate" 'plan-coverage-step.sh' "plan coverage is recomputed on the final head"
+assert_contains "$aigate" "needs.ai_review_ai_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_ai_merge.outputs.first-verdict" \
+  "without self-fix the gate uses the pre-agent verdict"
+
+hmgate="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hmgate" 'check-verdict-binding.sh' "human-merge promotion is bound to the PR head (#535)"
+assert_not_contains "$hmgate" 'gh pr merge' "the human-merge gate never merges"
+
+section "agent-implement.yml — human-merge promotion holds a partial PR (#568)"
+hm568="$(awk '/^  ai_review_human_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$hm568" 'plan-coverage-step.sh' "the human-merge gate recomputes plan coverage on the final head"
+assert_contains "$hm568" "if: steps.binding.outputs.bound == 'true' && !inputs.dry-run" "coverage is rechecked only for a bound verdict, never in dry-run"
+assert_contains "$hm568" "(inputs.dry-run || steps.coverage.outputs.coverage != 'partial')" "promotion holds on partial only, so unverifiable still promotes"
+assert_contains "$hm568" "(!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')" "a partial grade marks the issue blocked"
+assert_contains "$hm568" "PLAN_COVERAGE: \${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}" "only a partial grade becomes the refusal reason"
+assert_not_contains "$hm568" "steps.coverage.outputs.coverage == 'complete'" "the human-merge gate never requires complete"
+
+# The self-test stub PR's head SHA must satisfy the gate binding's hex check, or
+# every Layer-2 approve scenario would fail closed (bound=false).
+stub_shas="$(grep -o '"headRefOid":"[^"]*"' "$ROOT/.github/workflows/agent-implement.yml" | sort -u)"
+assert_equals "$(printf '%s\n' "$stub_shas" | grep -c .)" "1" "every stub PR wiring uses the same headRefOid"
+stub_sha="$(printf '%s' "$stub_shas" | sed 's/.*:"\(.*\)"/\1/')"
+stub_bind="$(REVIEW_PR_NUMBER=9999 GATE_PR_NUMBER=9999 GATE_FOUND=true CLAIMED_HEAD_SHA="$stub_sha" GATE_HEAD_SHA="$stub_sha" \
+  bash "$ROOT/scripts/check-verdict-binding.sh")"
+assert_contains "$stub_bind" "bound=true" "the stub head SHA binds in the gate (hex, #535)"
 
 section "agent-implement.test.yml — caller permissions cover the callee (#435)"
 
@@ -4905,7 +5350,11 @@ d = yaml.safe_load(open(sys.argv[1]))
 need = {}
 for job in d["jobs"].values():
     for k, v in (job.get("permissions") or {}).items():
-        need[k] = v
+        # The strongest level any job asks for wins, not the last one (#535:
+        # a read-only gate job after write jobs must not lower the union).
+        rank = {"none": 0, "read": 1, "write": 2}
+        if k not in need or rank.get(v, 0) > rank.get(need[k], 0):
+            need[k] = v
 print("\n".join(f"{k}: {v}" for k, v in sorted(need.items())))
 ' "$1"
 }
@@ -4993,6 +5442,41 @@ for o in outcome cost-usd num-turns failure-class retry-decision; do
   assert_contains "$(cat "$WF535")" "value: \${{ jobs.implement_gate.outputs.$o }}" "workflow output $o comes from the gate"
 done
 
+section "agent timeout wiring (#567)"
+wf567="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf567" "printf 'started-at=%s\n' \"\$(date +%s)\" >> \"\$GITHUB_OUTPUT\"" \
+  "the pre-agent marker records the start time"
+# shellcheck disable=SC2016  # literal GitHub Actions expressions, not shell
+{
+assert_contains "$wf567" 'agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}' \
+  "the start time is an implement output"
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-agent-timeout.sh' \
+  "the gate runs the timeout detector"
+assert_contains "$gate535" 'AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}' \
+  "the detector gets the start time through env"
+assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}' \
+  "the detector gets the cap through env"
+assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
+  "the PR lookup also runs on a timeout"
+}
+
+# Order, not just presence: the start marker must precede every agent step, and
+# the detector must sit between the import and the classifier. A reordering
+# keeps every assertion above green and silently breaks the feature.
+# first_line <text> <ERE> → line number of the first match (0 if none)
+first_line() { printf '%s\n' "$1" | grep -nEm1 -- "$2" | cut -d: -f1 | grep . || echo 0; }
+impl567="$(awk '/^  implement:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
+reached567="$(first_line "$impl567" 'id: agent_reached')"
+code567="$(first_line "$impl567" '- name: Run Claude Code')"
+sdk567="$(first_line "$impl567" '- name: Run Claude Agent SDK')"
+assert_equals "$(( reached567 > 0 && code567 > 0 && sdk567 > 0 && reached567 < code567 && reached567 < sdk567 ? 1 : 0 ))" "1" \
+  "implement: agent_reached precedes Run Claude Code and Run Claude Agent SDK"
+result567="$(first_line "$gate535" 'id: result$')"
+timeout567="$(first_line "$gate535" 'id: agent_timeout')"
+classify567="$(first_line "$gate535" 'id: classify_failure')"
+assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
+  "implement_gate: result, then agent_timeout, then classify_failure"
+
 section "azdo enrichment write-back — the command sections match the library"
 
 AZDO_LIB="$ROOT/scripts/lib/azdo.sh"
@@ -5017,6 +5501,14 @@ done
 
 assert_equals "$(grep -cm1 'ADR-017' "$ROOT/docs/DECISIONS.md" || true)" "1" \
   "the divergence is recorded as an ADR"
+
+# The "pipeline is GitHub-only" claim went stale with the ADR-017 amendment (#573, #616).
+for f in new.md route.md work.md enrich.md queue.md; do
+  assert_equals "$(grep -cE 'GitHub-only \(ADR-017\)|no pipeline dispatch on this forge|nothing on this forge dispatches|nothing here picks the item up|There is no .ai-implement. here|the pipeline is GitHub-only' "$ROOT/commands/$f" || true)" "0" \
+    "$f no longer says the pipeline is GitHub-only on Azure DevOps"
+  assert_equals "$([[ "$(grep -c 'ADR-017' "$ROOT/commands/$f")" -ge 1 ]] && echo yes || echo no)" "yes" \
+    "$f still cites ADR-017"
+done
 
 # --- summary ----------------------------------------------------------------
 
