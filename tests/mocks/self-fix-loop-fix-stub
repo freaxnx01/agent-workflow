@@ -12,3 +12,10 @@ if [[ "${FIX_FAIL:-0}" == "1" ]]; then
   exit 1
 fi
 printf 'pr=%s iteration=%s agent=%s model=%s\n' "$1" "${ITERATION:-}" "${AGENT:-}" "${MODEL:-}" >> "$FIX_LOG"
+# $FIX_PUSHED_SHA, when set, is reported as the commit this fix pushed (#738).
+# A per-iteration $FIX_PUSHED_SHA_<n> wins, so a test can give each iteration
+# its own commit. Unset → nothing written, mimicking a fix that reports no SHA.
+if [[ -n "${SELF_FIX_SHA_FILE:-}" && -n "${FIX_PUSHED_SHA:-}" ]]; then
+  per_iter="FIX_PUSHED_SHA_${ITERATION:-1}"
+  printf '%s\n' "${!per_iter:-$FIX_PUSHED_SHA}" > "$SELF_FIX_SHA_FILE"
+fi

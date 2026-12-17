@@ -43,6 +43,10 @@
 #                     Default: github-actions[bot]@users.noreply.github.com.
 #   SKIP_PUSH         "1" to skip `git push` (Layer-1 tests assert the
 #                     local commit instead of a network push).
+#   SELF_FIX_SHA_FILE File that receives the pushed commit SHA after a
+#                     successful push. Not written with SKIP_PUSH=1, because
+#                     HEAD is then not the pushed commit. Used by
+#                     self-fix-loop.sh as the SHA to re-review (#738).
 #   SKIP_COMMIT       "1" to skip the "agent made no changes" check and the
 #                     commit: the caller owns both. Used by the Azure DevOps
 #                     pipeline path, where the agent commits inside the user
@@ -171,6 +175,9 @@ fi
 
 if [[ "${SKIP_PUSH:-0}" != "1" ]]; then
   ( cd "$WORK_DIR" && git push --quiet origin "HEAD:$HEAD_REF" )
+  if [[ -n "${SELF_FIX_SHA_FILE:-}" ]]; then
+    ( cd "$WORK_DIR" && git rev-parse HEAD ) > "$SELF_FIX_SHA_FILE"
+  fi
 fi
 
 printf 'fixed=true\n'
