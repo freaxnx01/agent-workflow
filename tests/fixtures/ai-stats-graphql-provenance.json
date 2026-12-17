@@ -1,0 +1,99 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "pageInfo": { "hasNextPage": false, "endCursor": null },
+        "nodes": [
+          {
+            "number": 301,
+            "title": "manual dispatch — review label applied 5s later, interactive full plan",
+            "state": "CLOSED",
+            "body": "The original description.\n\n## Implementation Plan\n<!-- enriched-by: interactive; mode: full -->\n\n### Task 1: do the thing\n",
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } },
+              { "createdAt": "2026-11-01T10:00:05Z", "label": { "name": "ai-review-human-merge" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [
+              { "createdAt": "2026-11-01T09:59:58Z",
+                "body": "🚀 Dispatched to `ai-implement` by /gh:implement (manual).\n\n<!-- dispatched-by: manual -->" }
+            ] }
+          },
+          {
+            "number": 302,
+            "title": "autopilot redispatch — the review label is already on at the second dispatch",
+            "state": "OPEN",
+            "body": "Description.\n\n## Implementation Plan\n<!-- enriched-by: autopilot; mode: quick -->\n\n### Task 1\n",
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:02Z", "label": { "name": "ai-implement" } },
+              { "createdAt": "2026-11-01T10:00:02Z", "label": { "name": "ai-review-ai-merge" } },
+              { "createdAt": "2026-11-01T12:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:00Z",
+                "body": "🚀 Dispatched to `ai-implement` by autopilot.\n\n<!-- dispatched-by: autopilot -->" },
+              { "createdAt": "2026-11-01T11:59:59Z",
+                "body": "🚀 Dispatched to `ai-implement` by autopilot.\n\n<!-- dispatched-by: autopilot -->" }
+            ] }
+          },
+          {
+            "number": 303,
+            "title": "no review label, no marker, no plan — none and unknown",
+            "state": "OPEN",
+            "body": "no plan here",
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 304,
+            "title": "both review labels — human-merge wins; the marker is an orphan",
+            "state": "OPEN",
+            "body": "",
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T09:00:00Z", "label": { "name": "ai-review-ai-merge" } },
+              { "createdAt": "2026-11-01T09:00:01Z", "label": { "name": "ai-review-human-merge" } },
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [
+              { "createdAt": "2026-11-01T08:00:00Z",
+                "body": "🚀 Dispatched to `ai-implement` by bridge.\n\n<!-- dispatched-by: bridge -->" }
+            ] }
+          },
+          {
+            "number": 305,
+            "title": "the review label is removed between dispatches; marker value off the set",
+            "state": "OPEN",
+            "body": "<!-- enriched-by: autopilot; mode: quick -->\n\nDescription above any heading.\n\n## Implementation Plan\n\n### Task 1\n",
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T09:00:00Z", "label": { "name": "ai-review-ai-merge" } },
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } },
+              { "createdAt": "2026-11-01T12:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [
+              { "createdAt": "2026-11-01T11:00:00Z", "label": { "name": "ai-review-ai-merge" } }
+            ] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [
+              { "createdAt": "2026-11-01T09:59:59Z",
+                "body": "🚀 Dispatched to `ai-implement` by something.\n\n<!-- dispatched-by: robot -->" }
+            ] }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -106,6 +106,37 @@ assert_eq "$(grade_of "$SHAPED_GRADED" 201)" "A" \
 assert_eq "$(grade_of "$SHAPED_GRADED" 203)" "F" \
   "a genuinely unshipped issue still grades F — the guard is not weakened"
 
+# --- shaping: the raw provenance inputs (#843) -------------------------------
+#
+# shape_program only COLLECTS these; grade_program derives lane/source from
+# them in the next section. Splitting it that way is what lets a --from dump
+# and these fixtures exercise the derivation with no network.
+
+section "shaping — provenance inputs (#843)"
+
+PROV_FIXTURE="$ROOT/tests/fixtures/ai-stats-graphql-provenance.json"
+PROV="$(jq -rs --arg repo "acme/alpha" "$(shape_program)" "$PROV_FIXTURE" | jq -s '.')"
+
+field_of() {
+  jq -c --argjson n "$1" ".[] | select(.issue == \$n) | $2" <<< "$PROV"
+}
+
+assert_eq "$(field_of 301 '.enrichment')" '{"source":"interactive","mode":"full"}' \
+  "the enriched-by line under ## Implementation Plan is read"
+assert_eq "$(field_of 303 '.enrichment')" '{"source":"unknown","mode":"unknown"}' \
+  "no marker reads unknown"
+assert_eq "$(field_of 305 '.enrichment')" '{"source":"unknown","mode":"unknown"}' \
+  "a marker above the plan heading does not count"
+assert_eq "$(field_of 302 '[.dispatch_markers[].source]')" '["autopilot","autopilot"]' \
+  "dispatched-by markers are collected from comments"
+assert_eq "$(field_of 305 '[.dispatch_markers[].source]')" '["unknown"]' \
+  "a marker value outside the set reads unknown"
+assert_eq "$(field_of 305 '[.review_events[] | "\(.label):\(.added)"]')" \
+  '["ai-review-ai-merge:true","ai-review-ai-merge:false"]' \
+  "review label adds and removes are merged in time order"
+assert_eq "$(field_of 301 '[.review_events[].label]')" '["ai-review-human-merge"]' \
+  "ai-implement is not a review event"
+
 # --- grading ----------------------------------------------------------------
 
 section "grading"
@@ -227,6 +258,16 @@ bash "$SCRIPT" --from /nonexistent.json >/dev/null 2>&1; rc_missing=$?
 set -e
 assert_eq "$rc_unknown" "2" "unknown option exits 2"
 assert_eq "$rc_missing" "2" "unreadable --from file exits 2"
+
+# --help prints this file's own header. A hardcoded line range silently
+# truncates the moment the header grows, which is exactly what adding the
+# provenance notes did (#843) — pin both edges of the documented set instead.
+HELP="$(bash "$SCRIPT" --help)"
+assert_contains "$HELP" "--since <spec>"   "--help documents the options"
+assert_contains "$HELP" "4  no repo could be determined" \
+  "--help reaches the last exit code (range not truncated)"
+assert_not_contains "$HELP" "set -euo pipefail" \
+  "--help stops at the header (no code leaked)"
 
 # --- summary ----------------------------------------------------------------
 

@@ -18,6 +18,19 @@
 #   closedByPullRequestsReferences     catches an issue closed by hand that a merged
 #                                      PR still points at.
 #
+# Three further raw inputs carry dispatch provenance (#843). They are collected
+# here and derived into lane / source / enrichment_source in grade_program, so a
+# `--from` dump and the fixtures exercise the derivation without the network:
+#
+#   review_events     review-label Labeled/Unlabeled history → the dispatch LANE
+#   dispatch_markers  `<!-- dispatched-by: … -->` comments    → WHO dispatched
+#   enrichment        `<!-- enriched-by: …; mode: … -->` under the issue body's
+#                     `## Implementation Plan`                → HOW the plan was made
+#
+# Comments are read `last:100`, not `first:60`: each dispatch now adds a marker
+# comment, which on a churned issue would push the run reports out of a
+# first-60 window — and the newest comments are the ones this report needs.
+#
 # The ClosedEvent selection is aliased and queried separately with `last:`, not
 # folded into the LABELED_EVENT window: a ClosedEvent is late in an issue's
 # timeline, so sharing a `first:100` page with label events would let a heavily
@@ -85,7 +98,10 @@ parse_args() {
         (( EXCLUDES_CLEARED )) || { EXCLUDES=(); EXCLUDES_CLEARED=1; }
         EXCLUDES+=("$2"); shift 2 ;;
       --no-exclude) EXCLUDES=(); EXCLUDES_CLEARED=1; shift ;;
-      -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      # The whole header, stopping at the first line that is not a comment. A
+      # hardcoded line range silently truncated the options list the moment the
+      # header grew (#843).
+      -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
       *) die "unknown option: $1" ;;
     esac
   done
@@ -149,11 +165,12 @@ query(\$endCursor:String){
   repository(owner:"$1",name:"$2"){
     issues(first:25, after:\$endCursor){
       pageInfo{hasNextPage endCursor}
-      nodes{ number title state
+      nodes{ number title state body
         timelineItems(first:100, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
+        unlabeledEvents: timelineItems(first:100, itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt label{name}}}}
         closedEvents: timelineItems(last:10, itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged}}}}}
         closedByPullRequestsReferences(first:10, includeClosedPrs:true){nodes{number merged}}
-        comments(first:60){nodes{createdAt body}}
+        comments(last:100){nodes{createdAt body}}
       }
     }
   }
@@ -165,7 +182,8 @@ EOF
 # Kept as a jq program so the same shaping is testable from a fixture.
 shape_program() {
   cat <<'EOF'
-[.[].data.repository.issues.nodes] | flatten | .[] | . as $i
+["ai-review-human-merge","ai-pre-preview","ai-review-ai-merge","ai-auto-review"] as $review
+| [.[].data.repository.issues.nodes] | flatten | .[] | . as $i
 | { repo: $repo,
     issue: $i.number,
     title: $i.title,
@@ -189,7 +207,24 @@ shape_program() {
                 model: ((.body | capture("\\*\\*Model:\\*\\* (?<m>[^ \n]+)").m) // "unknown"),
                 turns: ((.body | capture("Turns:\\*\\* (?<t>[0-9]+)").t | tonumber) // 0),
                 cost:  ((.body | capture("Cost:\\*\\* \\$(?<c>[0-9.]+)").c | tonumber) // 0),
-                plan:  ((.body | capture("\\*\\*Plan:\\*\\* (?<p>[^ \n]+)").p) // "unknown") } ] }
+                plan:  ((.body | capture("\\*\\*Plan:\\*\\* (?<p>[^ \n]+)").p) // "unknown") } ],
+    review_events: ( [ $i.timelineItems.nodes[]
+                       | select(.label.name | IN($review[]))
+                       | {at: .createdAt, label: .label.name, added: true} ]
+                   + [ ($i.unlabeledEvents.nodes // [])[]
+                       | select(.label.name | IN($review[]))
+                       | {at: .createdAt, label: .label.name, added: false} ]
+                   | sort_by(.at) ),
+    dispatch_markers: [ $i.comments.nodes[]
+                        | .createdAt as $at
+                        | (.body | capture("<!--\\s*dispatched-by:\\s*(?<s>[a-z-]+)\\s*-->").s) as $s
+                        | {at: $at,
+                           source: (if $s | IN("manual","autopilot","bridge") then $s else "unknown" end)} ],
+    enrichment: ( ((($i.body // "")
+                    | capture("## Implementation Plan[\\s\\S]*?<!--\\s*enriched-by:\\s*(?<source>[a-z-]+)\\s*;\\s*mode:\\s*(?<mode>[a-z-]+)\\s*-->"))
+                   // {source: "unknown", mode: "unknown"})
+                  | {source: (if .source | IN("autopilot","headless","interactive") then .source else "unknown" end),
+                     mode:   (if .mode   | IN("quick","full") then .mode else "unknown" end) } ) }
 | select(.dispatches | length > 0)
 EOF
 }
