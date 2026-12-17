@@ -206,12 +206,12 @@ classify_result_text() {
     '{type:"result",subtype:"error_during_execution",is_error:true,duration_ms:0,
       num_turns:$turns,total_cost_usd:0,session_id:"s",result:$text,
       usage:{input_tokens:0,output_tokens:0,cache_creation_input_tokens:0,cache_read_input_tokens:0}}' > "$tmp"
-  out="$(RESULT_FILE="$tmp" bash "$CLASSIFY_FAIL")"
+  out="$(RESULT_FILE="$tmp" bash "$CLASSIFY_FAIL" | sed -n '/^class=/p')"
   rm -f "$tmp"
   printf '%s' "$out"
 }
 
-assert_equals "$(RESULT_FILE="$FIXTURES/result-opencode-model-not-found.json" bash "$CLASSIFY_FAIL")" \
+assert_equals "$(RESULT_FILE="$FIXTURES/result-opencode-model-not-found.json" bash "$CLASSIFY_FAIL" | sed -n '/^class=/p')" \
   'class=model_not_found' "preflight result fixture → model_not_found"
 
 assert_equals "$(classify_result_text 0 'Model not found: openrouter/z-ai/glm-5.3. Did you mean: z-ai/glm-4-32b, z-ai/glm-4.5, z-ai/glm-4.5-air?')" \
@@ -241,14 +241,14 @@ env PATH="$MOCKS:$PATH" CURL_MOCK_FIXTURE="$FIXTURES/openrouter-models.json" \
   OUTPUT_FILE="$chain_out" MODEL=z-ai/glm-5.33 bash "$ROOT/scripts/check-opencode-model.sh" >/dev/null 2>&1 || true
 EXECUTION_FILE="$chain_out" MODEL=z-ai/glm-5.33 bash "$ADAPT_OC" > "$chain_result"
 assert_equals "$(jq -r '.num_turns' "$chain_result")" "0" "preflight event → adapter → 0 turns"
-assert_equals "$(RESULT_FILE="$chain_result" bash "$CLASSIFY_FAIL")" 'class=model_not_found' \
+assert_equals "$(RESULT_FILE="$chain_result" bash "$CLASSIFY_FAIL" | sed -n '/^class=/p')" 'class=model_not_found' \
   "preflight event → adapter → classifier → model_not_found"
 rm -f "$chain_out" "$chain_result"
 
 # The #164 missing-key preflight must keep its own class.
 missing_key="$(mktemp --suffix=.json)"
 EXECUTION_FILE="$FIXTURES/opencode-missing-key.json" MODEL=z-ai/glm-5.3 bash "$ADAPT_OC" > "$missing_key"
-assert_equals "$(RESULT_FILE="$missing_key" bash "$CLASSIFY_FAIL")" 'class=api_auth' \
+assert_equals "$(RESULT_FILE="$missing_key" bash "$CLASSIFY_FAIL" | sed -n '/^class=/p')" 'class=api_auth' \
   "missing OPENROUTER_API_KEY → still api_auth"
 rm -f "$missing_key"
 
@@ -358,8 +358,16 @@ assert_contains "$wf" 'The run report on the issue names the cause and the fix.'
   "  → it points at the report, which distinguishes them"
 assert_contains "$wf" 'the model-not-found alert (#518)' \
   "the NTFY_TOKEN description names both pushes"
-assert_contains "$wf" "contains(fromJSON('[\"out_of_credits\"]'), steps.classify_failure.outputs.class)" \
-  "the pause list is still out_of_credits only"
+# The alarm gate reads the classifier's own pause output (#797), so what keeps
+# model_not_found out of it is pause-reasons.sh having no row for it — asserted
+# directly below, plus the retry-policy and classifier tests.
+assert_contains "$wf" "steps.classify_failure.outputs.pause == 'true'" \
+  "the pause gate is the classifier's pause output, not a hard-coded list"
+if (source "$ROOT/scripts/lib/pause-reasons.sh"; is_pause_class model_not_found); then
+  fail "model_not_found is still not a pause class" "pause-reasons.sh grew a row for it"
+else
+  pass "model_not_found is still not a pause class"
+fi
 assert_contains "$wf" 'opencode_model_not_found)' "the stub knows the model_not_found fixture"
 assert_not_contains "$wf" "#518's second" "the stale 'second pause reason' note is gone"
 assert_not_contains "$(cat "$ROOT/scripts/lib/pause-reasons.sh")" 'model_unavailable' \

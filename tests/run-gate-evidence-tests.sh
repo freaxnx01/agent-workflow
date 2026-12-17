@@ -104,7 +104,7 @@ assert_eq "huge unknown string fields → still a result" "result" "$(printf '%s
 n="$(bytes "$rj")"
 if (( n < 65536 )); then pass "huge unknown string fields → under 64 KiB ($n B)"; else fail "huge unknown string fields → under 64 KiB" "$n bytes"; fi
 assert_eq "a bounded rate limit still classifies" "class=rate_limit" \
-  "$(printf '%s' "$rj" > "$T/rl.json"; RESULT_FILE="$T/rl.json" bash "$ROOT/scripts/classify-failure.sh" | tail -1)"
+  "$(printf '%s' "$rj" > "$T/rl.json"; RESULT_FILE="$T/rl.json" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')"
 # Bytes, not characters: MAX_ARG_STRLEN is a byte limit, and a 4-byte UTF-8
 # character counts once in ${#var} under a UTF-8 locale.
 jq -n '[range(20000) | "\ud83d\ude00"] | join("")' > "$T/emoji.json"
@@ -213,7 +213,7 @@ for bad in '' '{not json' '[]' '{"type":"assistant","is_error":false}' '{"type":
   assert_eq "synthetic result is an error for: ${bad:-<empty>}" "true error_invalid_evidence" \
     "$(jq -r '"\(.is_error) \(.subtype)"' "$rf")"
   assert_eq "classifies as bug for: ${bad:-<empty>}" "class=bug" \
-    "$(RESULT_FILE="$rf" bash "$ROOT/scripts/classify-failure.sh" | tail -1)"
+    "$(RESULT_FILE="$rf" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')"
 done
 out="$(imp imp-missing - "$AGG")"
 assert_eq "missing RESULT_JSON_FILE → valid=false" "false" "$(field "$out" valid)"
@@ -303,23 +303,23 @@ section "import: every real result shape stays valid and classifies the same (#5
 for f in "$FIX"/result-*.json; do
   out="$(imp "imp-fix-$(basename "$f")" "$(jq -c . "$f")" -)"
   assert_eq "$(basename "$f") → valid=true" "true" "$(field "$out" valid)"
-  assert_eq "$(basename "$f") → same class" "$(RESULT_FILE="$f" bash "$ROOT/scripts/classify-failure.sh" | tail -1)" \
-    "$(RESULT_FILE="$(field "$out" result-file)" bash "$ROOT/scripts/classify-failure.sh" | tail -1)"
+  assert_eq "$(basename "$f") → same class" "$(RESULT_FILE="$f" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')" \
+    "$(RESULT_FILE="$(field "$out" result-file)" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')"
 done
 for f in "$FIX"/opencode-*.json; do
   EXECUTION_FILE="$f" MODEL=x/y bash "$ROOT/scripts/adapt-opencode-result.sh" > "$T/adapted.json"
   out="$(imp "imp-adapt-$(basename "$f")" "$(jq -c . "$T/adapted.json")" -)"
   assert_eq "adapter output for $(basename "$f") → valid=true" "true" "$(field "$out" valid)"
   assert_eq "adapter output for $(basename "$f") → same class" \
-    "$(RESULT_FILE="$T/adapted.json" bash "$ROOT/scripts/classify-failure.sh" | tail -1)" \
-    "$(RESULT_FILE="$(field "$out" result-file)" bash "$ROOT/scripts/classify-failure.sh" | tail -1)"
+    "$(RESULT_FILE="$T/adapted.json" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')" \
+    "$(RESULT_FILE="$(field "$out" result-file)" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')"
 done
 
 section "export → import end to end"
 ex="$(RESULT_FILE="$FIX/result-opencode-rate-limit.json" bash "$EXPORT")"
 out="$(imp imp4 "$(field "$ex" result-json)" "$(field "$ex" execution-usage)")"
 assert_eq "a rate limit survives the hand-over" "class=rate_limit" \
-  "$(RESULT_FILE="$(field "$out" result-file)" bash "$ROOT/scripts/classify-failure.sh" | tail -1)"
+  "$(RESULT_FILE="$(field "$out" result-file)" bash "$ROOT/scripts/classify-failure.sh" | sed -n '/^class=/p')"
 ex="$(RESULT_FILE="$FIX/result-success-cheap.json" EXECUTION_FILE="$T/claude-1000.ndjson" bash "$EXPORT")"
 out="$(imp imp5 "$(field "$ex" result-json)" "$(field "$ex" execution-usage)")"
 assert_eq "a 1000-event aggregate survives the hand-over" "$(field "$ex" execution-usage)" \

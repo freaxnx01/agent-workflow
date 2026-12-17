@@ -306,6 +306,101 @@ out="$(env PATH="$MOCKS:$PATH" RESULT_FILE="$f" "${KEY_EXHAUSTED[@]}" \
 assert_equals "$out" api_auth "APIError without a URL -> classified by text, no pause"
 rm -f "$f"
 
+# --- Task 1: classify claude_billing (#797) ---------------------------------
+
+section "classify-failure — claude_billing (#797)"
+
+# classify_json <result json> -> the class classify-failure.sh assigns to a run
+# whose result.json is that document. Same shape as classify_text, but the
+# caller owns every field: claude_billing is keyed on structural fields
+# (terminal_reason, api_error_status) the text helpers cannot set.
+classify_json() {
+  local f out
+  f="$(mktemp)"
+  printf '%s' "$1" > "$f"
+  out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$f" \
+    bash "$ROOT/scripts/classify-failure.sh" | sed -n 's/^class=//p')"
+  rm -f "$f"
+  printf '%s' "$out"
+}
+
+# classify_pause <result json> -> the `pause=` line the classifier emits for it.
+classify_pause() {
+  local f out
+  f="$(mktemp)"
+  printf '%s' "$1" > "$f"
+  out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$f" \
+    bash "$ROOT/scripts/classify-failure.sh" | sed -n 's/^pause=//p')"
+  rm -f "$f"
+  printf '%s' "$out"
+}
+
+# The two measured shapes: an API key whose spend limit is reached (400, one
+# turn, $0) and a subscription that hits its monthly spend limit mid-run (429).
+BILLING_APIKEY="$(cat "$FIXTURES/result-claude-billing-apikey.json")"
+BILLING_SUBSCRIPTION="$(cat "$FIXTURES/result-claude-billing-subscription.json")"
+
+assert_equals "$(classify_json "$BILLING_APIKEY")" \
+  claude_billing "api-key spend limit -> claude_billing"
+assert_equals "$(classify_json "$BILLING_SUBSCRIPTION")" \
+  claude_billing "subscription spend limit -> claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":400,"result":"Your credit balance is too low to access the Anthropic API."}')" \
+  claude_billing "credit balance too low -> claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":429,"result":"Claude AI usage limit reached|1765000000"}')" \
+  claude_billing "5-hour usage limit -> claude_billing"
+
+# A plain rate limit carries the same structural fields and must stay retryable.
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":429,"result":"API Error: 429 rate limit exceeded"}')" \
+  rate_limit "plain Claude 429 stays rate_limit"
+
+# Security: billing words an issue body or a tool output can carry do not pause
+# a repo — the structural gate is what no message text can forge (#521).
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":3,"result":"You have reached your specified API usage limits"}')" \
+  bug "billing text without terminal_reason is not claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":500,"result":"spend limit"}')" \
+  bug "billing text with a 500 is not claude_billing"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":3,"terminal_reason":"api_error","api_error_status":402,"api_error_host":"openrouter.ai","result":"usage limits"}')" \
+  rate_limit "openrouter host never claude_billing"
+assert_equals "$(classify_json '{"is_error":false,"subtype":"success","result":"Documented the spend limit handling."}')" \
+  success "success with billing words stays success"
+
+# The pause output: true exactly for a pause class.
+assert_equals "$(classify_pause "$BILLING_APIKEY")" \
+  true "claude_billing -> pause=true"
+assert_equals "$(classify_pause '{"is_error":true,"subtype":"success","terminal_reason":"api_error","api_error_status":429,"result":"API Error: 429 rate limit exceeded"}')" \
+  false "rate_limit -> pause=false"
+assert_equals "$(classify_pause '{"is_error":false,"subtype":"success","result":"Documented the spend limit handling."}')" \
+  false "success -> pause=false"
+
+# The contract the workflow actually consumes is the GITHUB_OUTPUT file, not
+# stdout: `Raise pipeline alarm` gates on steps.classify_failure.outputs.pause.
+step_out="$(mktemp)"
+result_f="$(mktemp)"
+printf '%s' "$BILLING_SUBSCRIPTION" > "$result_f"
+env -u OPENROUTER_API_KEY RESULT_FILE="$result_f" GITHUB_OUTPUT="$step_out" \
+  bash "$ROOT/scripts/classify-failure.sh" >/dev/null
+assert_contains "$(cat "$step_out")" 'class=claude_billing' "GITHUB_OUTPUT carries the class"
+assert_contains "$(cat "$step_out")" 'pause=true' "GITHUB_OUTPUT carries pause=true"
+rm -f "$step_out" "$result_f"
+
+section "agent-implement.yml — the pause gate reads the classifier's pause output"
+
+# #797: the gate was a hard-coded '["out_of_credits"]' list. Reading the
+# classifier's own output is what makes a new row in pause-reasons.sh enough.
+wf_text="$(cat "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$wf_text" "if: always() && steps.classify_failure.outputs.pause == 'true'" \
+  "the alarm step gates on the pause output"
+assert_not_contains "$wf_text" "contains(fromJSON('[\"out_of_credits\"]')" \
+  "the hard-coded pause list is gone"
+# shellcheck disable=SC2016  # a literal GitHub expression, not expansion
+assert_contains "$wf_text" 'FAILURE_PAUSES: ${{ steps.classify_failure.outputs.pause }}' \
+  "the job annotation reads the same output"
+# shellcheck disable=SC2016  # the workflow's own shell line, quoted verbatim
+assert_contains "$wf_text" '[[ "$FAILURE_PAUSES" == "true" ]]' \
+  "  → and branches on it instead of naming out_of_credits"
+assert_contains "$wf_text" 'claude_billing | model_not_found' \
+  "the failure-class output description lists claude_billing"
+
 section "agent-implement.yml — the classifier gets the budget key"
 
 classify_step="$(awk '/- name: Classify failure/{f=1} /- name: Raise pipeline alarm/{f=0} f' \
@@ -340,6 +435,16 @@ if [[ -r "$pr_lib" ]]; then
   assert_equals "$(pause_reason_for_class out_of_credits)" out_of_credits "reason id for the class"
   assert_contains "$(pause_title out_of_credits)" 'credits' "alarm title names credits"
   assert_contains "$(pause_hint out_of_credits)" 'https://openrouter.ai/settings/keys' "hint links key settings"
+  if is_pause_class claude_billing; then
+    pass "claude_billing is a pause class"
+  else
+    fail "claude_billing is a pause class"
+  fi
+  assert_equals "$(pause_reason_for_class claude_billing)" claude_billing "reason id for claude_billing"
+  assert_equals "$(pause_title claude_billing)" \
+    'Claude API spend limit / usage limit reached' "claude_billing alarm title"
+  assert_contains "$(pause_hint claude_billing)" 'https://claude.ai/admin-settings/usage' \
+    "claude_billing hint links the usage settings"
 else
   fail "scripts/lib/pause-reasons.sh exists" "not found"
 fi
@@ -351,6 +456,12 @@ out="$(CLASS=out_of_credits ATTEMPT=1 ISSUE_NUMBER=1 REPO=o/r DRY_RUN=1 \
 assert_contains "$out" 'decision=stop'   "out_of_credits -> stop"
 assert_contains "$out" 'delay-seconds=0' "out_of_credits -> no delay"
 assert_not_contains "$out" 'unknown CLASS' "out_of_credits is a known class"
+
+out="$(CLASS=claude_billing ATTEMPT=1 ISSUE_NUMBER=1 REPO=o/r DRY_RUN=1 \
+  bash "$ROOT/scripts/retry-dispatch.sh" 2>&1)"
+assert_contains "$out" 'decision=stop'   "claude_billing -> stop"
+assert_contains "$out" 'delay-seconds=0' "claude_billing -> no delay"
+assert_not_contains "$out" 'unknown CLASS' "claude_billing is a known class"
 
 # --- Task 2: a paused run is not an attempt --------------------------------
 
@@ -375,6 +486,10 @@ assert_contains "$out" 'LABELS: '                "pause class -> label list stil
 assert_contains "$out" 'paused:'                 "pause class -> outcome says paused"
 assert_contains "$out" 'credits'                 "pause class -> outcome names the reason"
 assert_contains "$out" '**Turns:**'              "pause class -> metrics kept for the cap regexes"
+
+out="$(render_report claude_billing)"
+assert_contains "$out" '## ai-implement paused' "claude_billing -> paused heading"
+assert_not_contains "$out" 'ai:failed'          "claude_billing -> no ai:failed label"
 
 out="$(render_report)"
 assert_contains "$out" '## ai-implement run'  "no failure class -> heading unchanged"

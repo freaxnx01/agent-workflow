@@ -15,16 +15,46 @@ not stamp `ai:failed`.
 | Class | Recognised from | Raised by |
 |---|---|---|
 | `out_of_credits` | The provider refuses its own call with HTTP 402 or 403 (status and request host from opencode's `APIError` event — never message text) **and** the budget check confirms it: for a 402 the key limit (`GET /api/v1/key`) or the account balance (`GET /api/v1/credits`) reads exhausted or low (`warn`); for a 403 the key limit reads exhausted | `classify-failure.sh`, or `pipeline-health.yml` when the daily check finds the key already exhausted |
+| `claude_billing` | The run ends with `terminal_reason: api_error` at HTTP 400, 402 or 429 on a call that is **not** the OpenRouter one, **and** the result text names a billing limit (spend limit, usage limit, credit balance too low) | `classify-failure.sh` (#797) |
 
 The table of record is [`scripts/lib/pause-reasons.sh`](../scripts/lib/pause-reasons.sh)
 — one row per reason. Adding a reason is that row plus a branch in
-`classify-failure.sh` and an entry in the implement job's class list.
+`classify-failure.sh`: the implement job's alarm step gates on the classifier's
+own `pause` output (#797), so there is no second list in the workflow to keep in
+sync.
 
 A provider refusal the budget check does **not** confirm (healthy budget,
 unreadable API, no key in the job — and, for a 403, a budget that is only low)
 pauses nothing: a 402 is a `rate_limit` and retries after the delay; a 403 is
 `api_auth` — no retry, operator ping. Only the opencode path can raise
-`out_of_credits`: a Claude result carries no provider request host.
+`out_of_credits`: a Claude result carries no provider request host. A Claude
+run refused for billing pauses as `claude_billing` instead — Anthropic exposes
+no spend endpoint to confirm against, so that class is confirmed by the CLI's
+own `terminal_reason` rather than by a budget read.
+
+A plain Claude 429 carries the same structural fields as the subscription
+billing shape, so the billing text is what separates them: without it the run
+stays `rate_limit` and retries. `classify-failure.sh` emits `pause=true|false`
+alongside `class=`, and both the alarm step and the job annotation in
+`agent-implement.yml` read that output — one source, so they can never disagree
+about whether a run paused the repo.
+
+### `claude_billing` covers limits that reset on their own — deliberately
+
+The text gate matches the 5-hour usage cap (`Claude AI usage limit reached|…`)
+as well as the limits that genuinely need an operator: an API key's spend limit,
+an org's monthly spend limit. That is on purpose, and it is the one way this
+class differs from `out_of_credits`, where the condition cannot clear by itself.
+
+The reason is that a pause is cheaper than the alternative. The cap applies to
+the account, not the run, so every dispatch in the repo hits it until it
+resets — retrying burns turns against a wall for hours. And the pipeline's own
+resume path is already the right shape: closing the alarm re-dispatches every
+queued issue as attempt 1. So an operator who sees the push after the reset
+closes the alarm and the backlog drains; an operator who sees it before it
+resets waits, which is what they would have done anyway. The cost is one issue
+close per cap; the cost of not pausing is the #517 failure mode — every issue in
+the repo graded `bug` for a reason that was never about the issue.
 
 ## What happens on a pause
 
@@ -53,8 +83,11 @@ clears the pause.
 ## How to resume
 
 ```bash
-# 1. Fix the cause: top up credits, or raise the key's monthly limit at
-#    https://openrouter.ai/settings/keys
+# 1. Fix the cause. The alarm issue names it: for out_of_credits, top up
+#    credits or raise the key's monthly limit at
+#    https://openrouter.ai/settings/keys; for claude_billing, raise the limit
+#    (https://claude.ai/admin-settings/usage, or the Anthropic Console limits
+#    page for an API key) or wait for the reset the error names.
 
 # 2. See what is queued behind the pause (writes nothing)
 REPO=<owner>/<repo> DRY_RUN=1 bash scripts/pipeline-resume.sh
@@ -184,6 +217,9 @@ Two rules keep it from steering the pipeline (#521, ADR-019):
   status on the provider's own host, and then the budget's own state: for a
   402 the key limit or account balance exhausted or low, for a 403 the key
   limit exhausted.
+- **Neither can `claude_billing`.** It needs `terminal_reason` and the HTTP
+  status, which only the CLI writes into the result — message text cannot set
+  them, so billing words quoted from an issue body or a tool output stay `bug`.
 
 Both rules guard against **text**. They do not stop the agent itself: it runs
 as the same user as these steps and can write to their input files and
