@@ -1,5 +1,20 @@
 # TODO
 
+## Session 2026-12-17 (context-usage watcher on the business box) — installed, end-to-end push verified; first real reset unobserved
+
+The `context-usage` watcher timer runs on the business box with a local systemd
+drop-in (`context-usage-watch.service.d/business-ntfy.conf`) that points `NTFY_URL`
+at the box's own unauthenticated ntfy, topic `claude-context`, with `NTFY_SECRET=`
+empty (#820 made that possible: Passbolt can't decrypt without a TTY in a timer).
+Test messages reach the Windows ntfy client. Windows Do Not Disturb hid them at first.
+
+- [ ] **Watch the first real auto-reset.** Through 2026-12-17 every run logged
+      `{"reset": [], "stuck": []}`: no session has crossed 400K yet, so `reset.py` has
+      never run unattended and no real "zurückgesetzt" / "Reset nicht möglich" message
+      has been sent. When one arrives, check `journalctl --user -u
+      context-usage-watch.service` and the handoff file it names. If it fails, fix the
+      skill (`skills/context-usage/`).
+
 ## Session 2026-12-09 (Azure DevOps cutover of a work repo) — cutover done; six template/driver gaps to file
 
 A consumer repo was moved from GitHub to Azure DevOps using `docs/AZDO-CUTOVER.md`.
