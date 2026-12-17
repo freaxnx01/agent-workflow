@@ -24,6 +24,7 @@ session, not in a shell.
 | `agent-skills` marketplace + the `sync-ai-instructions` plugin | Required for `/init-repo` | Step 1 of `/init-repo` invokes the `sync-ai-instructions` skill, which is published from a separate repo and is **not** installed by this one. | `/plugin` lists it |
 | `bridge` (Go toolchain) | Optional | The owner's MCP forge abstraction and WebUI. No console command in this repo depends on it. | `go version` |
 | `tea` | Optional — Forgejo only | [`scripts/lib/detect-forge.sh`](../scripts/lib/detect-forge.sh) uses `tea logins list` to recognise a Forgejo host. Not needed on GitHub. | `tea --version` |
+| `az` + `azure-devops` extension | Optional — Azure DevOps only | The Azure DevOps sections of the commands call it; see [Other forges](#other-forges). | `az extension show --name azure-devops` |
 
 Install the `agent-skills` plugin once, from inside Claude Code:
 
@@ -116,6 +117,46 @@ Auto-review and auto-merge, issue chaining, the OpenCode/OpenRouter backend and
 the credit alarm are all opt-in layers on top. Add them once the plain path
 works; each has its own section in [`docs/CONSUMER-SETUP.md`](CONSUMER-SETUP.md).
 
+## Other forges
+
+### Azure DevOps
+
+Supported, with its own pipeline. It applies when the repo's `origin` is on
+`dev.azure.com`, `ssh.dev.azure.com` or `*.visualstudio.com` — the host forms
+[`scripts/lib/detect-forge.sh`](../scripts/lib/detect-forge.sh) matches. The
+forge-agnostic commands (`/new`, `/enrich`, `/issues`, `/prs`, `/triage`,
+`/queue`, `/route`, `/roadmap`, `/parked`, `/milestone`, `/done`, `/work`) then
+run their Azure DevOps section.
+
+**Prerequisites.** The `az` CLI with the `azure-devops` extension
+(`az extension add --name azure-devops`), plus a PAT with *Work Items* read &
+write and *Code* read exported as `AZURE_DEVOPS_EXT_PAT`. An interactive
+`az devops login` alone is not enough — some writes go out as `curl` calls that
+read that variable directly.
+
+**Pipeline.** It runs as an Azure Pipeline on a self-hosted agent you operate.
+Set it up with [`docs/AZDO-PIPELINE-SETUP.md`](AZDO-PIPELINE-SETUP.md); to move
+a repo that runs the GitHub pipeline today, follow
+[`docs/AZDO-CUTOVER.md`](AZDO-CUTOVER.md).
+
+**Differences from the first hour above:**
+
+- No `/agent-workflow-init`, `/gh:implement` or `/gh:review`. Onboarding is the
+  setup runbook, and dispatch is adding the tag `ai-implement` to the work item
+  yourself.
+- `/new` creates a work item without a `needs-enrichment` tag; pick a work-item
+  type the project's process template actually has.
+- `/enrich` inlines the plan into a Markdown-format work item. An older
+  HTML-format item gets the acceptance criteria plus pointers to the committed
+  spec and plan instead (ADR-017, ADR-025 in [`docs/DECISIONS.md`](DECISIONS.md)).
+- Milestones are iterations, and tags are plain ASCII.
+
+### Forgejo
+
+The commands carry Forgejo sections too, but they are wired to the repo owner's
+own instance through `tea`, and there is no Forgejo pipeline — `/enrich` there
+ends with a local `/work`. Treat it as owner-specific (see the table below).
+
 ## Owner-specific — skip these
 
 These exist for the repo owner's own environment. Nothing below is needed to run
@@ -123,7 +164,7 @@ the factory on GitHub.
 
 | Item | Why it doesn't apply |
 |---|---|
-| The **Forgejo** and **Azure DevOps** sections of `/new`, `/enrich`, `/issues`, `/prs`, `/triage`, `/queue`, `/route`, `/roadmap`, `/parked`, `/milestone`, `/done`, `/work` | These commands are forge-agnostic: they call `detect_forge` first and run the matching section. On a GitHub remote the GitHub section runs and the others never do. The commands themselves are *not* owner-specific — only those branches are. |
+| The **Forgejo** sections of `/new`, `/enrich`, `/issues`, `/prs`, `/triage`, `/queue`, `/route`, `/roadmap`, `/parked`, `/milestone`, `/done`, `/work` | These commands are forge-agnostic: they call `detect_forge` first and run the matching section. On a GitHub remote the GitHub section runs and the Forgejo one never does, and the Forgejo branches target the owner's own instance. The commands themselves are *not* owner-specific — only those branches are. |
 | `tea` | The CLI for the owner's self-hosted Forgejo. Only `detect_forge` and the Forgejo branches above use it. |
 | `/factory-advisor` | Reads `docs/ADVISOR-PROMPT.md` and `docs/FACTORY-MAP.md` from a checkout at the fixed path, and works a standing agenda of issues in `freaxnx01/agent-workflow`. It advises on the owner's factory, not yours. |
 | Homelab components in the README diagram — `agent-dev-lxc`, `agent-memory`, `config`, `locutus` | The owner's self-hosted runtime (an LXC container, a pgvector/mem0 memory service, shell provisioning, a Telegram bot). The console and the CI pipeline work without any of them. |
@@ -131,7 +172,6 @@ the factory on GitHub.
 | `bridge` | The owner's forge-abstraction MCP server, REST core, WebUI and TUI. Useful, but no command here requires it. |
 | Self-hosted runner labels (`runner-labels`, `gate-runner-labels`) | Leave them at the default `'["ubuntu-latest"]'`. A self-hosted runner must **never** be attached to a public repo — fork-PR attack surface, non-negotiable per [`docs/DESIGN.md`](DESIGN.md). |
 | Passbolt lookups in `/agent-workflow-init` | The owner's secrets manager. Use `--secret-stdin` on `onboard-consumer.sh` instead, as in step 1 above. |
-| `docs/AZDO-*.md` | Runbooks for the Azure DevOps port of the pipeline, for the owner's work environment. |
 
 ---
 
