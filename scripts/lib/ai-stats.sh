@@ -314,7 +314,7 @@ def events_of($r):
                    else "unknown" end) } ];
 map(
   . as $i
-  | (if $since == "" then .dispatches else [.dispatches[] | select(. >= $since)] end) as $d
+  | (if $since == "" then (.dispatches | sort) else [.dispatches[] | select(. >= $since)] | sort end) as $d
   | select($d | length > 0)
   | (if $since == "" then .runs else [.runs[] | select(.at >= $since)] end) as $r
   | (events_of(.) | if $since == "" then . else map(select(.at >= $since)) end) as $ev

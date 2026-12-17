@@ -196,6 +196,19 @@ assert_eq "$(g 302 '[.dispatched_at,.last_dispatched_at]')" \
   "records carry first and last dispatch timestamps"
 assert_eq "$(g 302 '.dispatches | length')" "2" "dispatches stays a timestamp array"
 
+# A hand-edited or third-party dump may list dispatches out of order. first/last
+# and lane/source must still describe the same (chronologically last) dispatch.
+UNSORTED_FILE="$(mktemp)"
+jq -n '[{repo:"acme/alpha", issue:307, title:"t", state:"OPEN",
+  dispatches:["2026-11-01T12:00:00Z","2026-11-01T10:00:00Z"], shipped_prs:[], runs:[],
+  review_events:[{at:"2026-11-01T11:00:00Z", label:"ai-review-ai-merge", added:true}],
+  label_events_capped:false, dispatch_markers:[], enrichment:{source:"unknown",mode:"unknown"}}]' > "$UNSORTED_FILE"
+assert_eq "$(bash "$SCRIPT" --from "$UNSORTED_FILE" --json \
+              | jq -c '.[0] | [.dispatched_at, .last_dispatched_at, .lane]')" \
+  '["2026-11-01T10:00:00Z","2026-11-01T12:00:00Z","ai-merge"]' \
+  "out-of-order dispatches still yield first/last and a lane from the last one"
+rm -f "$UNSORTED_FILE"
+
 # A dump taken before #843 has none of the raw inputs. It must still grade
 # exactly as it did, with every new field reading unknown — never guessed.
 OLD="$(bash "$SCRIPT" --from "$FIXTURE" --json)"
@@ -203,6 +216,80 @@ assert_eq "$(jq -c '.[] | select(.issue == 1) | [.lane,.source,.enrichment_sourc
   '["unknown","unknown","unknown","unknown",1]' \
   "a dump from before #843 grades with every new field unknown"
 assert_eq "$(grade_of "$OLD" 1)" "A" "old dumps still grade as before"
+
+# --- report rendering: the provenance tables (#843) --------------------------
+#
+# The main report fixture predates #843, so every provenance field reads unknown
+# and each table renders one row at most. These render from records that carry
+# real values, and compare whole rows: the section headings are emitted
+# unconditionally, so asserting on them proves nothing about group_rows.
+
+section "report rendering — provenance tables (#843)"
+
+# The data rows of one "## <heading>" table: lines starting "| " after the
+# header + separator, up to the next heading.
+table_rows() {
+  awk -v h="## $2" '
+    $0 == h { on = 1; next }
+    on && /^## / { exit }
+    on && /^\| / && !/^\| (Lane|Source|Enrichment source) \|/ { print }
+  ' <<< "$1"
+}
+
+# 1) the derivation fixture above: five issues, none shipped, all cost 0.
+PROV_FILE="$(mktemp)"
+printf '%s' "$PROV" > "$PROV_FILE"
+PROV_REPORT="$(bash "$SCRIPT" --from "$PROV_FILE" --limit all)"
+rm -f "$PROV_FILE"
+
+assert_eq "$(table_rows "$PROV_REPORT" "By lane")" \
+"| ai-merge | 1 | 0 | 0% | 2 | \$0.00 |
+| human-merge | 2 | 0 | 0% | 1 | \$0.00 |
+| none | 2 | 0 | 0% | 1.5 | \$0.00 |" \
+  "By lane: one row per populated lane, in set order, with correct counts"
+assert_eq "$(table_rows "$PROV_REPORT" "By source")" \
+"| manual | 1 | 0 | 0% | 1 | \$0.00 |
+| autopilot | 1 | 0 | 0% | 2 | \$0.00 |
+| unknown | 3 | 0 | 0% | 1.3 | \$0.00 |" \
+  "By source: populated buckets only — bridge is empty and skipped"
+assert_eq "$(table_rows "$PROV_REPORT" "By enrichment source")" \
+"| autopilot | 1 | 0 | 0% | 2 | \$0.00 |
+| interactive | 1 | 0 | 0% | 1 | \$0.00 |
+| unknown | 3 | 0 | 0% | 1.3 | \$0.00 |" \
+  "By enrichment source: populated buckets only — headless is empty and skipped"
+assert_not_contains "$(table_rows "$PROV_REPORT" "By lane")" "| unknown |" \
+  "By lane: an empty unknown bucket is skipped"
+
+# 2) shipped issues and real costs, to pin the Shipped, Rate and Cost columns.
+MONEY_FILE="$(mktemp)"
+jq -n '
+  def rec($n; $label; $src; $enr; $ships; $disp; $cost): {
+    repo: "acme/alpha", issue: $n, title: "t\($n)", state: "OPEN",
+    dispatches: $disp, shipped_prs: (if $ships then [$n] else [] end),
+    runs: [{at: "2026-11-02T10:05:00Z", ok: $ships, reason: "x", agent: "claude",
+            model: "m", turns: 1, cost: $cost, plan: "enriched"}],
+    review_events: [{at: "2026-11-02T09:00:00Z", label: $label, added: true}],
+    label_events_capped: false,
+    dispatch_markers: [ $disp[] | {at: ., source: $src} ],
+    enrichment: {source: $enr, mode: "full"}};
+  [ rec(401; "ai-review-human-merge"; "manual";    "interactive"; true;  ["2026-11-02T10:00:00Z"]; 1.25),
+    rec(402; "ai-review-human-merge"; "manual";    "interactive"; false; ["2026-11-02T10:00:00Z","2026-11-02T11:00:00Z"]; 2.5),
+    rec(403; "ai-review-ai-merge";    "autopilot"; "autopilot";   true;  ["2026-11-02T10:00:00Z"]; 0.5) ]' > "$MONEY_FILE"
+MONEY_REPORT="$(bash "$SCRIPT" --from "$MONEY_FILE" --limit all)"
+rm -f "$MONEY_FILE"
+
+assert_eq "$(table_rows "$MONEY_REPORT" "By lane")" \
+"| ai-merge | 1 | 1 | 100% | 1 | \$0.50 |
+| human-merge | 2 | 1 | 50% | 1.5 | \$3.75 |" \
+  "By lane: shipped count, rate, mean attempts and summed cost are right"
+assert_eq "$(table_rows "$MONEY_REPORT" "By source")" \
+"| manual | 2 | 1 | 50% | 1.5 | \$3.75 |
+| autopilot | 1 | 1 | 100% | 1 | \$0.50 |" \
+  "By source: manual vs autopilot split with correct sums"
+assert_eq "$(table_rows "$MONEY_REPORT" "By enrichment source")" \
+"| autopilot | 1 | 1 | 100% | 1 | \$0.50 |
+| interactive | 2 | 1 | 50% | 1.5 | \$3.75 |" \
+  "By enrichment source: autopilot vs interactive split with correct sums"
 
 # --- grading ----------------------------------------------------------------
 

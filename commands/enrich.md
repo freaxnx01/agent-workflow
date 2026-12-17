@@ -627,6 +627,11 @@ extra file reads to orient itself. Replace the issue body with:
    <!-- enriched-by: $ENRICHED_BY; mode: $ENRICH_MODE -->
    ```
 
+   Write the **resolved values** (e.g. `interactive` and `full`), never the
+   variable names: the shell variables do not persist to this block, so a
+   copied `$ENRICHED_BY` expands to empty and leaves `enriched-by: ; mode:  `,
+   which `/ai-stats` cannot read and reports as `unknown`.
+
    `/ai-stats` reads it to split ship rate by enrichment source (#843) — an
    autopilot plan from a hand-written one. It is overwritten on re-enrichment
    because the strip cuts the whole section. The marker is **GitHub-only**:
