@@ -1,16 +1,4 @@
-## Resume: pipeline wave 2026-12-17 — fix PR #833, wire PR #836, implement #739
-
-Read `docs/ai-notes/2026-12-17-pipeline-wave-handoff.md` (repo agent-workflow) — it has the state, the owner's decisions and the merge procedure.
-
-**Phase:** dispatch wave mostly landed (#807, #738 merged); three items open with decisions made. Owner said: monitor and merge when approved.
-
-**Next step:** merge PR #833 (fix pushed, head `3777959`) once required checks pass, then push the workflow wiring onto PR #836, then implement #739 from `docs/superpowers/plans/2026-12-07-review-only-rerun.md` with `superpowers:subagent-driven-development`. Review and merge each per the notes.
-
----
-
-## Earlier handoff on this branch (still open, separate topic)
-
-### Earlier resume: role-agents brainstorm (#560), plus the path-scoped rules rollout
+## Resume: role-agents brainstorm (#560), plus the path-scoped rules rollout
 
 Read `docs/ai-notes/2026-11-20-path-scoped-rules-and-role-agents-handoff.md` (repo agent-workflow).
 
@@ -31,3 +19,8 @@ Read `docs/ai-notes/2026-11-20-path-scoped-rules-and-role-agents-handoff.md` (re
 - Then run agent-skills#11 locally.
 - Then dispatch ai-instructions#56 (gated on sync 0.5.0).
 - Then re-sync agwf (plan 4, Task 3).
+
+---
+
+Parked from the 2026-12-17 pipeline wave (done: #833, #836, #841, #844 merged):
+`scripts/lib/agent-cmd-enrich.sh:70` `USAGE_LIMIT_RE` misses "hit your org's monthly spend limit" — not filed yet.
