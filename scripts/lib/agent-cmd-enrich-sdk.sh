@@ -8,6 +8,10 @@
 # plan's monthly API credit covers the Agent SDK but not Claude Code, so this
 # path bills the credit, not the subscription.
 #
+# The prompt carries --autopilot, which tells /enrich to record
+# `enriched-by: autopilot` in the plan section so /ai-stats can tell an
+# auto-enriched plan from a hand-written one (#843).
+#
 # The unit strips ANTHROPIC_API_KEY so CLI sessions never see it. The key comes
 # in as AUTOPILOT_ANTHROPIC_API_KEY (autopilot.env) and is exported as
 # ANTHROPIC_API_KEY for the runner only, with CLAUDE_CODE_OAUTH_TOKEN removed.
@@ -59,7 +63,7 @@ else
   log_dir="$(mktemp -d "${TMPDIR:-/tmp}/agent-workflow-enrich.XXXXXX")"
 fi
 
-prompt="/enrich $issue --quick --headless"
+prompt="/enrich $issue --quick --headless --autopilot"
 if [[ "${ENRICH_ACCEPT_LOW:-0}" == "1" ]]; then
   prompt+=" --accept-low"
 fi
