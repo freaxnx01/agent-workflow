@@ -742,7 +742,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@c0691b9)
+# FILE: agent-workflow/docs/DECISIONS.md (@c4befb3)
 
 # Architecture Decisions
 
@@ -1534,6 +1534,32 @@ wrapper regardless of which agent actually implemented the issue.
   dynamic. `scripts/self-fix-pr.sh` resolves the wrapper via a new `AGENT`
   env; `scripts/lib/agent-cmd-opencode-fix.sh` mirrors the existing Claude
   wrapper for the OpenCode case.
+
+### Addendum — The re-review is stamped with the pushed SHA (2026-12-07)
+
+**Tracking:** [#738](https://github.com/freaxnx01/agent-workflow/issues/738)
+
+The SHA a self-fix re-review is stamped with is the one the fix pushed. The
+fix command reports it through `SELF_FIX_SHA_FILE` — a file, so nothing has
+to parse the fix agent's stdout — and `scripts/self-fix-loop.sh` hands that
+value to `review-pr.sh` as `HEAD_SHA`. It is never an API read-back.
+
+`forge_pr_head_sha` survives only as a bounded confirmation that the forge
+shows that head (`SELF_FIX_HEAD_WAIT_SECONDS`, default 30;
+`SELF_FIX_HEAD_POLL_SECONDS`, default 3), because GitHub updates a PR's head
+and diff asynchronously after a push. Measured on #635: a read taken right
+after the push returned the previous head, so the approving verdict was
+stamped `b6c797c` while the PR's head was already `4b9849f`, and the merge
+gate kept the PR blocked as "review on older commit". The wait exists
+because `review-pr.sh` reads the diff through the same lagging API, so
+reviewing an unconfirmed head would pair the new SHA with the old diff.
+
+A missing or malformed SHA, or a PR that never shows the pushed commit,
+aborts the iteration through the existing `abort_iteration` path — nothing
+is reviewed, the last real verdict (`request_changes`) stands, and the
+loop's `head-sha` output names the pushed commit rather than a stale one.
+
+Source: `docs/superpowers/specs/2026-12-07-self-fix-stale-head-sha-design.md`.
 
 ## ADR-005 — Operator console lives here; user-level vs project-scoped commands (2026-07-12)
 
