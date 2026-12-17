@@ -137,6 +137,42 @@ assert_eq "$(field_of 305 '[.review_events[] | "\(.label):\(.added)"]')" \
 assert_eq "$(field_of 301 '[.review_events[].label]')" '["ai-review-human-merge"]' \
   "ai-implement is not a review event"
 
+# --- derivation: lane, source, enrichment (#843) -----------------------------
+
+section "derivation — lane, source, enrichment (#843)"
+
+PROV_FILE="$(mktemp)"
+printf '%s' "$PROV" > "$PROV_FILE"
+PROV_GRADED="$(bash "$SCRIPT" --from "$PROV_FILE" --json)"
+rm -f "$PROV_FILE"
+
+g() { jq -c --argjson n "$1" ".[] | select(.issue == \$n) | $2" <<< "$PROV_GRADED"; }
+
+assert_eq "$(g 301 '[.lane,.source,.enrichment_source,.enrichment_mode]')" \
+  '["human-merge","manual","interactive","full"]' \
+  "a /gh:implement dispatch: review label added 5s later still counts"
+assert_eq "$(g 302 '[.dispatch_events[] | "\(.lane)/\(.source)"]')" \
+  '["ai-merge/autopilot","ai-merge/autopilot"]' \
+  "a redispatch with the review label already on keeps its lane"
+assert_eq "$(g 303 '[.lane,.source,.enrichment_source]')" '["none","unknown","unknown"]' \
+  "no review label is none; no marker is unknown"
+assert_eq "$(g 304 '[.lane,.source]')" '["human-merge","unknown"]' \
+  "human-merge wins over ai-merge; a marker 2h before the dispatch is an orphan"
+assert_eq "$(g 305 '[.dispatch_events[].lane]')" '["ai-merge","none"]' \
+  "an unlabel between dispatches changes the second dispatch's lane"
+assert_eq "$(g 302 '[.dispatched_at,.last_dispatched_at]')" \
+  '["2026-11-01T10:00:02Z","2026-11-01T12:00:00Z"]' \
+  "records carry first and last dispatch timestamps"
+assert_eq "$(g 302 '.dispatches | length')" "2" "dispatches stays a timestamp array"
+
+# A dump taken before #843 has none of the raw inputs. It must still grade
+# exactly as it did, with every new field reading unknown — never guessed.
+OLD="$(bash "$SCRIPT" --from "$FIXTURE" --json)"
+assert_eq "$(jq -c '.[] | select(.issue == 1) | [.lane,.source,.enrichment_source,.enrichment_mode,(.dispatch_events|length)]' <<< "$OLD")" \
+  '["unknown","unknown","unknown","unknown",1]' \
+  "a dump from before #843 grades with every new field unknown"
+assert_eq "$(grade_of "$OLD" 1)" "A" "old dumps still grade as before"
+
 # --- grading ----------------------------------------------------------------
 
 section "grading"
@@ -194,6 +230,11 @@ assert_not_contains "$REPORT" '$0.4 '           "money never renders a single de
 # --- enrichment correlation -------------------------------------------------
 
 section "enrichment correlation"
+
+assert_contains "$REPORT" "## By lane"              "report has a lane table"
+assert_contains "$REPORT" "## By source"            "report has a source table"
+assert_contains "$REPORT" "## By enrichment source" "report has an enrichment-source table"
+assert_contains "$REPORT" "| unknown |"             "old records land in the unknown rows"
 
 assert_contains "$REPORT" "## By enrichment"  "report has an enrichment section"
 assert_contains "$REPORT" "| enriched |"      "enrichment table lists enriched issues"

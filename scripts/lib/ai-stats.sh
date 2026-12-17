@@ -242,20 +242,70 @@ collect() {
 
 # A–F per issue. Attempts and money are the two things a dispatch actually
 # costs, so the grade is a function of both, gated on whether it shipped.
+#
+# This is also where the provenance fields (#843) are derived from the raw
+# inputs shape_program collected. A record that carries none of them — a --from
+# dump taken before #843 — reads `unknown` throughout rather than a guess.
 grade_program() {
   cat <<'EOF'
 def cheap: 2;      # USD — an A must also have been cheap
 def costly: 10;    # USD — enough money to cap the grade at D
+def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+
+# The review labels present at $until, replayed from the add/remove history.
+# Human-merge wins when both are set, as the pipeline itself decides it. The
+# deprecated ai-pre-preview / ai-auto-review spellings map per ADR-009.
+def lane_at($events; $until):
+  reduce ($events[] | select((.at | epoch) <= $until)) as $e ({}; .[$e.label] = $e.added)
+  | if   (.["ai-review-human-merge"] or .["ai-pre-preview"]) then "human-merge"
+    elif (.["ai-review-ai-merge"]    or .["ai-auto-review"]) then "ai-merge"
+    else "none" end;
+
+# The marker comment that belongs to the dispatch at $t: posted after the
+# previous dispatch, no more than 10 min before and 2 min after this one, and
+# before the next. Closest wins. A marker whose label edit failed pairs with
+# nothing and drops out rather than being pinned on an unrelated dispatch.
+def source_at($markers; $t; $prev; $next):
+  [ $markers[] | (.at | epoch) as $m
+    | select($m > $prev and $m > $t - 600 and $m <= $t + 120 and $m < $next)
+    | {source, d: (($m - $t) | fabs)} ]
+  | sort_by(.d) | (first | .source) // "unknown";
+
+# One {at, lane, source} per dispatch, over ALL dispatches — the --since window
+# filters the result, so a windowed-out neighbour still bounds the pairing.
+def events_of($r):
+  ($r.dispatches | sort | map(epoch)) as $ts
+  | [ range(0; $ts | length) as $k
+      | ($ts[$k]) as $t
+      | (if $k == 0                   then -1e18 else $ts[$k - 1] end) as $prev
+      | (if $k == ($ts | length) - 1  then  1e18 else $ts[$k + 1] end) as $next
+      | { at: ($r.dispatches | sort | .[$k]),
+          lane: (if $r | has("review_events")
+                 # +60s of slack: /gh:implement applies the review label in a
+                 # second call after ai-implement. Never past the next dispatch.
+                 then lane_at($r.review_events; ([$t + 60, $next - 1] | min))
+                 else "unknown" end),
+          source: (if $r | has("dispatch_markers")
+                   then source_at($r.dispatch_markers; $t; $prev; $next)
+                   else "unknown" end) } ];
 map(
   . as $i
   | (if $since == "" then .dispatches else [.dispatches[] | select(. >= $since)] end) as $d
   | select($d | length > 0)
   | (if $since == "" then .runs else [.runs[] | select(.at >= $since)] end) as $r
+  | (events_of(.) | if $since == "" then . else map(select(.at >= $since)) end) as $ev
   | ($d | length) as $attempts
   | ([$r[].cost] | add // 0) as $cost
   | ((.shipped_prs | length) > 0) as $shipped
   | $i + {
       dispatches: $d, runs: $r, attempts: $attempts,
+      dispatch_events: $ev,
+      dispatched_at: ($d | first),
+      last_dispatched_at: ($d | last),
+      lane:   (($ev | last | .lane)   // "unknown"),
+      source: (($ev | last | .source) // "unknown"),
+      enrichment_source: (.enrichment.source // "unknown"),
+      enrichment_mode:   (.enrichment.mode   // "unknown"),
       cost: ($cost * 100 | round / 100),
       shipped: $shipped,
       plan: ([$r[].plan // "unknown"] | (map(select(. != "unknown")) | first) // "unknown"),
@@ -293,6 +343,14 @@ render_report() {
     def sum(f): [.[] | f] | add // 0;
     def money(v): (v * 100 | round) as $c
       | "$\($c / 100 | floor).\($c % 100 | tostring | if length == 1 then "0" + . else . end)";
+    # One row per value of f, in the given order, empty buckets skipped. The
+    # three provenance tables (#843) differ only in f and the value set.
+    def group_rows($set; f; $keys):
+      $keys[] as $k
+      | ($set | map(select(f == $k))) as $g
+      | if ($g | length) == 0 then empty else
+          "| \($k) | \($g | length) | \($g | map(select(.shipped)) | length) | \(pct(($g | map(select(.shipped)) | length); ($g | length))) | \((($g | map(.attempts) | add) / ($g | length) * 10 | round / 10)) | \(money($g | map(.cost) | add)) |"
+        end;
 
     .kept as $all
     | .excluded as $excluded
@@ -356,6 +414,30 @@ render_report() {
        | if ($g | length) == 0 then empty else
            "| \($k) | \($g | length) | \($g | map(select(.shipped)) | length) | \(pct(($g | map(select(.shipped)) | length); ($g | length))) | \((($g | map(.attempts) | add) / ($g | length) * 10 | round / 10)) |"
          end)
+    , ""
+    , "## By lane"
+    , ""
+    , "Review lane at dispatch, from the review label on the issue. Counted on the latest dispatch."
+    , ""
+    , "| Lane | Issues | Shipped | Rate | Attempts/issue | Cost |"
+    , "|---|---|---|---|---|---|"
+    , group_rows($all; .lane; ["ai-merge","human-merge","none","unknown"])
+    , ""
+    , "## By source"
+    , ""
+    , "Who dispatched it, from the `dispatched-by` marker comment. Counted on the latest dispatch."
+    , ""
+    , "| Source | Issues | Shipped | Rate | Attempts/issue | Cost |"
+    , "|---|---|---|---|---|---|"
+    , group_rows($all; .source; ["manual","autopilot","bridge","unknown"])
+    , ""
+    , "## By enrichment source"
+    , ""
+    , "How the plan was made, from the `enriched-by` line in the plan section."
+    , ""
+    , "| Enrichment source | Issues | Shipped | Rate | Attempts/issue | Cost |"
+    , "|---|---|---|---|---|---|"
+    , group_rows($all; .enrichment_source; ["autopilot","headless","interactive","unknown"])
     , ""
     , "## By repo"
     , ""
