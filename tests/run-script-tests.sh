@@ -2329,21 +2329,66 @@ REVIEW_STUB="$MOCKS/self-fix-loop-review-stub"
 LOOP_CONCERNS="$(mktemp --suffix=.json)"
 printf '{"verdict":"request_changes","summary":"x","concerns":[]}' > "$LOOP_CONCERNS"
 
+# #738: the loop reviews the SHA the fix reported pushing, so every SHA it
+# handles must have a real SHA's shape. These stand in for the PR head before
+# the fix (OLD) and after iterations 1 and 2.
+OLD_SHA=1111111111111111111111111111111111111111
+NEW1_SHA=2222222222222222222222222222222222222222
+NEW2_SHA=3333333333333333333333333333333333333333
+
 loop_run() {
   # args: <fix-log> <review-verdicts-csv> [extra env assignments...]
   local fix_log="$1" verdicts="$2"; shift 2
   local go; go="$(mktemp)"
   GITHUB_OUTPUT="$go" \
-  PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
+  PR_NUMBER=42 REPO=o/r HEAD_SHA="$OLD_SHA" HEAD_REF=fix-branch \
   INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" \
   MAX_ITERATIONS=3 \
-  FIX_CMD="$FIX_STUB" FIX_LOG="$fix_log" \
+  FIX_CMD="$FIX_STUB" FIX_LOG="$fix_log" FIX_PUSHED_SHA="$NEW1_SHA" \
   REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS="$verdicts" \
-  NEW_HEAD_SHA=newsha \
+  NEW_HEAD_SHA="$NEW1_SHA" \
   "$@" \
     bash "$SELF_FIX_LOOP" >/dev/null
   cat "$go"
   rm -f "$go"
+}
+
+# make_fake_gh <sha>... — a `gh` on PATH that ignores its arguments and prints
+# the next SHA of the sequence per call, repeating the last one. Stands in for
+# the `gh pr view --json headRefOid` read-back that lags a push (#738).
+make_fake_gh() {
+  local dir; dir="$(mktemp -d)"
+  printf '%s\n' "$@" > "$dir/shas"
+  cat > "$dir/gh" <<'FAKE_GH'
+#!/usr/bin/env bash
+set -euo pipefail
+dir="$(cd "$(dirname "$0")" && pwd)"
+n=1
+[[ ! -f "$dir/count" ]] || n=$(( $(cat "$dir/count") + 1 ))
+printf '%s' "$n" > "$dir/count"
+total="$(wc -l < "$dir/shas")"
+(( n <= total )) || n="$total"
+sed -n "${n}p" "$dir/shas"
+FAKE_GH
+  chmod +x "$dir/gh"
+  printf '%s' "$dir"
+}
+
+# loop_run_pushed — like loop_run but with no NEW_HEAD_SHA seam: the read-back
+# goes through a real forge_pr_head_sha call against the fake gh on PATH.
+# Returns the loop's own stdout (verdict/iterations-used/head-sha + warnings).
+loop_run_pushed() {
+  # args: <fix-log> <review-verdicts-csv> [extra env assignments...]
+  local fix_log="$1" verdicts="$2"; shift 2
+  GITHUB_OUTPUT='' \
+  PR_NUMBER=42 REPO=o/r HEAD_SHA="$OLD_SHA" HEAD_REF=fix-branch \
+  INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" \
+  MAX_ITERATIONS=3 \
+  FIX_CMD="$FIX_STUB" FIX_LOG="$fix_log" \
+  REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS="$verdicts" \
+  SELF_FIX_HEAD_WAIT_SECONDS=2 SELF_FIX_HEAD_POLL_SECONDS=0 \
+  "$@" \
+    bash "$SELF_FIX_LOOP" 2>/dev/null
 }
 
 # Fix succeeds, second re-review approves → stop at iteration 2
@@ -2439,7 +2484,8 @@ GITHUB_OUTPUT="$go" \
 PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
 INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 \
 FIX_CMD="$FIX_STUB" FIX_LOG="$LOG" FIX_AGENT=opencode FIX_MODEL=some-model \
-REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' NEW_HEAD_SHA=newsha \
+REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' \
+FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
 AGENT=claude MODEL=review-model-value \
   bash "$SELF_FIX_LOOP" >/dev/null
 rm -f "$go"
@@ -2460,7 +2506,8 @@ GITHUB_OUTPUT="$go" \
 PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
 INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 \
 FIX_CMD="$FIX_STUB" FIX_LOG="$LOG" \
-REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' NEW_HEAD_SHA=newsha \
+REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' \
+FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
 MODEL=review-model-value \
   bash "$SELF_FIX_LOOP" >/dev/null
 rm -f "$go"
@@ -2475,12 +2522,82 @@ GITHUB_OUTPUT="$go" \
 PR_NUMBER=42 REPO=o/r HEAD_SHA=initsha HEAD_REF=fix-branch \
 INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 \
 FIX_CMD="$FIX_STUB" FIX_LOG="$LOG" \
-REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' NEW_HEAD_SHA=newsha \
+REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS='approve' \
+FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
   bash "$SELF_FIX_LOOP" >/dev/null
 rm -f "$go"
 fix_calls="$(cat "$LOG")"; rm -f "$LOG"
 assert_equals "$fix_calls" 'pr=42 iteration=1 agent=claude model=' \
   "FIX_AGENT/FIX_MODEL/MODEL all unset → defaults to claude, empty model, forwarded to FIX_CMD"
+
+# #738: the reviewed SHA is the one the fix pushed, never the forge read-back.
+# GitHub updates a PR's head asynchronously, so `gh pr view --json headRefOid`
+# right after the push can still answer with the pre-push head — stamping the
+# re-review's verdict onto an older commit and leaving the PR blocked as
+# "review on older commit".
+GHDIR="$(make_fake_gh "$OLD_SHA" "$OLD_SHA" "$NEW1_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' \
+  env FIX_PUSHED_SHA="$NEW1_SHA" REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(cat "$RHEAD")" "iteration=1 head_sha=$NEW1_SHA" \
+  "stale read-back does not change the SHA passed to review-pr.sh (#738)"
+assert_contains "$out" "head-sha=$NEW1_SHA" "head-sha output is the pushed SHA (#738)"
+assert_contains "$out" 'verdict=approve' "stale read-back case still approves (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# Two iterations, two commits → each re-review sees its own iteration's SHA,
+# and the loop's head-sha output is the last one pushed.
+GHDIR="$(make_fake_gh "$NEW1_SHA" "$NEW2_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'request_changes,approve' \
+  env FIX_PUSHED_SHA="$NEW1_SHA" FIX_PUSHED_SHA_1="$NEW1_SHA" FIX_PUSHED_SHA_2="$NEW2_SHA" \
+  REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(cat "$RHEAD")" \
+  "$(printf 'iteration=1 head_sha=%s\niteration=2 head_sha=%s' "$NEW1_SHA" "$NEW2_SHA")" \
+  "each re-review is stamped with its own iteration's pushed SHA (#738)"
+assert_contains "$out" "head-sha=$NEW2_SHA" "head-sha output is the last pushed SHA (#738)"
+assert_contains "$out" 'iterations-used=2' "two iterations ran (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# The PR never shows the pushed commit → abort rather than review an
+# unconfirmed head (pairing a new SHA with the forge's stale diff).
+GHDIR="$(make_fake_gh "$OLD_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' \
+  env FIX_PUSHED_SHA="$NEW1_SHA" REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(wc -c < "$RHEAD" | tr -d ' ')" "0" \
+  "read-back never catches up → no re-review at all (#738)"
+assert_contains "$out" 'verdict=request_changes' "unconfirmed head → verdict stays request_changes (#738)"
+assert_contains "$out" 'iterations-used=1'       "unconfirmed head → the fix itself still counted (#738)"
+assert_contains "$out" "head-sha=$NEW1_SHA"      "unconfirmed head → head-sha is the pushed SHA (#738)"
+assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/review attempt (iteration 1)' \
+  "unconfirmed head → the existing abort warning is annotated (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# FIX_CMD reports no SHA → nothing is reviewed and head-sha stays put.
+GHDIR="$(make_fake_gh "$NEW1_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' env REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(wc -c < "$RHEAD" | tr -d ' ')" "0" \
+  "fix reports no pushed SHA → no re-review (#738)"
+assert_contains "$out" "head-sha=$OLD_SHA"  "fix reports no pushed SHA → head-sha unchanged (#738)"
+assert_contains "$out" 'iterations-used=1'  "fix reports no pushed SHA → the fix still counted (#738)"
+assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/review attempt (iteration 1)' \
+  "fix reports no pushed SHA → abort warning (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
+
+# FIX_CMD reports something that isn't a SHA → same refusal.
+GHDIR="$(make_fake_gh "$NEW1_SHA")"
+LOG="$(mktemp)"; RHEAD="$(mktemp)"
+out="$(loop_run_pushed "$LOG" 'approve' \
+  env FIX_PUSHED_SHA=newsha REVIEW_HEAD_LOG="$RHEAD" PATH="$GHDIR:$PATH")"
+assert_equals "$(wc -c < "$RHEAD" | tr -d ' ')" "0" \
+  "fix reports a malformed SHA → no re-review (#738)"
+assert_contains "$out" "head-sha=$OLD_SHA"  "fix reports a malformed SHA → head-sha unchanged (#738)"
+assert_contains "$out" 'iterations-used=1'  "fix reports a malformed SHA → the fix still counted (#738)"
+assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/review attempt (iteration 1)' \
+  "fix reports a malformed SHA → abort warning (#738)"
+rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
 
 # Error paths
 ec="$(run_capture_ec env REPO=o/r HEAD_SHA=x HEAD_REF=y INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 bash "$SELF_FIX_LOOP")"

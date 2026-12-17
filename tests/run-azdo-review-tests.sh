@@ -132,6 +132,7 @@ rm -f "$T/go" "$T/fix.log"
     FORGE=azdo PR_NUMBER=42 REPO=MyProject/my-repo HEAD_SHA=initsha HEAD_REF=agent/x \
     INITIAL_VERDICT=request_changes CONCERNS_FILE="$T/concerns.json" MAX_ITERATIONS=2 \
     FIX_CMD="$MOCKS/self-fix-loop-fix-stub" FIX_LOG="$T/fix.log" \
+    FIX_PUSHED_SHA="$(git -C "$R" rev-parse HEAD)" \
     REVIEW_SCRIPT="$MOCKS/self-fix-loop-review-stub" REVIEW_VERDICTS=request_changes,approve \
     GITHUB_OUTPUT="$T/go" \
     bash "$ROOT/scripts/self-fix-loop.sh" ) >/dev/null 2>&1 || true

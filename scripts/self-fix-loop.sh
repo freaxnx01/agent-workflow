@@ -24,12 +24,15 @@
 # Optional environment variables:
 #   FIX_CMD        Override for the fix invocation. Contract:
 #                    $FIX_CMD <pr-number> <concerns-json-file>
-#                  (ITERATION, REPO, HEAD_REF, AGENT, MODEL passed via env
-#                  per call — AGENT/MODEL come from FIX_AGENT/FIX_MODEL
-#                  below, not from this script's own inherited AGENT/MODEL,
-#                  which the REVIEW_SCRIPT call below needs to stay at the
-#                  fixed review-agent identity.) Default:
-#                  <script-dir>/self-fix-pr.sh.
+#                  (ITERATION, REPO, HEAD_REF, AGENT, MODEL,
+#                  SELF_FIX_SHA_FILE passed via env per call — AGENT/MODEL
+#                  come from FIX_AGENT/FIX_MODEL below, not from this
+#                  script's own inherited AGENT/MODEL, which the
+#                  REVIEW_SCRIPT call below needs to stay at the fixed
+#                  review-agent identity.) The command writes the pushed
+#                  commit SHA to $SELF_FIX_SHA_FILE; that SHA is what gets
+#                  re-reviewed, and without it the iteration aborts (#738).
+#                  Default: <script-dir>/self-fix-pr.sh.
 #   FIX_AGENT      claude | opencode — forwarded to FIX_CMD as AGENT.
 #                  Default: claude.
 #   FIX_MODEL      Forwarded to FIX_CMD as MODEL. Default: this script's own
@@ -44,11 +47,17 @@
 #                  identity (AGENT=claude), which is intentionally
 #                  independent of FIX_AGENT.
 #   FORGE          github (default) | azdo. Selects how the head SHA is read
-#                  after each fix (forge_pr_head_sha) and is exported to the
-#                  FIX_CMD / REVIEW_SCRIPT children.
-#   NEW_HEAD_SHA   Skip the `gh pr view --json headRefOid` lookup after
-#                  each fix and use this value instead. Used by Layer-1
-#                  tests.
+#                  back after each fix (forge_pr_head_sha) and is exported to
+#                  the FIX_CMD / REVIEW_SCRIPT children.
+#   NEW_HEAD_SHA   Test seam: stands in for the forge read-back that confirms
+#                  the PR shows the pushed head; it is never the SHA that
+#                  gets reviewed. Used by Layer-1 tests.
+#   SELF_FIX_HEAD_WAIT_SECONDS
+#                  How long to wait for the PR's head to reach the pushed
+#                  commit before aborting the iteration. Default: 30. 0 means
+#                  one look, no sleep.
+#   SELF_FIX_HEAD_POLL_SECONDS
+#                  Interval between those looks. Default: 3.
 #   STUB_VERDICT_SEQUENCE
 #                  Test-only. Comma-separated verdicts (e.g.
 #                  "request_changes,approve") consumed one per iteration
@@ -142,6 +151,43 @@ else
   # shellcheck disable=SC2153 # CONCERNS_FILE (env) seeds local concerns_file; not a typo
   concerns_file="$CONCERNS_FILE"
 
+  sha_file="$(mktemp)"
+  trap 'rm -f "$sha_file"' EXIT
+
+  # The reviewed SHA is the one the fix pushed, reported by FIX_CMD through
+  # SELF_FIX_SHA_FILE. forge_pr_head_sha only confirms the PR shows it: on
+  # GitHub the API can still return the pre-push head right after a push, which
+  # stamped a re-review's verdict onto the previous commit (#738).
+  pushed_sha() {
+    local sha; sha="$(head -n1 "$sha_file" 2>/dev/null || true)"
+    [[ "$sha" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+    printf '%s' "$sha"
+  }
+
+  # Bounded wait for the forge to catch up. review-pr.sh reads the diff from the
+  # same lagging API, so reviewing before the PR shows the pushed head would
+  # pair the new SHA with the old diff.
+  pr_shows_head() {
+    local want="$1" waited=0 seen
+    local limit="${SELF_FIX_HEAD_WAIT_SECONDS:-30}" step="${SELF_FIX_HEAD_POLL_SECONDS:-3}"
+    while :; do
+      if [[ -n "${NEW_HEAD_SHA:-}" ]]; then
+        seen="$NEW_HEAD_SHA"
+      else
+        seen="$(forge_pr_head_sha "$PR_NUMBER" 2>/dev/null || true)"
+      fi
+      [[ "$seen" == "$want" ]] && return 0
+      (( waited < limit )) || return 1
+      if (( step > 0 )); then
+        sleep "$step"
+        waited=$(( waited + step ))
+      else
+        # A zero poll interval still has to spend the budget, or this never ends.
+        waited=$(( waited + 1 ))
+      fi
+    done
+  }
+
   abort_iteration() {
     # A fix or re-review failure under `set -e` would otherwise crash this
     # whole script before it writes anything to $GITHUB_OUTPUT — the
@@ -156,17 +202,25 @@ else
   }
 
   for (( i = 1; i <= MAX_ITERATIONS; i++ )); do
+    : > "$sha_file"
     if ! ITERATION="$i" REPO="$REPO" HEAD_REF="$HEAD_REF" AGENT="$FIX_AGENT" MODEL="$FIX_MODEL" \
+         SELF_FIX_SHA_FILE="$sha_file" \
          "$FIX_CMD" "$PR_NUMBER" "$concerns_file"; then
       abort_iteration "fix attempt failed" "$i"
       break
     fi
     iterations_used=$i
 
-    if [[ -n "${NEW_HEAD_SHA:-}" ]]; then
-      head_sha="$NEW_HEAD_SHA"
-    elif ! head_sha="$(forge_pr_head_sha "$PR_NUMBER")"; then
-      abort_iteration "gh pr view failed after fix" "$i"
+    prev_head_sha="$head_sha"
+    if ! head_sha="$(pushed_sha)"; then
+      # A failed assignment leaves head_sha empty; the output still has to name
+      # a commit, and the last one it knew of is the honest answer.
+      head_sha="$prev_head_sha"
+      abort_iteration "pushed SHA unknown after fix" "$i"
+      break
+    fi
+    if ! pr_shows_head "$head_sha"; then
+      abort_iteration "PR head did not reach the pushed commit" "$i"
       break
     fi
 
