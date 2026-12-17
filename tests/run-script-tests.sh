@@ -1581,6 +1581,7 @@ source "$ROOT/scripts/lib/review-marker.sh"
 SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 usable_comment() {
+  # shellcheck disable=SC2016  # literal Markdown code span, not shell
   printf '<!-- review-pr:%s -->\n\n## Automated review — verdict: `%s`\n<!-- ai-review: {"v":1,"verdict":"%s","head_sha":"%s"} -->\n' "$1" "$2" "$2" "$1"
 }
 if usable_comment "$SHA_A" approve | head_has_usable_review "$SHA_A"; then pass "approve at head → usable"; else fail "approve at head → usable"; fi
