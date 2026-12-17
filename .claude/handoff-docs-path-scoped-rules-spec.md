@@ -4,7 +4,7 @@ Read `docs/ai-notes/2026-12-17-pipeline-wave-handoff.md` (repo agent-workflow) â
 
 **Phase:** dispatch wave mostly landed (#807, #738 merged); three items open with decisions made. Owner said: monitor and merge when approved.
 
-**Next step:** check whether PR #833's branch got the "fail closed" fix commit (a background subagent was on it; redo if missing), then push the workflow wiring onto PR #836, then implement #739 from `docs/superpowers/plans/2026-12-07-review-only-rerun.md` with `superpowers:subagent-driven-development`. Review and merge each per the notes.
+**Next step:** merge PR #833 (fix pushed, head `3777959`) once required checks pass, then push the workflow wiring onto PR #836, then implement #739 from `docs/superpowers/plans/2026-12-07-review-only-rerun.md` with `superpowers:subagent-driven-development`. Review and merge each per the notes.
 
 ---
 

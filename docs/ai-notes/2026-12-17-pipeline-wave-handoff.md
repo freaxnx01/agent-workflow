@@ -26,11 +26,11 @@ The shell here does not word-split `$VAR` holding spaces — write `--repo freax
 Owner said: keep monitoring and **merge when approved**.
 
 1. **PR #833 (#694 size labels, branch `feat/694-enrich-size-labels`)** — review `request_changes`
-   (1 blocking: `plan_size_for` / enrich.md Step 5.6 fail open to `size:s` on a missing plan file;
-   plus 4 lows). A background subagent was fixing it (rebase on main, TDD fix, force-with-lease push).
-   **Check first:** does the branch carry a new commit like `fix(enrich): fail closed …`? If not,
-   redo it from the review comment's Concerns list (skip the "non-dispatch label on split parent" one).
-   Then review the diff yourself, and merge if clean.
+   — **fixed**: rebased on main, head `3777959` (force-pushed). Most findings were already
+   addressed by the pipeline's self-review commit; the subagent added fail-closed on 0 tasks
+   (`tests/run-plan-size-tests.sh` 73/73, `tests/run-all.sh` 84 runners green). Skipped by decision:
+   non-dispatch label on the split parent. **Next:** wait for required checks, skim the diff, then
+   `gh pr ready 833` and squash-merge.
 2. **PR #836 (#797 claude_billing, branch `fix/797-claude-billing-pause`)** — review
    `request_changes`: the workflow is not wired. Decision: **push the wiring onto this PR branch
    myself** (the pipeline cannot push workflow files):
