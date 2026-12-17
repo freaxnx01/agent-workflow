@@ -293,7 +293,7 @@ section "/enrich command text"
 
 doc="$(cat "$ENRICH")"
 headless="$(awk '/^## Headless mode$/{on=1; print; next} on && /^## /{exit} on{print}' "$ENRICH")"
-policy="$(printf '%s\n' "$headless" | awk '/^### Accept-low policy$/{on=1; print; next} on && /^### /{exit} on{print}')"
+policy="$(awk '/^### Accept-low policy$/{on=1; print; next} on && /^### /{exit} on{print}' <<< "$headless")"
 assert_has "headless mode lists size:l as a trigger" '- **a `size:l` plan**' "$headless"
 assert_has "the accept-low policy keeps size:l escalating" '`size:l` plan** (Step 5.6) still escalates' "$policy"
 assert_has "a human-present size:l run proposes a split" 'Split into sub-issues (Recommended)' "$doc"
