@@ -5402,7 +5402,7 @@ impl439="$(awk '/^  implement_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$W
 last439="$(printf '%s\n' "$impl439" | grep -E '^      - name: ' | tail -1 | sed 's/^      - name: //')"
 assert_equals "$last439" "Fail the job when the agent run failed" \
   "the implement gate job's LAST step fails it on a failed run (post-run steps run first)"
-step439="$(printf '%s\n' "$impl439" | awk '/^      - name: Fail the job when the agent run failed$/{f=1;print;next} f && /^      - name: /{exit} f' | grep -vE '^[[:space:]]*#')"
+step439="$(awk '/^      - name: Fail the job when the agent run failed$/{f=1;print;next} f && /^      - name: /{exit} f' <<< "$impl439" | grep -vE '^[[:space:]]*#')"
 assert_contains "$step439" 'always()'                                  "fail step runs after earlier failures too"
 assert_contains "$step439" '!inputs.stub-claude'                       "fail step skips stub runs (act suite asserts outputs)"
 assert_contains "$step439" "steps.outputs.outputs.outcome == 'failed'" "fail step keys off the run outcome"
@@ -5419,7 +5419,7 @@ assert_contains "$gate535" 'RESULT_JSON: ${{ needs.implement.outputs.result-json
 # continue-on-error raw-capture step carries it; `id: result` reads files, so an
 # oversized (E2BIG) output fails the capture and import reports a synthetic
 # failure instead of every gate step skipping.
-step_block() { printf '%s\n' "$gate535" | awk -v n="$1" '$0 == "      - name: " n {f=1; print; next} f && /^      - name: /{exit} f' | grep -vE '^[[:space:]]*#' || true; }
+step_block() { awk -v n="$1" '$0 == "      - name: " n {f=1; print; next} f && /^      - name: /{exit} f' <<< "$gate535" | grep -vE '^[[:space:]]*#' || true; }
 raw571="$(step_block "Capture the implement job's raw evidence")"
 res571="$(step_block "Import the implement job's result")"
 assert_contains "$raw571" 'id: result_raw' "the raw-capture step exists"
@@ -5464,7 +5464,7 @@ assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
 # the detector must sit between the import and the classifier. A reordering
 # keeps every assertion above green and silently breaks the feature.
 # first_line <text> <ERE> → line number of the first match (0 if none)
-first_line() { printf '%s\n' "$1" | grep -nEm1 -- "$2" | cut -d: -f1 | grep . || echo 0; }
+first_line() { grep -nEm1 -- "$2" <<< "$1" | cut -d: -f1 | grep . || echo 0; }
 impl567="$(awk '/^  implement:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
 reached567="$(first_line "$impl567" 'id: agent_reached')"
 code567="$(first_line "$impl567" '- name: Run Claude Code')"

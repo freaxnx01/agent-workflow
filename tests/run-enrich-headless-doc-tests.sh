@@ -98,7 +98,7 @@ fi
 
 # --- #550: the accept-low policy ---------------------------------------------
 
-policy="$(printf '%s\n' "$section" | awk '/^### Accept-low policy$/{on=1; print; next} on && /^### /{exit} on{print}')"
+policy="$(awk '/^### Accept-low policy$/{on=1; print; next} on && /^### /{exit} on{print}' <<< "$section")"
 
 if [[ -n "$policy" ]]; then
   pass "the headless section has an Accept-low policy subsection"

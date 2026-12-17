@@ -51,7 +51,7 @@ else
 fi
 
 # Forgejo: the python snippet, from "python3 -c '" to the line holding only "'".
-fj_py="$(printf '%s\n' "$fj_sec" | awk '/python3 -c .$/{on=1;next} on&&/^.$/{exit} on{print}')"
+fj_py="$(awk '/python3 -c .$/{on=1;next} on&&/^.$/{exit} on{print}' <<< "$fj_sec")"
 if [[ -z "$fj_py" ]]; then
   fail "Forgejo section documents an extractable python3 -c snippet"
 else

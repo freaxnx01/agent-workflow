@@ -52,7 +52,7 @@ for heading in 'Model by issue size' 'No dry runs' 'Concurrency'; do
   check "has the '### $heading' subheading" "^### $heading\$"
 done
 
-model_section="$(printf '%s\n' "$section" | awk '/^### Model by issue size$/{on=1; next} on && /^### /{exit} on{print}')"
+model_section="$(awk '/^### Model by issue size$/{on=1; next} on && /^### /{exit} on{print}' <<< "$section")"
 for name in Sonnet Opus Fable; do
   if grep -q "$name" <<< "$model_section"; then
     pass "the model subsection names $name"
