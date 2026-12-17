@@ -97,6 +97,26 @@ assert_eq "7 tasks, 29 files → m" "m" "$(plan_size_for 7 29)"
 assert_eq "8 tasks → l" "l" "$(plan_size_for 8 1)"
 assert_eq "30 files → l" "l" "$(plan_size_for 1 30)"
 
+# An empty count is the fail-open case: bash arithmetic reads it as 0, which
+# satisfies the s rule, so an unmeasured plan would be labelled size:s.
+refuses_counts() {
+  local label="$1" out
+  if out="$(plan_size_for "$2" "$3" 2>&1)"; then
+    fail "$label" "got: $out"
+  else
+    pass "$label"
+  fi
+}
+refuses_counts "an empty task count is refused, not read as 0" "" "3"
+refuses_counts "an empty file count is refused, not read as 0" "4" ""
+refuses_counts "two empty counts are refused" "" ""
+refuses_counts "a non-numeric count is refused" "x" "3"
+if out="$(plan_size_for 2>&1)"; then
+  fail "a call with no counts is refused" "got: $out"
+else
+  pass "a call with no counts is refused"
+fi
+
 section "size from fixture plans"
 
 for spec in "1 3 s" "4 10 m" "9 4 l" "2 31 l"; do
@@ -185,6 +205,27 @@ for spec in "1 3 s" "4 10 m" "9 4 l"; do
     "size=$want tasks=$t files=$f" "$(cat "$dir/plan-size.txt" 2>/dev/null || true)"
 done
 
+# The fail-open case the guard exists for: with no plan to read, empty counts
+# must not become `size=s`, which is the one size that never triggers a split.
+dir="$WORK/measure-missing"; mkdir -p "$dir"
+if run_fence "$measure" "$dir" "$dir/nonexistent-plan.md" >/dev/null; then
+  fail "Step 5.6 stops when the plan file is missing"
+else
+  pass "Step 5.6 stops when the plan file is missing"
+fi
+assert_eq "a missing plan file writes no plan-size.txt" "" \
+  "$(cat "$dir/plan-size.txt" 2>/dev/null || true)"
+
+dir="$WORK/measure-empty"; mkdir -p "$dir"
+: > "$dir/plan.md"
+if run_fence "$measure" "$dir" "$dir/plan.md" >/dev/null; then
+  fail "Step 5.6 stops on a plan measuring 0 tasks and 0 files"
+else
+  pass "Step 5.6 stops on a plan measuring 0 tasks and 0 files"
+fi
+assert_eq "an unmeasurable plan writes no plan-size.txt" "" \
+  "$(cat "$dir/plan-size.txt" 2>/dev/null || true)"
+
 section "/enrich Step 6 writes exactly one size label"
 
 write_label="$(first_fence "$ENRICH" "Write the size label")"
@@ -219,6 +260,23 @@ run_fence "$reason" "$dir" >/dev/null || true
 assert_has "the comment names the size and the counts" \
   'issue comment 694 --body ⚠️ size:l (9 tasks, 4 files)' "$(cat "$dir/gh.log" 2>/dev/null || true)"
 
+dir="$WORK/reason-none"; mkdir -p "$dir"
+if run_fence "$reason" "$dir" >/dev/null; then
+  fail "a missing plan-size.txt stops the escalation comment"
+else
+  pass "a missing plan-size.txt stops the escalation comment"
+fi
+assert_eq "a missing plan-size.txt posts no comment" "" "$(cat "$dir/gh.log" 2>/dev/null || true)"
+
+dir="$WORK/reason-malformed"; mkdir -p "$dir"
+printf 'size=l tasks=nine files=4\n' > "$dir/plan-size.txt"
+if run_fence "$reason" "$dir" >/dev/null; then
+  fail "a malformed plan-size.txt stops the escalation comment"
+else
+  pass "a malformed plan-size.txt stops the escalation comment"
+fi
+assert_eq "a malformed plan-size.txt posts no comment" "" "$(cat "$dir/gh.log" 2>/dev/null || true)"
+
 section "/enrich command text"
 
 doc="$(cat "$ENRICH")"
@@ -229,6 +287,10 @@ assert_has "the accept-low policy keeps size:l escalating" '`size:l` plan** (Ste
 assert_has "a human-present size:l run proposes a split" 'Split into sub-issues (Recommended)' "$doc"
 assert_has "split parts are chained with ADR-003 markers" '`Blocked by: #<number of part k-1>`' "$doc"
 assert_has "split parts get their own enrichment" '--label needs-enrichment --body-file part-<k>.md' "$doc"
+assert_has "the split captures each part's issue number" 'part_number=${url##*/}' "$doc"
+assert_has "the split parent is labelled undispatchable" 'also label it `needs-human`' "$doc"
+assert_has "quick mode lists the size:l split question as an exception" \
+  '**A `size:l` plan**' "$(awk '/^## Quick mode$/{on=1; next} on && /^## /{exit} on{print}' "$ENRICH")"
 assert_has "Step 5.6 documents the l threshold" '| `size:l` | 8 or more tasks, **or** 30 or more files |' "$doc"
 assert_has "Step 5.6 documents the s threshold" '| `size:s` | at most 2 tasks **and** at most 5 files |' "$doc"
 if [[ "$PLAN_SIZE_L_MIN_TASKS/$PLAN_SIZE_L_MIN_FILES/$PLAN_SIZE_S_MAX_TASKS/$PLAN_SIZE_S_MAX_FILES" == "8/30/2/5" ]]; then

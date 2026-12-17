@@ -22,7 +22,8 @@
 # Functions:
 #   plan_task_count           stdin plan -> number of "## Task N" / "### Task N" headings. Query.
 #   plan_file_count           stdin plan -> number of distinct paths on file-list lines. Query.
-#   plan_size_for <t> <f>     task and file counts -> s|m|l. Query.
+#   plan_size_for <t> <f>     task and file counts -> s|m|l; returns 2 on a
+#                             non-numeric count. Query.
 #   size_label_color <size>   s|m|l -> label colour. Query.
 #   size_label_desc <size>    s|m|l -> label description. Query.
 
@@ -64,7 +65,15 @@ plan_file_count() {
 }
 
 plan_size_for() {
-  local tasks="$1" files="$2"
+  local tasks="${1:-}" files="${2:-}"
+  # Reject anything non-numeric rather than let arithmetic read it as 0: an
+  # empty count (a missing plan file upstream) would otherwise satisfy the s
+  # rule and label an unmeasured plan size:s — the cheapest size in bridge's
+  # ladder, and the one that never triggers the size:l split.
+  if [[ ! "$tasks" =~ ^[0-9]+$ || ! "$files" =~ ^[0-9]+$ ]]; then
+    printf 'error: plan_size_for needs two counts, got tasks=%s files=%s\n' "$tasks" "$files" >&2
+    return 2
+  fi
   if (( tasks >= PLAN_SIZE_L_MIN_TASKS || files >= PLAN_SIZE_L_MIN_FILES )); then
     printf 'l\n'
   elif (( tasks <= PLAN_SIZE_S_MAX_TASKS && files <= PLAN_SIZE_S_MAX_FILES )); then

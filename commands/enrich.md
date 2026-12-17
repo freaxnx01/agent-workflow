@@ -28,7 +28,12 @@ Since each fenced bash block runs as a separate shell invocation, the variables 
 
 ## Quick mode
 
-When `/enrich` runs with the `--quick` flag, brainstorming suppresses all clarifying questions and the user approval gate — treat the spec as approved the moment brainstorming's own self-review passes. **Exception: escalate on [one-way doors](#one-way-door) (irreversible operations, anything touching credentials, anything that spends money, anything changing a public interface others depend on) — stop and ask the user instead of deciding alone.** The run produces two new sections in the issue body:
+When `/enrich` runs with the `--quick` flag, brainstorming suppresses all clarifying questions and the user approval gate — treat the spec as approved the moment brainstorming's own self-review passes. Two exceptions still ask:
+
+- **[One-way doors](#one-way-door)** (irreversible operations, anything touching credentials, anything that spends money, anything changing a public interface others depend on) — stop and ask the user instead of deciding alone.
+- **A `size:l` plan** — [Step 5.6](#step-56--size-the-plan) asks one `AskUserQuestion` offering a split, because splitting the issue is the user's call and a `size:l` issue is not dispatchable as it stands.
+
+The run produces two new sections in the issue body:
 
 **Assumptions format** — one entry per unaided decision, with rejected alternative and evidence:
 
@@ -501,11 +506,20 @@ outside fenced blocks count:
 The thresholds live in `scripts/lib/plan-size.sh`. Change them there and in this
 table together.
 
+The measurement must fail closed. A missing plan file or a wrong path
+substitution leaves the counts empty, and an unmeasured plan that reaches
+`plan-size.txt` is written as `size:s` — the cheapest rung of bridge's ladder,
+and the one rung that never triggers the split below. So guard the read, and
+treat a plan that measures 0 tasks *and* 0 files as a broken measurement rather
+than as a very small plan:
+
 ```bash
 source "$HOME/.claude/scripts/lib/plan-size.sh"
+[[ -r "<plan-file>" ]] || { echo "plan file <plan-file> is missing or unreadable — rerun Step 4" >&2; exit 1; }
 tasks=$(plan_task_count < "<plan-file>")
 files=$(plan_file_count < "<plan-file>")
-size=$(plan_size_for "$tasks" "$files")
+(( tasks > 0 || files > 0 )) || { echo "<plan-file> measured 0 tasks and 0 files — not a plan, aborting" >&2; exit 1; }
+size=$(plan_size_for "$tasks" "$files") || exit 1
 printf 'size=%s tasks=%s files=%s\n' "$size" "$tasks" "$files" | tee plan-size.txt
 ```
 
@@ -523,21 +537,31 @@ before Step 6:
 - **Keep as one issue**: Step 6 runs unchanged and writes `size:l`.
 
 On **Split**, create one issue per part, in order, each labelled
-`needs-enrichment` so it gets its own `/enrich`:
+`needs-enrichment` so it gets its own `/enrich`. `gh issue create` prints the
+new issue's URL, so capture the number from it — part `k+1`'s body needs part
+`k`'s number, and improvising that per run is how a chain ends up broken:
 
 ```bash
-gh issue create --title "<parent title> — part <k>/<n>: <summary>" \
-  --label needs-enrichment --body-file part-<k>.md
+url=$(gh issue create --title "<parent title> — part <k>/<n>: <summary>" \
+  --label needs-enrichment --body-file part-<k>.md)
+part_number=${url##*/}
+[[ "$part_number" =~ ^[0-9]+$ ]] || { echo "could not read the part issue number from '$url'" >&2; exit 1; }
 ```
 
 `part-<k>.md` names the parent issue, the parent's spec and plan paths, and the
 task range the part covers. A part that depends on the part before it gets an
-ADR-003 marker on a line of its own, `Blocked by: #<number of part k-1>`, so
-chain-dispatch walks the parts in order. Then Step 6 on the parent puts a
-`## Split into` list of the part issues where the `## Implementation Plan`
-section would go, still writes `size:l`, and clears the readiness labels as
-usual: the parent is a tracking issue now, not a dispatch target. Step 7 lists
-the part URLs and says to run `/enrich` on each.
+ADR-003 marker on a line of its own, `Blocked by: #<number of part k-1>` — the
+`$part_number` captured on the previous iteration — so chain-dispatch walks the
+parts in order. Write `part-<k+1>.md` after part `k` is created, not before.
+
+Then Step 6 on the parent puts a `## Split into` list of the part issues where
+the `## Implementation Plan` section would go, still writes `size:l`, and clears
+the readiness labels as usual. The parent is a tracking issue now, not a
+dispatch target, so **also label it `needs-human`** in that same Step 6 edit:
+without it the only thing stopping a dispatch is `/gh:implement`'s precondition
+5 (no `## Implementation Plan` section), which costs a whole dispatch to
+discover, and `scripts/autopilot.sh` does not pick up an issue carrying
+`needs-human`. Step 7 lists the part URLs and says to run `/enrich` on each.
 
 #### `size:l` under `--headless`: escalate, never split
 
@@ -545,10 +569,17 @@ the part URLs and says to run `/enrich` on each.
 does not loosen it. The run still completes Step 6 in full (body with the inlined
 plan, the `size:l` label, readiness labels cleared), so the human arrives at a
 complete plan and only has to choose between splitting it and dispatching it as
-is. At the end of Step 6, in place of the plain lock release, post the reason:
+is. At the end of Step 6, in place of the plain lock release, post the reason.
+
+This comment is the only explanation the human gets for the escalation, so
+guard the extraction the way the Step 6 label write does — an absent
+`plan-size.txt` leaves all three variables empty, and a malformed one passes
+the line through `sed` unchanged, giving a comment that reads `⚠️ size:size=l`:
 
 ```bash
 read -r size tasks files < <(sed -E 's/^size=([sml]) tasks=([0-9]+) files=([0-9]+)$/\1 \2 \3/' plan-size.txt)
+[[ "$size" =~ ^[sml]$ && "$tasks" =~ ^[0-9]+$ && "$files" =~ ^[0-9]+$ ]] \
+  || { echo "plan-size.txt missing or malformed, run Step 5.6 first" >&2; exit 1; }
 gh issue comment $ISSUE --body "⚠️ size:$size ($tasks tasks, $files files): split into sub-issues or dispatch by hand — headless /enrich does not split on its own."
 ```
 
