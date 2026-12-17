@@ -187,8 +187,12 @@ selffix_azdo() {
 }
 
 fresh_world
-selffix_azdo self-fix-agent
+rm -f "$T/sha"; : > "$T/sha"
+selffix_azdo self-fix-agent SELF_FIX_SHA_FILE="$T/sha"
 assert_eq "self_fix_pushes_with_extraheader: exit 0" "0" "$RC"
+# #738: the loop re-reviews the SHA this push produced, so it has to be reported.
+assert_eq "self_fix_reports_pushed_sha: sha file holds the pushed commit" \
+  "$(git -C "$B" rev-parse agent/x)" "$(cat "$T/sha")"
 assert_eq "self_fix_pushes_with_extraheader: remote has the fix commit" \
   "$(git -C "$W" rev-parse HEAD)" "$(git -C "$B" rev-parse agent/x)"
 assert_eq "self_fix_pushes_with_extraheader: author is ai-implement" \
@@ -221,8 +225,11 @@ assert_eq "self_fix_identity_survives_env_override: author and committer" \
 
 fresh_world
 BEFORE="$(git -C "$B" rev-parse agent/x)"
-selffix_azdo self-fix-agent-pipeline
+rm -f "$T/sha"; : > "$T/sha"
+selffix_azdo self-fix-agent-pipeline SELF_FIX_SHA_FILE="$T/sha"
 assert_eq "self_fix_guard_blocks_pipeline_file: exit 3" "3" "$RC"
+assert_eq "self_fix_guard_blocks_pipeline_file: no SHA reported (nothing pushed, #738)" \
+  "0" "$(wc -c < "$T/sha" | tr -d ' ')"
 assert_eq "self_fix_guard_blocks_pipeline_file: remote unchanged" "$BEFORE" "$(git -C "$B" rev-parse agent/x)"
 assert_not_contains "self_fix_guard_blocks_pipeline_file: no push" " push " "$SF_LOG"
 assert_contains "self_fix_guard_blocks_pipeline_file: stop file names the path" \

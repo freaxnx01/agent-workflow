@@ -29,6 +29,8 @@
 # Optional environment variables:
 #   AGENT, MODEL           forwarded to self-fix-pr.sh
 #   SELF_FIX_STOP_FILE     file that receives one line explaining exit 3 or 4
+#   SELF_FIX_SHA_FILE      file that receives the pushed commit SHA after
+#                          push_branch succeeds (#738)
 #
 # Exit codes:
 #   0  fixed and pushed
@@ -48,6 +50,7 @@ IFS=$'\n\t'
 SF_HEAD_REF="$HEAD_REF"
 SF_BASE_REF="origin/$DEFAULT_BRANCH"
 SF_STOP_FILE="${SELF_FIX_STOP_FILE:-}"
+SF_SHA_FILE="${SELF_FIX_SHA_FILE:-}"
 SF_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SF_AGENT_WS=''   # the fix agent's own workspace in pipeline mode; empty locally
 SF_TMP=''        # handoff dir for the bundles that cross the boundary
@@ -161,6 +164,8 @@ main() {
   run_pipeline_file_guard
 
   push_branch "$SF_HEAD_REF" || stop 4 "self-fix stopped: could not push the fix to $SF_HEAD_REF"
+  # The loop re-reviews this SHA; it never re-reads it from the forge (#738).
+  [[ -z "$SF_SHA_FILE" ]] || git rev-parse HEAD > "$SF_SHA_FILE"
 }
 
 main "$@"
