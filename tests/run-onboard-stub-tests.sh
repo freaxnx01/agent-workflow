@@ -75,7 +75,7 @@ health_stub() {
   )
 }
 
-# review_stub [AI_MERGE] [HUMAN_MERGE] — echoes the generated agent-review.yml (#739).
+# review_stub [AI_MERGE] [HUMAN_MERGE] [RUNNER_LABELS] — echoes the generated agent-review.yml (#739).
 review_stub() {
   # shellcheck disable=SC2034
   (
@@ -83,6 +83,7 @@ review_stub() {
     PIPELINE_REPO='freaxnx01/agent-workflow'
     AI_MERGE="${1:-false}"
     HUMAN_MERGE="${2:-true}"
+    RUNNER_LABELS="${3:-[\"ubuntu-latest\"]}"
     # shellcheck disable=SC1090
     source <(sed -n '/^build_review_yml()/,/^}/p' "$SRC")
     build_review_yml
@@ -296,6 +297,9 @@ assert_contains $'permissions:\n  contents: write\n  pull-requests: write\n  iss
   "$review" "grants the union of the callee's job permissions"
 review="$(review_stub true false)"
 assert_contains 'ai-review-ai-merge: true' "$review" "mirrors the ai-merge lane"
+assert_contains $'runner-labels: \'["ubuntu-latest"]\'' "$review" "passes the default runner labels like agent.yml"
+review="$(review_stub false true '["self-hosted","homelab"]')"
+assert_contains $'runner-labels: \'["self-hosted","homelab"]\'' "$review" "passes --runner-labels through like agent.yml"
 
 # --- summary -------------------------------------------------------------
 

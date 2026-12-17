@@ -512,6 +512,7 @@ jobs:
       PIPELINE_APP_PRIVATE_KEY: \${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
     with:
       pr-number: \${{ inputs.pr-number }}
+      runner-labels: '$RUNNER_LABELS'
       pipeline-ref: $REF$lanes
 YAML
 }
