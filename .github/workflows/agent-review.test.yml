@@ -1,0 +1,225 @@
+name: agent-review-test
+
+# Layer-2 test for agent-review.yml (#739). Every scenario stubs the agent
+# (stub-review-verdict) and the PR (stub-pr-json), so nothing reaches GitHub:
+# tests/mocks/gh is on PATH in every job. The PR body's `Closes #9100` names
+# the issue, so the fixture names no repository.
+#
+# Each caller uses its own PR number: the callee's concurrency group is keyed
+# on it with cancel-in-progress: false, and GitHub keeps only one pending run
+# per group, so callers sharing a number would cancel each other.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/agent-review.yml
+      - .github/workflows/agent-review.test.yml
+      - scripts/**
+      - tests/**
+
+# Must equal the union of agent-review.yml's job permissions (#34, #435);
+# tests/run-script-tests.sh asserts it.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: agent-review-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  call-approve:
+    name: Review-only — human-merge approve
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9101
+      local-scripts: true
+      ai-review-human-merge: true
+      stub-issue-labels: ai-review-human-merge
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9101,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-request-changes:
+    name: Review-only — human-merge request_changes
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9102
+      local-scripts: true
+      ai-review-human-merge: true
+      stub-issue-labels: ai-review-human-merge
+      stub-review-verdict: request_changes
+      stub-pr-json: '{"number":9102,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-refused-author:
+    name: Review-only — author not allowlisted
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9103
+      local-scripts: true
+      ai-review-human-merge: true
+      stub-issue-labels: ai-review-human-merge
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9103,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"some-human"},"body":"Closes #9100","closingIssuesReferences":[]}'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-refused-fork:
+    name: Review-only — fork PR
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9104
+      local-scripts: true
+      ai-review-human-merge: true
+      stub-issue-labels: ai-review-human-merge
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9104,"state":"OPEN","isDraft":true,"isCrossRepository":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-idempotent:
+    name: Review-only — head already reviewed
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9105
+      local-scripts: true
+      ai-review-human-merge: true
+      stub-issue-labels: ai-review-human-merge
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9105,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+      stub-existing-comments: |
+        <!-- review-pr:0123456789abcdef0123456789abcdef01234567 -->
+        <!-- ai-review: {"v":1,"verdict":"approve","head_sha":"0123456789abcdef0123456789abcdef01234567"} -->
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-ai-merge-approve:
+    name: Review-only — AI-merge approve
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9106
+      local-scripts: true
+      ai-review-ai-merge: true
+      stub-issue-labels: ai-review-ai-merge
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9106,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+      stub-pr-files: |
+        src/foo.ts
+        tests/foo.test.ts
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  verify-approve:
+    name: Assert human-merge approve promotes to ready, never merges
+    needs: call-approve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      LANE:    ${{ needs.call-approve.outputs.lane }}
+      VERDICT: ${{ needs.call-approve.outputs.verdict }}
+      READY:   ${{ needs.call-approve.outputs.ready-attempted }}
+      MERGE:   ${{ needs.call-approve.outputs.merge-attempted }}
+    steps:
+      - name: Assert lane, verdict, promotion
+        run: |
+          [[ "$LANE" == "human-merge" ]] || { echo "::error::lane=$LANE (want human-merge)"; exit 1; }
+          [[ "$VERDICT" == "approve" ]] || { echo "::error::verdict=$VERDICT (want approve)"; exit 1; }
+          [[ "$READY" == "true" ]] || { echo "::error::ready=$READY (want true)"; exit 1; }
+          [[ "$MERGE" == "false" ]] || { echo "::error::merge=$MERGE (want false)"; exit 1; }
+
+  verify-request-changes:
+    name: Assert request_changes is held, not fixed or promoted
+    needs: call-request-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      VERDICT: ${{ needs.call-request-changes.outputs.verdict }}
+      READY:   ${{ needs.call-request-changes.outputs.ready-attempted }}
+      MERGE:   ${{ needs.call-request-changes.outputs.merge-attempted }}
+    steps:
+      - name: Assert held
+        run: |
+          [[ "$VERDICT" == "request_changes" ]] || { echo "::error::verdict=$VERDICT (want request_changes)"; exit 1; }
+          [[ "$READY" == "false" ]] || { echo "::error::ready=$READY (want false)"; exit 1; }
+          [[ "$MERGE" == "false" ]] || { echo "::error::merge=$MERGE (want false)"; exit 1; }
+
+  verify-refused-author:
+    name: Assert a non-allowlisted author is refused before any review
+    needs: call-refused-author
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      FOUND:   ${{ needs.call-refused-author.outputs.found }}
+      REASON:  ${{ needs.call-refused-author.outputs.refusal-reason }}
+      VERDICT: ${{ needs.call-refused-author.outputs.verdict }}
+    steps:
+      - name: Assert refused, no verdict
+        run: |
+          [[ "$FOUND" == "false" ]] || { echo "::error::found=$FOUND (want false)"; exit 1; }
+          [[ "$REASON" == *allowlist* ]] || { echo "::error::reason=$REASON (want the allowlist refusal)"; exit 1; }
+          [[ -z "$VERDICT" ]] || { echo "::error::verdict=$VERDICT (want none — no review may run)"; exit 1; }
+
+  verify-refused-fork:
+    name: Assert a fork PR is refused before any review
+    needs: call-refused-fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      FOUND:   ${{ needs.call-refused-fork.outputs.found }}
+      REASON:  ${{ needs.call-refused-fork.outputs.refusal-reason }}
+      VERDICT: ${{ needs.call-refused-fork.outputs.verdict }}
+    steps:
+      - name: Assert refused, no verdict
+        run: |
+          [[ "$FOUND" == "false" ]] || { echo "::error::found=$FOUND (want false)"; exit 1; }
+          [[ "$REASON" == "PR is from a fork" ]] || { echo "::error::reason=$REASON"; exit 1; }
+          [[ -z "$VERDICT" ]] || { echo "::error::verdict=$VERDICT (want none — no review may run)"; exit 1; }
+
+  verify-idempotent:
+    name: Assert an already-reviewed head is not reviewed again
+    needs: call-idempotent
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      FOUND:   ${{ needs.call-idempotent.outputs.found }}
+      ALREADY: ${{ needs.call-idempotent.outputs.already-reviewed }}
+      VERDICT: ${{ needs.call-idempotent.outputs.verdict }}
+      READY:   ${{ needs.call-idempotent.outputs.ready-attempted }}
+    steps:
+      - name: Assert skipped, no gate
+        run: |
+          [[ "$FOUND" == "true" ]] || { echo "::error::found=$FOUND (want true)"; exit 1; }
+          [[ "$ALREADY" == "true" ]] || { echo "::error::already=$ALREADY (want true)"; exit 1; }
+          [[ -z "$VERDICT" ]] || { echo "::error::verdict=$VERDICT (want none — the head was reviewed)"; exit 1; }
+          [[ "$READY" != "true" ]] || { echo "::error::ready-attempted=true (no gate may run)"; exit 1; }
+
+  verify-ai-merge-approve:
+    name: Assert AI-merge approve arms the auto-merge
+    needs: call-ai-merge-approve
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      LANE:  ${{ needs.call-ai-merge-approve.outputs.lane }}
+      MERGE: ${{ needs.call-ai-merge-approve.outputs.merge-attempted }}
+    steps:
+      - name: Assert lane and merge
+        run: |
+          [[ "$LANE" == "ai-merge" ]] || { echo "::error::lane=$LANE (want ai-merge)"; exit 1; }
+          [[ "$MERGE" == "true" ]] || { echo "::error::merge=$MERGE (want true)"; exit 1; }

@@ -5473,6 +5473,20 @@ assert_equals "$granted" "$needed" \
 assert_contains "$granted" "actions: write" \
   "the caller grants actions: write (the #421 regression)"
 
+section "agent-review.test.yml — caller permissions cover the callee (#739)"
+
+REVIEW_CALLEE="$ROOT/.github/workflows/agent-review.yml"
+REVIEW_CALLER="$ROOT/.github/workflows/agent-review.test.yml"
+assert_equals "$(perm_caller "$REVIEW_CALLER")" "$(perm_union "$REVIEW_CALLEE")" \
+  "the agent-review test caller grants exactly the union of the callee's job permissions"
+# Two missing files compare equal as empty strings; pin a real grant.
+assert_contains "$(perm_union "$REVIEW_CALLEE")" "issues: write" \
+  "the agent-review permission union is read from the workflow, not empty"
+review_wf="$(cat "$REVIEW_CALLEE")"
+assert_contains "$review_wf" 'cancel-in-progress: false' \
+  "a second dispatch queues behind the first instead of racing the pre-check"
+assert_not_contains "$review_wf" 'self-fix-loop.sh' "the review-only run never self-fixes (A2)"
+
 # Every opencode ensure-toolchain step must honour dry-run. The Layer-2
 # scenarios put tests/mocks/ on PATH; install-opencode.sh calls curl, hits the
 # mock, downloads nothing, and the checksum guard correctly refuses — failing
