@@ -428,6 +428,12 @@ assert_contains "$out" 'decision=stop'   "out_of_credits -> stop"
 assert_contains "$out" 'delay-seconds=0' "out_of_credits -> no delay"
 assert_not_contains "$out" 'unknown CLASS' "out_of_credits is a known class"
 
+out="$(CLASS=claude_billing ATTEMPT=1 ISSUE_NUMBER=1 REPO=o/r DRY_RUN=1 \
+  bash "$ROOT/scripts/retry-dispatch.sh" 2>&1)"
+assert_contains "$out" 'decision=stop'   "claude_billing -> stop"
+assert_contains "$out" 'delay-seconds=0' "claude_billing -> no delay"
+assert_not_contains "$out" 'unknown CLASS' "claude_billing is a known class"
+
 # --- Task 2: a paused run is not an attempt --------------------------------
 
 # render_report [FAILURE_CLASS] — the run report post-run-report.sh renders for
