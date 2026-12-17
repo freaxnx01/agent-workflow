@@ -122,6 +122,22 @@ else
   pass "an unknown size is refused"
 fi
 
+# --- ensure-issue-labels.sh -------------------------------------------------
+
+LABELS="$ROOT/scripts/ensure-issue-labels.sh"
+
+section "ensure-issue-labels creates the size labels"
+
+d="$WORK/labels"; mkdir -p "$d"
+env PATH="$ROOT/tests/mocks:$PATH" GH_MOCK_LOG="$d/gh" REPO=owner/repo \
+  bash "$LABELS" >/dev/null 2>&1 || true
+for s in s m l; do
+  line="$(grep "label create size:$s " "$d/gh" || true)"
+  assert_has "size:$s is created" "label create size:$s" "$line"
+  assert_has "size:$s uses the library colour" "--color $(size_label_color "$s")" "$line"
+  assert_has "size:$s uses the library description" "$(size_label_desc "$s")" "$line"
+done
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
   printf 'failed:\n'; printf '  - %s\n' "${FAIL_NAMES[@]}"

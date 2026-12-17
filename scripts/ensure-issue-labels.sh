@@ -63,6 +63,11 @@
 #                `gh issue edit --add-label`, which fails outright on a label that
 #                does not exist — so without it the escalation silently drops
 #                instead of flagging a human
+#   sizing     size:s, size:m, size:l
+#              — written by /enrich (Step 6) from the plan's task and file
+#                counts, read by bridge's dispatch ladder (sizeRank). Colours,
+#                descriptions and thresholds are defined in lib/plan-size.sh so
+#                /enrich and this script cannot drift (#694)
 #
 # Idempotent: existing labels are preserved unchanged (`gh label create` errors
 # when the label exists; we ignore that error rather than passing `--force`, so
@@ -88,6 +93,8 @@ source "$_EIL_HERE/lib/forge.sh"
 source "$_EIL_HERE/lib/paused-issues.sh"
 # shellcheck source=scripts/lib/intake-label.sh
 source "$_EIL_HERE/lib/intake-label.sh"
+# shellcheck source=scripts/lib/plan-size.sh
+source "$_EIL_HERE/lib/plan-size.sh"
 
 if [[ -z "${REPO:-}" ]]; then
   printf 'error: REPO must be set\n' >&2
@@ -150,3 +157,7 @@ create "$INTAKE_LABEL" "$INTAKE_LABEL_COLOR" "$INTAKE_LABEL_DESC"
 
 create enrichment-ongoing FBCA04 'Another /enrich session is actively enriching this issue — do not start a second one'
 create needs-human D93F0B 'Autopilot could not decide this unattended — a human must resolve it'
+
+for size in s m l; do
+  create "size:$size" "$(size_label_color "$size")" "$(size_label_desc "$size")"
+done
