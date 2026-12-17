@@ -17,6 +17,11 @@
 # `model_not_found` (#518) is alert-only, because a wrong model id on one
 # issue's label says nothing about the other issues in the repo.
 #
+# The reasons:
+#   out_of_credits  the OpenRouter key limit or the account balance is used up
+#   claude_billing  Anthropic refused the call for billing — an API key's spend
+#                   limit, or a subscription's spend / usage limit (#797)
+#
 # Sourced, not executed. Exposes:
 #   is_pause_class <class>           0 when the class pauses the pipeline
 #   pause_reason_for_class <class>   the reason id
@@ -25,6 +30,7 @@
 
 PAUSE_REASONS=(
   'out_of_credits|out_of_credits|OpenRouter key limit / credits exhausted|Top up credits or raise the key limit at https://openrouter.ai/settings/keys, then resume.'
+  'claude_billing|claude_billing|Claude API spend limit / usage limit reached|Raise the limit (subscription: https://claude.ai/admin-settings/usage; API key: the Anthropic Console limits page) or wait for the reset the error names, then resume.'
 )
 
 # Match on either the class or the reason id, so callers that only have one of
