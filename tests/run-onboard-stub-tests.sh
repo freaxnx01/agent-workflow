@@ -75,6 +75,20 @@ health_stub() {
   )
 }
 
+# review_stub [AI_MERGE] [HUMAN_MERGE] — echoes the generated agent-review.yml (#739).
+review_stub() {
+  # shellcheck disable=SC2034
+  (
+    REF='v2'
+    PIPELINE_REPO='freaxnx01/agent-workflow'
+    AI_MERGE="${1:-false}"
+    HUMAN_MERGE="${2:-true}"
+    # shellcheck disable=SC1090
+    source <(sed -n '/^build_review_yml()/,/^}/p' "$SRC")
+    build_review_yml
+  )
+}
+
 # intake_stub — echoes the generated issue-intake.yml (#549). Same extraction
 # trick as stub().
 intake_stub() {
@@ -257,6 +271,31 @@ if command -v yamllint >/dev/null 2>&1; then
 else
   printf '  %s- skipped YAML validation (yamllint not installed)%s\n' "$C_DIM" "$C_OFF"
 fi
+
+section "review stub — review-only re-run of an existing PR (#739)"
+
+review="$(review_stub false true)"
+assert_contains 'uses: freaxnx01/agent-workflow/.github/workflows/agent-review.yml@v2' \
+  "$review" "calls the review workflow at the pinned ref"
+assert_contains 'workflow_dispatch:' "$review" "runs on a manual dispatch"
+assert_contains 'pr-number:' "$review" "takes the PR number as input"
+# shellcheck disable=SC2016  # literal Actions expression
+assert_contains 'pr-number: ${{ inputs.pr-number }}' "$review" "passes the PR number through"
+assert_contains 'ai-review-human-merge: true' "$review" "mirrors the human-merge lane"
+assert_not_contains 'ai-review-ai-merge: true' "$review" "no ai-merge lane unless asked"
+assert_contains 'pipeline-ref: v2' "$review" "scripts come from the same ref"
+# shellcheck disable=SC2016  # literal Actions expression
+assert_contains 'CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}' "$review" "forwards the review token"
+# shellcheck disable=SC2016  # literal Actions expression
+assert_contains 'CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}' "$review" "forwards the team token (#824)"
+# shellcheck disable=SC2016  # literal Actions expression
+assert_contains 'CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}' "$review" "forwards the personal token (#824)"
+# shellcheck disable=SC2016  # literal Actions expression
+assert_contains 'PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}' "$review" "forwards the App id (A3)"
+assert_contains $'permissions:\n  contents: write\n  pull-requests: write\n  issues: write' \
+  "$review" "grants the union of the callee's job permissions"
+review="$(review_stub true false)"
+assert_contains 'ai-review-ai-merge: true' "$review" "mirrors the ai-merge lane"
 
 # --- summary -------------------------------------------------------------
 

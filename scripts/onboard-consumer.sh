@@ -14,7 +14,8 @@
 #   5. Consumer stub— commit .github/workflows/agent.yml, pipeline-health.yml,
 #                     issue-intake.yml and issue-milestone.yml (and
 #                     chain-dispatch.yml with
-#                     --chain) — via the GitHub API, no local clone
+#                     --chain, and agent-review.yml — the review-only re-run —
+#                     when a review lane is on) — via the GitHub API, no local clone
 #                     required. Idempotent. Commits DIRECTLY to the repo's
 #                     default branch by default (this is operator-invoked,
 #                     one-shot infra bootstrapping, not day-to-day app code);
@@ -476,6 +477,45 @@ jobs:
 YAML
 }
 
+# The review-only re-run (#739): reviews an existing pipeline PR's current head
+# again, as the pipeline identity, without re-implementing. Only useful with a
+# review lane, so it is emitted only when one is on.
+build_review_yml() {
+  local lanes=''
+  [[ "$AI_MERGE" == true ]] && lanes+=$'\n      ai-review-ai-merge: true'
+  [[ "$HUMAN_MERGE" == true ]] && lanes+=$'\n      ai-review-human-merge: true'
+  cat <<YAML
+name: Agent review
+on:
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pipeline PR to review again (its current head)
+        required: true
+        type: number
+
+# The union of agent-review.yml's job permissions; less fails the run at
+# startup_failure.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  review:
+    uses: $PIPELINE_REPO/.github/workflows/agent-review.yml@$REF
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: \${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: \${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: \${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
+      PIPELINE_APP_ID: \${{ secrets.PIPELINE_APP_ID }}
+      PIPELINE_APP_PRIVATE_KEY: \${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+    with:
+      pr-number: \${{ inputs.pr-number }}
+      pipeline-ref: $REF$lanes
+YAML
+}
+
 ensure_branch() {
   # Create $BRANCH off $DEFAULT_BRANCH if it doesn't already exist.
   if gh api "repos/$REPO/git/ref/heads/$BRANCH" >/dev/null 2>&1; then
@@ -536,6 +576,10 @@ elif [[ "$DIRECT_TO_MAIN" == true ]]; then
     build_chain_yml | put_file ".github/workflows/chain-dispatch.yml" \
       "ci(agent-workflow): add chain-dispatch stub"
   fi
+  if [[ "$AI_MERGE" == true || "$HUMAN_MERGE" == true ]]; then
+    build_review_yml | put_file ".github/workflows/agent-review.yml" \
+      "ci(agent-workflow): add review-only re-run stub"
+  fi
 else
   info "Committing consumer stub on branch $BRANCH"
   ensure_branch
@@ -550,6 +594,10 @@ else
   if [[ "$CHAIN" == true ]]; then
     build_chain_yml | put_file ".github/workflows/chain-dispatch.yml" \
       "ci(agent-workflow): add chain-dispatch stub"
+  fi
+  if [[ "$AI_MERGE" == true || "$HUMAN_MERGE" == true ]]; then
+    build_review_yml | put_file ".github/workflows/agent-review.yml" \
+      "ci(agent-workflow): add review-only re-run stub"
   fi
   open_pr "ci: onboard onto agent-workflow"
 fi

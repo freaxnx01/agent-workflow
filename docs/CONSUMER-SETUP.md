@@ -453,6 +453,55 @@ Never set this to a value that matches arbitrary humans — gate 1's purpose is 
 
 Both only take effect on the next run; PRs that already armed `gh pr merge --auto` will still land once required checks pass. Disarm in-flight with `gh pr merge --disable-auto <PR>`.
 
+## 2b. Re-running the AI review on an existing PR
+
+Use this when a pipeline PR needs its AI review again without re-implementing the issue: the implement run failed after it opened the PR, a human pushed to the pipeline branch, or the last verdict is stale or `review_failed`. It reviews the PR's **current head** as the pipeline identity and applies the lane's gate: on approve the human-merge lane promotes the draft to ready, the AI-merge lane arms auto-merge behind the merge envelope.
+
+It is a separate stub. `scripts/onboard-consumer.sh` writes it as `.github/workflows/agent-review.yml` whenever a review lane is on; to add it by hand:
+
+```yaml
+name: Agent review
+on:
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pipeline PR to review again (its current head)
+        required: true
+        type: number
+
+# The union of agent-review.yml's job permissions; less fails the run at
+# startup_failure.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+jobs:
+  review:
+    uses: freaxnx01/agent-workflow/.github/workflows/agent-review.yml@v2
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+      PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+    with:
+      pr-number: ${{ inputs.pr-number }}
+      pipeline-ref: v2
+      ai-review-human-merge: true
+```
+
+Mirror the lane inputs (`ai-review-human-merge` / `ai-review-ai-merge`) and any `pipeline-author-allowlist` from the repo's `agent.yml`. Trigger it with:
+
+```bash
+gh workflow run agent-review.yml -f pr-number=N
+```
+
+- **What it refuses:** fork PRs, closed or non-draft (ready) PRs, authors outside the allowlist, and PRs that do not close exactly one issue. A refusal is an `::error::` annotation on a green run, not a red one.
+- **Repeat dispatches are free:** a second dispatch for a head that already carries a usable review posts nothing.
+- **It never self-fixes:** a `request_changes` verdict is held, not fixed.
+- **Release ordering:** the stub's `pipeline-ref` must point at a release that contains `agent-review.yml`; see "Release ordering matters" above.
+
 ## 3. Using OpenCode via OpenRouter (optional)
 
 The pipeline supports a second agent backend besides Claude Code — [OpenCode](https://github.com/opencode-ai/opencode) talking to [OpenRouter](https://openrouter.ai) (Mistral models are the obvious first stop, but any model on OpenRouter works). Per ADR-001, the result-shape contract is identical to the Claude path, so downstream scripts don't branch on agent identity.
