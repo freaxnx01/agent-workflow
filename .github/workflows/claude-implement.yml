@@ -99,6 +99,12 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
+      # Optional (#824): picked by the issue's `billing:team` /
+      # `billing:personal` label; unset falls back to CLAUDE_CODE_OAUTH_TOKEN.
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL:
+        required: false
       # Optional (#540). Declared here too: this shim forwards with
       # `secrets: inherit`, but a caller can only pass a secret the shim
       # declares.

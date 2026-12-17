@@ -3838,6 +3838,12 @@ assert_contains "$log" 'label create turns:80 --repo owner/repo'  "creates turns
 assert_contains "$log" 'label create turns:120 --repo owner/repo' "creates turns:120"
 assert_contains "$log" 'label create turns:160 --repo owner/repo' "creates turns:160"
 
+# Billing labels (applied by the dispatchers from the host's host.conf, read
+# by agent-implement.yml to pick the OAuth secret). Both must exist before a
+# dispatch: the edit adds one and removes the other (#824).
+assert_contains "$log" 'label create billing:team --repo owner/repo'     "creates billing:team (#824)"
+assert_contains "$log" 'label create billing:personal --repo owner/repo' "creates billing:personal (#824)"
+
 ec="$(run_capture_ec env bash "$ROOT/scripts/ensure-issue-labels.sh")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
 

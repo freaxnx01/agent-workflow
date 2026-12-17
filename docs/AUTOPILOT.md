@@ -217,6 +217,11 @@ that reason.
    a `--user` unit with no login session, because go-passbolt-cli keeps its
    key and passphrase in its own config (no GPG agent), and the user has
    linger enabled.
+   **EDIT POINT — the `.envrc` directory.** `~/repos/github/freaxnx01/public`
+   is the documented default. On some hosts the `.envrc` sits one level up;
+   then every `direnv exec <dir>` path in this document and in
+   `setup/agent-autopilot.service` (the `direnv allow` line and `ExecStart`)
+   must name that same directory.
 3. **Dry run.** `direnv exec ~/repos/github/freaxnx01/public scripts/autopilot.sh --dry-run`.
    Nothing is written, and no nested session runs. Read every line before
    going further.
@@ -235,6 +240,30 @@ that reason.
    same silent drop described under "When something is wedged" below. Raise
    `TimeoutStartSec` to match if you raise either config value.
 6. **Only then** add a real repo to the allowlist.
+
+## Billing
+
+Each dispatcher host can pin which Claude subscription its `ai-implement` runs
+bill. Put `billing=team` or `billing=personal` in
+`~/.config/agent-workflow/host.conf` (example: `setup/host.conf.example`;
+override the path with `AGENT_WORKFLOW_HOST_CONF`) on the team host or the
+personal host respectively.
+
+- On dispatch, autopilot adds the issue label `billing:team` or
+  `billing:personal` in its single dispatch edit and removes the opposite one,
+  so a re-dispatch from the other host flips the label.
+- The label selects the consumer secret `CLAUDE_CODE_OAUTH_TOKEN_TEAM` or
+  `CLAUDE_CODE_OAUTH_TOKEN_PERSONAL` for every Claude call of the run
+  (implement, review, self-fix). See "Per-billing OAuth tokens" in
+  [CONSUMER-SETUP.md](CONSUMER-SETUP.md) for the secrets.
+- Fallback to `CLAUDE_CODE_OAUTH_TOKEN`: no label, both labels, or the selected
+  secret unset (the last two with a `::warning::`).
+- No `host.conf` or no `billing` key means no label. Any other value (including
+  `Team`) is invalid: the driver exits `4` before writing anything, also in
+  `--dry-run`.
+- `/gh:implement` applies the same label and needs
+  `~/.claude/scripts/lib/host-billing.sh`; re-run `setup/link-commands.sh`
+  after updating so the helper is installed.
 
 ## Reading the log
 
@@ -286,7 +315,7 @@ The process's own exit code, distinct from the per-line outcomes above:
 | `1` | A SIGPIPE landed after the run had already written something — a truncated run that already mutated state. A clean, no-write SIGPIPE still exits `0` |
 | `2` | Usage error |
 | `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; with `enrich_runtime=sdk` also `node` or the runner's `node_modules`) |
-| `4` | The config is invalid or unreadable — the message names the offending file and line — or `enrich_runtime=sdk` is set without `AUTOPILOT_ANTHROPIC_API_KEY` |
+| `4` | The config is invalid or unreadable — the message names the offending file and line — `enrich_runtime=sdk` is set without `AUTOPILOT_ANTHROPIC_API_KEY`, or `host.conf` holds an invalid `billing` value (#824) |
 | `5` | `GH_TOKEN` is not set or empty — launched without `direnv exec`, the `.envrc` is not `direnv allow`ed, or Passbolt was unreachable (the `.envrc` discards passbolt's errors, so an outage arrives as an empty token). Nothing was read or written |
 
 ## When something is wedged

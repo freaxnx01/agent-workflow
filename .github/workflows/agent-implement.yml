@@ -321,6 +321,19 @@ on:
       CLAUDE_CODE_OAUTH_TOKEN:
         description: OAuth token for Claude Code (generated via `claude setup-token`).
         required: true
+      CLAUDE_CODE_OAUTH_TOKEN_TEAM:
+        description: |
+          Optional (#824). OAuth token of the team subscription, used for
+          every Claude call of a run whose issue carries the `billing:team`
+          label. Empty or unset falls back to CLAUDE_CODE_OAUTH_TOKEN.
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL:
+        description: |
+          Optional (#824). OAuth token of the personal subscription, used for
+          every Claude call of a run whose issue carries the
+          `billing:personal` label. Empty or unset falls back to
+          CLAUDE_CODE_OAUTH_TOKEN.
+        required: false
       ANTHROPIC_API_KEY:
         description: |
           Anthropic API key from the Console organization linked to the Max
@@ -471,6 +484,7 @@ jobs:
       max-turns:           ${{ steps.triage_turns.outputs.turns }}
       has-plan:            ${{ steps.issue.outputs.has-plan }}
       has-api-key:         ${{ steps.api_key.outputs.has-api-key }}
+      billing:             ${{ steps.billing.outputs.billing }}
       attempt:             ${{ steps.attempt_cap.outputs.attempt }}
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
       agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}
@@ -724,6 +738,25 @@ jobs:
           HAS_OPENROUTER_KEY: ${{ secrets.OPENROUTER_API_KEY != '' }}
         run: bash .claude-pipeline/scripts/classify-agent.sh
 
+      # Which OAuth secret every Claude call of this run bills to (#824): the
+      # `billing:team` / `billing:personal` label picks the _TEAM / _PERSONAL
+      # secret. No label falls back to CLAUDE_CODE_OAUTH_TOKEN silently; both
+      # labels, or an unset selected secret, fall back to it with a
+      # `::warning::`. Skipped in stub mode, where the
+      # empty output selects the fallback as well. Not gated on has-api-key:
+      # the review jobs use the result even when the SDK step implements.
+      - name: Classify billing
+        if: ${{ !inputs.stub-claude }}
+        id: billing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          # Presence only — the secrets themselves are never passed to this step.
+          HAS_TEAM_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM != '' }}
+          HAS_PERSONAL_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL != '' }}
+        run: bash .claude-pipeline/scripts/classify-billing.sh
+
       - name: Ensure OpenCode toolchain
         # The base "Ensure toolchain" step runs before agent classification, so
         # it can't know the resolved agent — and the agent is commonly chosen by
@@ -872,7 +905,10 @@ jobs:
           # so a key here would spend purchased credit (#752, measured on
           # agent-action-sandbox#30). "Run Claude Agent SDK" below takes over.
           # tests/run-api-key-billing-tests.sh keeps the key out of this step.
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Which subscription: the issue's `billing:team` / `billing:personal`
+          # label, via "Classify billing" above (#824); unlabelled or skipped
+          # falls back to CLAUDE_CODE_OAUTH_TOKEN.
+          claude_code_oauth_token: ${{ steps.billing.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || steps.billing.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt_file: ${{ steps.issue.outputs.prompt-file }}
           # Everything the agent's behaviour depends on goes through
           # `claude_args`, because the action's main branch replaced the
@@ -1907,7 +1943,7 @@ jobs:
           # self_fix object (ADR-022 item 3) instead of advertising a cap that
           # will never be spent. A cap of 0 drops it too: the loop no-ops.
           SELF_FIX_MAX: ${{ inputs.self-fix && inputs.self-fix-max-iterations || '' }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.implement.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || needs.implement.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: bash .claude-pipeline/scripts/review-pr.sh
 
       - name: Stub agent review (test mode)
@@ -1984,7 +2020,7 @@ jobs:
           MODEL: ${{ inputs.review-model }}
           FIX_AGENT: ${{ needs.implement.outputs.agent }}
           FIX_MODEL: ${{ needs.implement.outputs.model }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.implement.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || needs.implement.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           STUB_VERDICT_SEQUENCE: ${{ inputs.stub-self-fix-verdict-sequence }}
         run: bash .claude-pipeline/scripts/self-fix-loop.sh
@@ -2465,7 +2501,7 @@ jobs:
           # self_fix object (ADR-022 item 3) instead of advertising a cap that
           # will never be spent. A cap of 0 drops it too: the loop no-ops.
           SELF_FIX_MAX: ${{ inputs.self-fix && inputs.self-fix-max-iterations || '' }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.implement.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || needs.implement.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
         run: bash .claude-pipeline/scripts/review-pr.sh
 
       - name: Stub agent review (test mode)
@@ -2535,7 +2571,7 @@ jobs:
           MODEL: ${{ inputs.review-model }}
           FIX_AGENT: ${{ needs.implement.outputs.agent }}
           FIX_MODEL: ${{ needs.implement.outputs.model }}
-          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ needs.implement.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || needs.implement.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           STUB_VERDICT_SEQUENCE: ${{ inputs.stub-self-fix-verdict-sequence }}
         run: bash .claude-pipeline/scripts/self-fix-loop.sh

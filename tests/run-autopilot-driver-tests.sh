@@ -54,6 +54,11 @@ export AUTOPILOT_DISABLE_FLAG="$TMPDIR_T/disabled"
 # mocked, and the guard checks presence, never validity.
 export GH_TOKEN=test-token-not-real
 
+# Never read the real host.conf of the machine running the tests (#824): a
+# team or personal host would otherwise change every dispatch assertion.
+# Cases that test the billing label point this at their own temp file.
+export AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/no-host.conf"
+
 # Config: one allowlisted repo.
 printf 'max_per_run=2\nrepo=o/r:ci.yml\n' > "$TMPDIR_T/ap.conf"
 
@@ -1012,6 +1017,73 @@ resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; re
 assert_eq "sdk resolves to the SDK wrapper" "$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh" "$resolved"
 resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=cli; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
 assert_eq "cli resolves to the CLI wrapper" "$ROOT/scripts/lib/agent-cmd-enrich.sh" "$resolved"
+
+section "the host's billing label rides on the dispatch (#824)"
+
+# No host.conf: the dispatch call is exactly what it was before #824.
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$edits" in
+  *"--add-label ai-implement,ai-review-ai-merge") pass "no host.conf: dispatch carries no billing label" ;;
+  *) fail "no host.conf: dispatch carries no billing label" "edits were: $edits" ;;
+esac
+case "$edits" in
+  *billing*) fail "no host.conf: no billing label anywhere in the edit" "edits were: $edits" ;;
+  *) pass "no host.conf: no billing label anywhere in the edit" ;;
+esac
+
+# billing=team: the label and the removal of the stale opposite label share
+# the one dispatch call (#365 — a second call spawns a racing run).
+printf '# team host\nbilling = team\n' > "$TMPDIR_T/host-team.conf"
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-team.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+assert_eq "billing=team: still exactly one label write" "1" "$(printf '%s\n' "$edits" | grep -c 'issue edit')"
+case "$edits" in
+  *"--add-label ai-implement,ai-review-ai-merge,billing:team --remove-label billing:personal")
+    pass "billing=team: one call adds billing:team and removes billing:personal" ;;
+  *) fail "billing=team: one call adds billing:team and removes billing:personal" "edits were: $edits" ;;
+esac
+
+printf 'billing=personal\n' > "$TMPDIR_T/host-personal.conf"
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-personal.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)"
+edits="$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+case "$edits" in
+  *"--add-label ai-implement,ai-review-ai-merge,billing:personal --remove-label billing:team")
+    pass "billing=personal: one call adds billing:personal and removes billing:team" ;;
+  *) fail "billing=personal: one call adds billing:personal and removes billing:team" "edits were: $edits" ;;
+esac
+
+# --dry-run says which billing label a real run would apply.
+out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-team.conf" "$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run 2>&1)"
+case "$out" in
+  *"billing label: billing:team"*) pass "dry-run logs the billing label (team)" ;;
+  *) fail "dry-run logs the billing label (team)" "output was: $out" ;;
+esac
+out="$("$DRIVER" --config "$TMPDIR_T/ap.conf" --dry-run 2>&1)"
+case "$out" in
+  *"billing label: none"*) pass "dry-run logs billing label none without host.conf" ;;
+  *) fail "dry-run logs billing label none without host.conf" "output was: $out" ;;
+esac
+
+# An invalid value bills nobody silently: exit 4 before any write.
+printf 'billing=Team\n' > "$TMPDIR_T/host-bad.conf"
+rc=0; out="$(AGENT_WORKFLOW_HOST_CONF="$TMPDIR_T/host-bad.conf" GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" run_driver)" || rc=$?
+assert_eq "invalid host.conf exits 4" "4" "$rc"
+case "$out" in
+  *"$TMPDIR_T/host-bad.conf"*) pass "the error names the host.conf" ;;
+  *) fail "the error names the host.conf" "output was: $out" ;;
+esac
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "invalid host.conf: no issue write" "$(cat "$GH_MOCK_LOG")"
+else
+  pass "invalid host.conf: no issue write"
+fi
+if grep -q 'label create' "$GH_MOCK_LOG"; then
+  fail "invalid host.conf: no label create" "$(cat "$GH_MOCK_LOG")"
+else
+  pass "invalid host.conf: no label create"
+fi
+assert_eq "invalid host.conf: the enrich session never ran" "" "$(cat "$ENRICH_STUB_LOG")"
 
 section "the unit loads GH_TOKEN through direnv (#509)"
 
