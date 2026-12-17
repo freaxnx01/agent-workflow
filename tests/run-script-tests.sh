@@ -3309,6 +3309,17 @@ assert_contains "$out" 'found=false' "PR mode: a closing reference in another re
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r PIPELINE_PR_JSON='{}')"
 assert_contains "$out" 'reason=PR not found' "PR mode: unknown PR refused"
 
+# Fail closed: a PR JSON missing a field the refusal checks is refused, never waved through.
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN "$REF42" '' | jq -c 'del(.isCrossRepository)')")"
+assert_contains "$out" 'found=false'              "PR mode: missing isCrossRepository → refused"
+assert_contains "$out" 'reason=PR is from a fork' "PR mode: missing isCrossRepository → treated as a fork"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
+  PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN "$REF42" '' | jq -c 'del(.state)')")"
+assert_contains "$out" 'found=false'            "PR mode: missing state → refused"
+assert_contains "$out" 'reason=PR is not open'  "PR mode: missing state → treated as not open"
+
 ec="$(run_capture_ec env -u ISSUE_NUMBER -u PR_NUMBER REPO=o/r bash "$FIND_PR")"
 assert_equals "$ec" "2" "neither ISSUE_NUMBER nor PR_NUMBER → exit 2"
 ec="$(run_capture_ec env -u ISSUE_NUMBER PR_NUMBER=abc REPO=o/r bash "$FIND_PR")"

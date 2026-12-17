@@ -154,8 +154,8 @@ fetch_pr() {
 pr_refusal() {
   printf '%s' "$1" | jq -r '
     if (.number // null) == null then "PR not found"
-    elif .isCrossRepository == true then "PR is from a fork"
-    elif (.state // "OPEN") != "OPEN" then "PR is not open"
+    elif .isCrossRepository != false then "PR is from a fork"
+    elif .state != "OPEN" then "PR is not open"
     elif .isDraft != true then "PR is not a draft"
     else "" end'
 }
