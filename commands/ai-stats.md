@@ -56,9 +56,81 @@ writes to GitHub:
   page with label events would let a heavily relabelled issue push the closer off the
   page.
 
+- **Lane** (`ai-merge` / `human-merge` / `none`) — derived, not marked. For each
+  dispatch the review-label history is replayed up to **dispatch + 60s** (never past
+  the next dispatch) and the resulting state is read. State, not "added in the same
+  call": a redispatch does not re-add a label the issue already carries. The 60s of
+  slack exists because `/gh:implement` applies the review label in a *second* call
+  after `ai-implement`. **Human-merge wins** when both are present, as the pipeline
+  itself decides it, and the deprecated `ai-pre-preview` / `ai-auto-review` spellings
+  map onto the new ones per ADR-009.
+
+- **Source** (`manual` / `autopilot` / `bridge`) — a hidden
+  `<!-- dispatched-by: … -->` marker in a comment the dispatcher posts immediately
+  before applying `ai-implement`. The label event's own actor cannot tell them apart:
+  autopilot runs with the same PAT as the user. Writers are `/gh:implement`,
+  `scripts/autopilot.sh` and bridge. A marker pairs with a dispatch when it was posted
+  from 10 minutes before to 2 minutes after it, and between the neighbouring
+  dispatches; the closest one wins. `scripts/retry-dispatch.sh` redispatches through
+  `gh workflow run`, which creates no label event — those retries are not dispatches
+  here, and carry no marker.
+
+- **Enrichment source** (`autopilot` / `headless` / `interactive`, plus a `quick` /
+  `full` mode) — a hidden `<!-- enriched-by: …; mode: … -->` line as the first line of
+  the issue body's `## Implementation Plan`, written by `/enrich` and
+  `/enrich-phased`. It is read from the **current** body, so a re-enriched issue
+  attributes all of its earlier attempts to the latest enrichment.
+
 That means an issue closed by hand with no merged PR, or by a PR that closed nothing,
 reads as *not shipped* even if the work landed. Say so when the shipped count looks low
 rather than treating it as a pipeline failure.
+
+## JSON fields
+
+The main consumer of this collector is the bridge cockpit's **Stats** tab, not the
+terminal: `--json` is the contract, and the Markdown report is only the CLI view. Field
+names and value sets below are stable. New fields are only ever **added** — an existing
+one never changes its name, type or meaning.
+
+| Field | Type | Values / meaning |
+|---|---|---|
+| `repo` | string | `owner/name` |
+| `issue` | number | issue number |
+| `title` | string | issue title |
+| `state` | string | `OPEN` \| `CLOSED` |
+| `dispatches` | array of ISO timestamps | one per `ai-implement` label event in the window |
+| `shipped_prs` | array of numbers | merged PRs that closed the issue |
+| `runs` | array of objects | one per `## ai-implement run` comment in the window |
+| `attempts` | number | `dispatches \| length` |
+| `cost` | number | USD summed over `runs` |
+| `shipped` | boolean | `shipped_prs` is non-empty |
+| `plan` | string | `enriched` \| `none` \| `unknown` — whether a plan existed at dispatch |
+| `grade` | string | `A`–`F`, see below |
+| `dispatch_events` | array of `{at, lane, source}` | one per dispatch in the window, in time order; `at` equals the matching `dispatches` entry |
+| `dispatched_at` | ISO timestamp | first dispatch in the window |
+| `last_dispatched_at` | ISO timestamp | last dispatch in the window |
+| `lane` | string | `ai-merge` \| `human-merge` \| `none` \| `unknown` — from the **latest** dispatch in the window |
+| `source` | string | `manual` \| `autopilot` \| `bridge` \| `unknown` — from the latest dispatch |
+| `enrichment_source` | string | `autopilot` \| `headless` \| `interactive` \| `unknown` |
+| `enrichment_mode` | string | `quick` \| `full` \| `unknown` |
+
+Every value set is **closed**. Anything unrecognised — a marker that is absent, a value
+outside the set, a `--from` dump taken before these fields existed — reads `unknown`.
+It is never guessed. The raw inputs the derivation runs on (`review_events`,
+`dispatch_markers`, `enrichment`) are internal and may change shape.
+
+**Writer contract.** Any dispatcher that wants its dispatches attributed posts, as its
+own comment, immediately before it applies `ai-implement`:
+
+```markdown
+🚀 Dispatched to `ai-implement` by <who>.
+
+<!-- dispatched-by: bridge -->
+```
+
+The marker must be on the comment of its own dispatch — not folded into a comment that
+is written once and not re-posted on a redispatch — and it must precede the label, since
+the pairing window reaches only 2 minutes past the dispatch.
 
 ## Enrichment correlation
 
@@ -81,7 +153,13 @@ the split time to fill in before drawing conclusions from it.
 
 Lead with the headline rates and the spend per shipped issue. Then call out the
 outliers rather than reciting every table — the repos and models burning dispatches
-without shipping, and any model whose OK rate is far off its cost. Keep it short; the
+without shipping, and any model whose OK rate is far off its cost, and any lane,
+source or enrichment source whose ship rate is far off the others. Keep it short; the
 full tables are already on screen.
+
+Say plainly when a row is thin: most history predates the `dispatched-by` and
+`enriched-by` markers and reads **unknown** in the source and enrichment-source
+tables. Lane works on history immediately — the review labels were always there — so
+that split is the one worth reading first.
 
 If you run into blockers, find a solution and update this command for the future.
