@@ -31,7 +31,8 @@ ENRICH_MODE=$(echo "$parsed" | sed -n 's/^ENRICH_MODE=//p')
 (`scripts/lib/agent-cmd-enrich.sh`, `scripts/lib/agent-cmd-enrich-sdk.sh`).
 Like `--accept-low` it is read **only from `$ARGUMENTS`**, never inferred from
 the issue or the repo. It changes nothing about how the issue is enriched — it
-only resolves `$ENRICHED_BY`, the provenance line Step 6 writes.
+only resolves `$ENRICHED_BY`, the provenance line the **GitHub** Step 6 writes.
+It parses on every forge, but only the GitHub path consumes it.
 
 Since each fenced bash block runs as a separate shell invocation, the variables `$ISSUE`, `$QUICK`, `$HEADLESS`, `$ACCEPT_LOW`, `$ENRICHED_BY` and `$ENRICH_MODE` set above **will not persist** to the blocks below. After parsing, substitute the resolved issue number (a digit, not a variable) directly into each command below. For example, if you parsed `256 --quick`, you would write `gh issue view 256` not `gh issue view $ISSUE`.
 
@@ -628,7 +629,10 @@ extra file reads to orient itself. Replace the issue body with:
 
    `/ai-stats` reads it to split ship rate by enrichment source (#843) — an
    autopilot plan from a hand-written one. It is overwritten on re-enrichment
-   because the strip cuts the whole section.
+   because the strip cuts the whole section. The marker is **GitHub-only**:
+   `/ai-stats` reads GitHub issues, so the Forgejo and Azure DevOps Step 6
+   blocks below write the plan section without it, and `--autopilot` there
+   parses and resolves but is deliberately dropped.
 6. A `## Spec` section with just the relative path to the spec file (linked as
    markdown) — for human/reviewer reference only; the implementing agent
    should not need it

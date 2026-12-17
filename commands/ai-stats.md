@@ -63,7 +63,10 @@ writes to GitHub:
   slack exists because `/gh:implement` applies the review label in a *second* call
   after `ai-implement`. **Human-merge wins** when both are present, as the pipeline
   itself decides it, and the deprecated `ai-pre-preview` / `ai-auto-review` spellings
-  map onto the new ones per ADR-009.
+  map onto the new ones per ADR-009. `none` is a claim, not a default: review labels
+  share the `first:100` label-event page with `ai-implement`, so when that page is full
+  and the replay saw no review event at all, the lane reads `unknown` — the add may
+  have fallen off the page — rather than claiming the issue had no review lane.
 
 - **Source** (`manual` / `autopilot` / `bridge`) — a hidden
   `<!-- dispatched-by: … -->` marker in a comment the dispatcher posts immediately
@@ -117,7 +120,8 @@ one never changes its name, type or meaning.
 Every value set is **closed**. Anything unrecognised — a marker that is absent, a value
 outside the set, a `--from` dump taken before these fields existed — reads `unknown`.
 It is never guessed. The raw inputs the derivation runs on (`review_events`,
-`dispatch_markers`, `enrichment`) are internal and may change shape.
+`label_events_capped`, `dispatch_markers`, `enrichment`) are internal and may change
+shape.
 
 **Writer contract.** Any dispatcher that wants its dispatches attributed posts, as its
 own comment, immediately before it applies `ai-implement`:

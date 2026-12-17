@@ -136,6 +136,20 @@ assert_eq "$(field_of 305 '[.review_events[] | "\(.label):\(.added)"]')" \
   "review label adds and removes are merged in time order"
 assert_eq "$(field_of 301 '[.review_events[].label]')" '["ai-review-human-merge"]' \
   "ai-implement is not a review event"
+assert_eq "$(field_of 301 '.label_events_capped')" 'false' \
+  "a label-event page below the cap is not flagged as capped"
+
+# A full label-event page means newer events were dropped, so "no review label
+# seen" stops meaning "no review lane". Synthesised rather than committed as a
+# fixture: the only thing under test is the node count at the cap.
+CAPPED_PAGE="$(jq -n '{data:{repository:{issues:{nodes:[{
+  number: 306, title: "capped", state: "OPEN", body: "",
+  timelineItems: {nodes: [range(0;100) | {createdAt: "2026-11-01T10:00:00Z", label: {name: "ai-implement"}}]},
+  unlabeledEvents: {nodes: []}, closedEvents: {nodes: []},
+  closedByPullRequestsReferences: {nodes: []}, comments: {nodes: []}}]}}}}')"
+assert_eq "$(jq -rs --arg repo "acme/alpha" "$(shape_program)" <<< "$CAPPED_PAGE" \
+            | jq -c '.label_events_capped')" 'true' \
+  "a full label-event page is flagged as capped"
 
 # --- derivation: lane, source, enrichment (#843) -----------------------------
 
@@ -156,6 +170,23 @@ assert_eq "$(g 302 '[.dispatch_events[] | "\(.lane)/\(.source)"]')" \
   "a redispatch with the review label already on keeps its lane"
 assert_eq "$(g 303 '[.lane,.source,.enrichment_source]')" '["none","unknown","unknown"]' \
   "no review label is none; no marker is unknown"
+
+# `none` is a claim ("deliberately no review lane"), so it may only be made from
+# a complete page. On a capped page an unseen review label may simply have been
+# dropped, and the closed value set says that reads unknown, never a guess.
+capped_lane() {
+  local file; file="$(mktemp)"
+  jq -n --argjson capped "$1" '[{repo:"acme/alpha", issue:306, title:"t", state:"OPEN",
+    dispatches:["2026-11-01T10:00:00Z"], shipped_prs:[], runs:[],
+    review_events:[], label_events_capped:$capped, dispatch_markers:[],
+    enrichment:{source:"unknown",mode:"unknown"}}]' > "$file"
+  bash "$SCRIPT" --from "$file" --json | jq -r '.[0].lane'
+  rm -f "$file"
+}
+assert_eq "$(capped_lane true)" "unknown" \
+  "no review label on a capped page reads unknown, not none"
+assert_eq "$(capped_lane false)" "none" \
+  "no review label on a complete page still reads none"
 assert_eq "$(g 304 '[.lane,.source]')" '["human-merge","unknown"]' \
   "human-merge wins over ai-merge; a marker 2h before the dispatch is an orphan"
 assert_eq "$(g 305 '[.dispatch_events[].lane]')" '["ai-merge","none"]' \

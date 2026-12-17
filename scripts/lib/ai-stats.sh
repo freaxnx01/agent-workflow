@@ -31,6 +31,17 @@
 # comment, which on a churned issue would push the run reports out of a
 # first-60 window — and the newest comments are the ones this report needs.
 #
+# That leaves the two windows paging in OPPOSITE directions: label events are
+# `first:100` (oldest-biased), comments `last:100` (newest-biased). On an issue
+# past BOTH caps the per-issue row mixes two disjoint stretches of the timeline
+# — `attempts` counts the oldest label events while `cost`, `ok`/`bad`, `model`
+# and `grade` come from the newest run reports, so cost-per-attempt is not a
+# ratio of the same dispatches. Both caps are deliberate and each is right for
+# its own side (an early dispatch is still a dispatch; a stale run report is
+# not), so the asymmetry is documented rather than resolved: an issue with 100+
+# label events AND 100+ comments is far past the point where a per-issue grade
+# means anything.
+#
 # The ClosedEvent selection is aliased and queried separately with `last:`, not
 # folded into the LABELED_EVENT window: a ClosedEvent is late in an issue's
 # timeline, so sharing a `first:100` page with label events would let a heavily
@@ -215,6 +226,11 @@ shape_program() {
                        | select(.label.name | IN($review[]))
                        | {at: .createdAt, label: .label.name, added: false} ]
                    | sort_by(.at) ),
+    # Both label windows are capped at 100. A full page means newer events were
+    # dropped, so "no review label seen" stops meaning "no review lane" — the
+    # lane derivation reads this and says `unknown` instead of guessing `none`.
+    label_events_capped: ( ($i.timelineItems.nodes | length) >= 100
+                        or ((($i.unlabeledEvents.nodes // []) | length) >= 100) ),
     dispatch_markers: [ $i.comments.nodes[]
                         | .createdAt as $at
                         | (.body | capture("<!--\\s*dispatched-by:\\s*(?<s>[a-z-]+)\\s*-->").s) as $s
@@ -255,10 +271,16 @@ def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
 # The review labels present at $until, replayed from the add/remove history.
 # Human-merge wins when both are set, as the pipeline itself decides it. The
 # deprecated ai-pre-preview / ai-auto-review spellings map per ADR-009.
-def lane_at($events; $until):
-  reduce ($events[] | select((.at | epoch) <= $until)) as $e ({}; .[$e.label] = $e.added)
-  | if   (.["ai-review-human-merge"] or .["ai-pre-preview"]) then "human-merge"
-    elif (.["ai-review-ai-merge"]    or .["ai-auto-review"]) then "ai-merge"
+#
+# `none` is a claim, not a default: it means the replay saw this issue's review
+# labels and none was set. When the label page was capped ($capped) and the
+# replay saw no review event at all, the add may simply have fallen off the
+# page, so the lane is `unknown` — "could not tell", not "deliberately no lane".
+def lane_at($events; $until; $capped):
+  (reduce ($events[] | select((.at | epoch) <= $until)) as $e ({}; .[$e.label] = $e.added)) as $at
+  | if   ($at["ai-review-human-merge"] or $at["ai-pre-preview"]) then "human-merge"
+    elif ($at["ai-review-ai-merge"]    or $at["ai-auto-review"]) then "ai-merge"
+    elif ($capped and ($at | length) == 0)                       then "unknown"
     else "none" end;
 
 # The marker comment that belongs to the dispatch at $t: posted after the
@@ -283,7 +305,9 @@ def events_of($r):
           lane: (if $r | has("review_events")
                  # +60s of slack: /gh:implement applies the review label in a
                  # second call after ai-implement. Never past the next dispatch.
-                 then lane_at($r.review_events; ([$t + 60, $next - 1] | min))
+                 then lane_at($r.review_events;
+                              ([$t + 60, $next - 1] | min);
+                              ($r.label_events_capped // false))
                  else "unknown" end),
           source: (if $r | has("dispatch_markers")
                    then source_at($r.dispatch_markers; $t; $prev; $next)

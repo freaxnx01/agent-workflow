@@ -247,11 +247,8 @@ combined with the review label below: a failure here must not take `ai-implement
 with it, and the label must already be on the issue when the run reads it.
 
 **Post the source marker (#843).** On **every** dispatch, including a redispatch of an
-issue already implemented once, post this comment immediately before the trigger label:
-
-```bash
-gh issue comment <N> --body $'🚀 Dispatched to `ai-implement` by /gh:implement (manual).\n\n<!-- dispatched-by: manual -->'
-```
+issue already implemented once, post a marker comment immediately before the trigger
+label — the runnable form is the first command of the sequence below, posted once.
 
 `/ai-stats` pairs the hidden marker with the `ai-implement` label event it precedes, which
 is how it splits manual from autopilot and bridge dispatches — the label event's actor
