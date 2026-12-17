@@ -2118,6 +2118,39 @@ commit_msg="$(git -C "$REPO_DIR" log -1 --format=%s)"
 assert_equals "$commit_msg" "address self-review (iteration 1)" "commit message includes iteration number"
 rm -rf "$REPO_DIR"
 
+# #738: after a real push the script reports the SHA it pushed, so the loop can
+# re-review that commit instead of re-reading a lagging PR head from the API.
+REPO_DIR="$(make_self_fix_repo)"
+BARE_REMOTE="$(mktemp -d)"
+git init --bare -q -b main "$BARE_REMOTE"
+git -C "$REPO_DIR" remote add origin "$BARE_REMOTE"
+git -C "$REPO_DIR" push --quiet origin main
+SHA_FILE="$(mktemp)"
+out="$(WORK_DIR="$REPO_DIR" SKIP_CLONE=1 \
+       REPO=o/r HEAD_REF=main ITERATION=1 \
+       FIX_AGENT_CMD="$MOCKS/self-fix-agent" SELF_FIX_SHA_FILE="$SHA_FILE" \
+       bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_contains "$out" 'fixed=true' "push path → fixed=true (#738)"
+assert_equals "$(cat "$SHA_FILE")" "$(git -C "$REPO_DIR" rev-parse HEAD)" \
+  "SELF_FIX_SHA_FILE holds the work dir's HEAD after the push (#738)"
+assert_equals "$(cat "$SHA_FILE")" "$(git -C "$BARE_REMOTE" rev-parse main)" \
+  "SELF_FIX_SHA_FILE holds the SHA the remote actually received (#738)"
+rm -f "$SHA_FILE"
+rm -rf "$REPO_DIR" "$BARE_REMOTE"
+
+# SKIP_PUSH=1 → nothing pushed, so HEAD is not a pushed commit: write nothing.
+REPO_DIR="$(make_self_fix_repo)"
+SHA_FILE="$(mktemp)"
+out="$(WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
+       REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
+       FIX_AGENT_CMD="$MOCKS/self-fix-agent" SELF_FIX_SHA_FILE="$SHA_FILE" \
+       bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_contains "$out" 'fixed=true' "SKIP_PUSH=1 path still reports fixed=true (#738)"
+assert_equals "$(wc -c < "$SHA_FILE" | tr -d ' ')" "0" \
+  "SKIP_PUSH=1 → SELF_FIX_SHA_FILE stays empty (#738)"
+rm -f "$SHA_FILE"
+rm -rf "$REPO_DIR"
+
 # Agent creates a new untracked file (not editing the tracked file) →
 # must still be detected as a change, committed, fixed=true (#81 review fix:
 # `git diff --quiet` is blind to untracked files, git status --porcelain isn't)
