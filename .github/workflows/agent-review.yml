@@ -292,7 +292,9 @@ jobs:
 
       - name: Self-modification guard (ADR-002 — agent-workflow itself)
         # Same rule as agent-implement.yml: the pipeline never auto-merges into
-        # its own repo outside test mode. The gate job reads `blocked`.
+        # its own repo outside test mode. When blocked, billing, CLI install and
+        # the agent review are skipped; the gate job reads `blocked` and posts
+        # the refusal. Not Layer-2 testable: stub mode always sets blocked=false.
         id: self_mod_guard
         if: steps.lane.outputs.lane == 'ai-merge'
         env:
@@ -313,6 +315,7 @@ jobs:
           steps.find_pr.outputs.found == 'true'
           && steps.exists.outputs.exists == 'false'
           && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -328,6 +331,7 @@ jobs:
           steps.find_pr.outputs.found == 'true'
           && steps.exists.outputs.exists == 'false'
           && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
         run: bash .claude-pipeline/scripts/install-claude-cli.sh
 
       - name: Run agent review
@@ -336,6 +340,7 @@ jobs:
           steps.find_pr.outputs.found == 'true'
           && steps.exists.outputs.exists == 'false'
           && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
         env:
           # A3: the App identity when configured, so bridge sees a pipeline author.
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
@@ -505,7 +510,10 @@ jobs:
     # ADR-020: the AI-merge decision, on its own runner, never an agent.
     name: Gate AI merge — PR #${{ inputs.pr-number }}
     needs: review
-    if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.lane == 'ai-merge' && needs.review.outputs.verdict != '' }}
+    # A self-mod-blocked run has no verdict (the agent call is skipped), yet the
+    # gate must still run so the ADR-002 refusal posts. Not Layer-2 testable:
+    # stub mode always sets blocked=false, so this path never runs under act.
+    if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.lane == 'ai-merge' && (needs.review.outputs.verdict != '' || needs.review.outputs.self-mod-blocked == 'true') }}
     runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
     timeout-minutes: 15
     env:
