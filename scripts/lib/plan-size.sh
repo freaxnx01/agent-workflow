@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+#
+# plan-size.sh — size an implementation plan as s, m or l (#694). Sourced by
+# /enrich (Step 5.6 measures the plan, Step 6 writes the label) and by
+# scripts/ensure-issue-labels.sh (creates the three labels).
+#
+# Bridge's dispatch ladder sorts by size:s|m|l (internal/dispatch/order.go
+# sizeRank, unlabelled = m). These are the only three sizes it knows: a
+# size:xl would rank as m, ahead of size:l. size:l means "split before
+# dispatch": interactive /enrich proposes a split, headless /enrich escalates
+# to needs-human.
+#
+# Thresholds (measured on the 116 plans in docs/superpowers/plans/ on
+# 2026-12-07: s=20, m=84, l=12):
+#   l  tasks >= PLAN_SIZE_L_MIN_TASKS or files >= PLAN_SIZE_L_MIN_FILES
+#   s  tasks <= PLAN_SIZE_S_MAX_TASKS and files <= PLAN_SIZE_S_MAX_FILES
+#   m  everything else
+#
+# Counting ignores fenced blocks (the _FENCE_AWK prelude of plan-workflows.sh),
+# so a plan's example code never inflates its size.
+#
+# Functions:
+#   plan_task_count           stdin plan -> number of "## Task N" / "### Task N" headings. Query.
+#   plan_file_count           stdin plan -> number of distinct paths on file-list lines. Query.
+#   plan_size_for <t> <f>     task and file counts -> s|m|l. Query.
+#   size_label_color <size>   s|m|l -> label colour. Query.
+#   size_label_desc <size>    s|m|l -> label description. Query.
+
+# shellcheck source=scripts/lib/plan-workflows.sh
+source "$(dirname "${BASH_SOURCE[0]}")/plan-workflows.sh"
+
+PLAN_SIZE_L_MIN_TASKS=8
+PLAN_SIZE_L_MIN_FILES=30
+PLAN_SIZE_S_MAX_TASKS=2
+PLAN_SIZE_S_MAX_FILES=5
+
+# Same heading contract as classify-turns.sh: writing-plans emits h2, a
+# hand-written plan may use h3 (#359).
+plan_task_count() {
+  awk "$_FENCE_AWK"'
+    !skip && /^###? Task [0-9]/ { n++ }
+    END { print n + 0 }
+  '
+}
+
+# File-list lines as plan_workflow_paths reads them, plus `Test:` (test files
+# are written too). Only path-like tokens count, so a backticked note on a file
+# line (`HAS_PLAN=`, a heading quoted as an anchor) is not a file.
+plan_file_count() {
+  awk "$_FENCE_AWK"'
+    !skip && /^[[:space:]]*[-*]?[[:space:]]*\**(Create|Modify|Edit|Delete|Rename|Test)\**:/ {
+      line = $0
+      sub(/[[:space:]](—|–|--)[[:space:]].*$/, "", line)
+      if (line !~ /`/) { sub(/^[^:]*:[[:space:]]*/, "", line); print line; next }
+      while (match(line, /`[^`]+`/)) {
+        print substr(line, RSTART + 1, RLENGTH - 2)
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' | sed -E 's/:[0-9]+(-[0-9]+)?$//' \
+    | { grep -E '^[A-Za-z0-9_./-]+$' || true; } \
+    | { grep -E '[./]' || true; } \
+    | sort -u | wc -l | tr -d ' '
+}
+
+plan_size_for() {
+  local tasks="$1" files="$2"
+  if (( tasks >= PLAN_SIZE_L_MIN_TASKS || files >= PLAN_SIZE_L_MIN_FILES )); then
+    printf 'l\n'
+  elif (( tasks <= PLAN_SIZE_S_MAX_TASKS && files <= PLAN_SIZE_S_MAX_FILES )); then
+    printf 's\n'
+  else
+    printf 'm\n'
+  fi
+}
+
+size_label_color() {
+  case "$1" in
+    s) printf 'C2E0C6\n' ;;
+    m) printf 'FEF2C0\n' ;;
+    l) printf 'F9D0C4\n' ;;
+    *) printf 'error: unknown size %s\n' "$1" >&2; return 2 ;;
+  esac
+}
+
+size_label_desc() {
+  case "$1" in
+    s) printf 'Small plan: at most 2 tasks and 5 files (set by /enrich)\n' ;;
+    m) printf 'Medium plan: between size:s and size:l (set by /enrich)\n' ;;
+    l) printf 'Large plan: 8+ tasks or 30+ files, split before dispatch (set by /enrich)\n' ;;
+    *) printf 'error: unknown size %s\n' "$1" >&2; return 2 ;;
+  esac
+}
