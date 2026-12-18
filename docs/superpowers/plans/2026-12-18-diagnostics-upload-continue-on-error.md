@@ -30,6 +30,9 @@
 
 **Files:** `tests/run-diagnostics-upload-tests.sh`, `.github/workflows/agent-implement.yml`
 
+- Create: `tests/run-diagnostics-upload-tests.sh`
+- Modify: `.github/workflows/agent-implement.yml:985-999`, `.github/workflows/agent-implement.yml:1095-1107`
+
 **Interfaces:**
 - Consumes: nothing.
 - Produces: `tests/run-diagnostics-upload-tests.sh` (exit 0 all pass, 1 any failure).
