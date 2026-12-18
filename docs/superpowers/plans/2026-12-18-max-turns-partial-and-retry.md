@@ -29,6 +29,9 @@ additions in `agent-implement.yml` wire them up.
 
 **Files:** `scripts/post-run-report.sh`, `tests/run-script-tests.sh`
 
+- Modify: `scripts/post-run-report.sh`
+- Modify: `tests/run-script-tests.sh`
+
 **Step 1: Write the failing test.** Append to the `agent wall-clock timeout (#567)`
 section of `tests/run-script-tests.sh` (after its last assertion):
 
@@ -103,6 +106,9 @@ run with a PR is `ai:partial`.
 
 **Files:** `scripts/retry-dispatch.sh`, `tests/run-script-tests.sh`
 
+- Modify: `scripts/retry-dispatch.sh`
+- Modify: `tests/run-script-tests.sh`
+
 **Step 1: Write the failing test.** Append to the
 `retry-dispatch — policy decisions` section, after the `agent_timeout`
 assertions:
@@ -175,6 +181,9 @@ through from `pipeline_pr_exists`.
 
 **Files:** `scripts/classify-turns.sh`, `tests/run-script-tests.sh`
 
+- Modify: `scripts/classify-turns.sh`
+- Modify: `tests/run-script-tests.sh`
+
 **Step 1: Write the failing test.** Append to the
 `classify-turns — explicit override labels + task-count heuristic` section:
 
@@ -246,6 +255,9 @@ calling `classify-turns.sh` itself (`tests/run-implement-azdo-tests.sh:1031-1040
 
 **Files:** `.github/workflows/agent-implement.yml`, `tests/run-script-tests.sh`
 
+- Modify: `.github/workflows/agent-implement.yml`
+- Modify: `tests/run-script-tests.sh`
+
 **Step 1: Write the failing test.** Add near the other workflow-text
 assertions (the `out751` block):
 
@@ -291,6 +303,8 @@ assert_contains "$(awk '/- name: Plan retry/,/run: bash/' <<<"$wf250")" \
 ### Task 5 — Changelog and full verification
 
 **Files:** `CHANGELOG.md`
+
+- Modify: `CHANGELOG.md`
 
 **Step 1:** Under `[Unreleased]`, add a `Changed` entry: a max-turns run whose
 work reached a PR is now `ai:partial` (was `ai:failed`), is not cold-retried,
