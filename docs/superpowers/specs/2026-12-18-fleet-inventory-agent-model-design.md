@@ -81,13 +81,34 @@ values, and a flag where they differ.
   `claude-implement.yml@` (the v1 name, e.g. `quotes`), else `-`.
   - Used by inventory only.
   - The migrate modes keep `current_ref`, so their behaviour is unchanged.
-- **`reusable_input_default <input>`** prints the `default:` of a
-  `workflow_call` input from `$REUSABLE` (`agent-implement.yml`).
-  - The values are read rather than hardcoded: `agent` → `opencode` (`:78`),
-    `default-model` → `z-ai/glm-5.2` (`:52`), `review-model`, `escalate-model`.
+- **`reusable_input_default <input> <reusable-file>`** prints the `default:`
+  of a `workflow_call` input from a reusable workflow file. It prints nothing
+  when the input does not exist.
+  - The values are read rather than hardcoded.
   - **Trap:** the classifier scripts' own defaults are `claude` and
     `claude-sonnet-5`. Leaning on them would make every implicit repo read as
     explicit Claude.
+- **The defaults come from the reusable workflow the stub actually calls, at
+  the ref it pins**, not from this checkout's HEAD. The defaults moved between
+  major lines:
+  - HEAD `agent-implement.yml` defaults `agent` → `opencode` (`:78`) and
+    `default-model` → `z-ai/glm-5.2` (`:52`).
+  - v1 `claude-implement.yml` at `38875ee…` (the `quotes` pin) defaults
+    `agent` → `claude` and `default-model` → `claude-sonnet-5`. It has no
+    `review-model` or `escalate-model` input.
+  - Reading HEAD's defaults for a v1 stub would report `quotes`
+    (`default-model: claude-opus-4-7`, key forwarded) as `opencode/z-ai/glm-5.2`.
+    It actually runs `claude/claude-opus-4-7`, the issue's own example row.
+- `stub_pipeline_target` prints `<owner/repo>\t<file>` from the stub's `uses:`
+  line.
+- The inventory fetches that file at the pinned ref:
+  - One `gh api repos/<owner/repo>/contents/.github/workflows/<file>?ref=<ref>`
+    call per distinct (repo, file, ref), cached in a temp dir for the run.
+  - Most of the fleet pins `v2`, so a full sweep costs a handful of calls.
+  - **When that fetch fails, the columns that depend on defaults read `?`**,
+    e.g. `effective:?`. They never silently fall back to HEAD.
+- An input the pinned reusable lacks prints `-`, e.g. `review:-` on v1.
+  An absent `escalate-model` is left to `classify-task.sh`'s own default.
 
 ### Effective resolution (`resolve_effective`)
 
@@ -99,12 +120,16 @@ inputs:
 - `ISSUE_LABELS=` and `ISSUE_BODY=`, empty but set. The `+x` checks skip gh
   (`classify-agent.sh:72-74`).
 - `ATTEMPT=1`, and `GITHUB_OUTPUT` unset.
-- `DEFAULT_AGENT` = the stub's `agent`, or the reusable default.
+- `DEFAULT_AGENT` = the stub's `agent`, or the pinned reusable's default.
 - `HAS_OPENROUTER_KEY=true` for `key:yes` and `key:inherit`, `false` for
   `key:no`.
 - classify-task gets `AGENT` = the agent chosen above.
 - classify-task gets `DEFAULT_MODEL` and `ESCALATE_MODEL` from the stub, or from
-  the reusable defaults.
+  the pinned reusable's defaults.
+- The classifiers themselves are this checkout's. For an old pin, the agent and
+  model *defaults* are exact, but the decision logic is current logic. Where an
+  old line's classifier differed, `effective:` shows what current logic makes of
+  the pinned defaults. The `ref` column shows how old the pin is.
 - Each script's `chosen: <x> (…)` stdout line is parsed. stderr notes are
   discarded.
 
@@ -126,8 +151,9 @@ o/repo  v2  inventory  perms:ok  agent:-  model:claude-sonnet-5  review:claude-o
 Column rules:
 
 - `agent:` prints `-` when the stub omits it, as the issue's table says.
-- `model:` prints the stub's value, or the reusable default when absent.
-- `review:` prints the stub's `review-model`, or the reusable default.
+- `model:` prints the stub's value, or the pinned reusable's default when absent.
+- `review:` prints the stub's `review-model`, or the pinned reusable's default.
+  It prints `-` when that reusable has no such input.
 - Item 3 of the issue: review is a separate column.
 - The columns are added to inventory lines only. `would migrate`,
   `already on target` and the other mode lines are untouched.
@@ -215,6 +241,9 @@ The tests are Layer 1, with no network:
     ref.
   - `resolve_effective` for the implicit-Claude case, the explicit-opencode case
     with a key, and explicit claude.
+  - A v1 `claude.yml` stub resolves against a mocked v1 `claude-implement.yml`
+    to `claude/claude-opus-4-7`, not implicit. A failed reusable fetch reads
+    `effective:?`.
 - Inventory, summary, JSON and `--expect-agent` through the gh mock
   (`tests/mocks/gh`, `GH_MOCK_STDOUT_MAP`), extending the pattern at
   `run-script-tests.sh:2777`.

@@ -4,7 +4,7 @@
 
 **Goal:** `scripts/migrate-consumers.sh` inventory mode reports, per consumer, the configured agent, model, review model, key forwarding and retry trigger. It also reports the agent/model the pipeline would *effectively* use for an unlabelled attempt-1 issue, flagged `(implicit)` when that differs from the configured agent. Three opt-in flags come with it: `--summary`, `--format json` and `--expect-agent` (#445).
 
-**Architecture:** Stub parsing and effective resolution live in a new sourced lib, `scripts/lib/stub-routing.sh`, as pure functions on stdin. The effective resolution calls the real `classify-agent.sh` and `classify-task.sh` through their existing env seams, so it cannot drift from the pipeline. Defaults come from `$REUSABLE` (`agent-implement.yml`), not from the classifiers' own defaults. `migrate-consumers.sh` appends the new columns after `perms:` on inventory lines only, and adds the new inventory-only flags and inventory-only `gh repo list` discovery.
+**Architecture:** Stub parsing and effective resolution live in a new sourced lib, `scripts/lib/stub-routing.sh`, as pure functions on stdin. The effective resolution calls the real `classify-agent.sh` and `classify-task.sh` through their existing env seams, so it cannot drift from the pipeline. Defaults come from the reusable workflow each stub actually calls, read **at the ref it pins**. That is `agent-implement.yml`, or `claude-implement.yml` on v1, fetched once per ref and cached. They never come from the classifiers' own defaults or from this checkout's HEAD. `migrate-consumers.sh` appends the new columns after `perms:` on inventory lines only, and adds the new inventory-only flags and inventory-only `gh repo list` discovery.
 
 **Tech Stack:** bash 5, awk, jq, gh (mocked in tests).
 
@@ -16,7 +16,10 @@
 - **The existing output stays byte-identical up to and including the `perms:` column.** That covers `<repo>  <ref>  inventory  perms:…`, and every line of `--to` / `--rename-flow` / `--fix-perms` / `--add-milestone-guard` is unchanged. The assertions at `tests/run-script-tests.sh:2777-2808` and the migrate-guard tests must pass untouched.
 - **New flags are inventory-only.** Combining `--summary`, `--format`, `--last-run` or `--expect-agent` with `--to`, `--rename-flow`, `--fix-perms` or `--add-milestone-guard` exits 2.
 - **Discovery changes for inventory mode only.** The write modes keep the code search at `migrate-consumers.sh:339`.
-- **Defaults come from `$REUSABLE`.** Never use the classifier defaults (`claude` / `claude-sonnet-5`): a stub without `agent:` must resolve configured → `opencode`.
+- **Defaults come from the pinned reusable workflow.** Never use the classifier defaults (`claude` / `claude-sonnet-5`), and never HEAD's defaults for an older pin.
+  - A v2 stub without `agent:` resolves configured → `opencode`.
+  - A v1 `claude.yml` stub without `agent:` resolves configured → `claude`.
+  - If the pinned reusable cannot be read, the default-dependent columns read `?`.
 - **No hardcoded owner or repo names** in scripts. The factory list is passed in by the operator via `--repo`.
 - Every new script or lib starts with the stack prelude: `#!/usr/bin/env bash`, `set -euo pipefail`, `IFS=$'\n\t'`. A sourced lib omits `set`, matching `scripts/lib/gh-retry.sh`.
 - Every new script or lib passes `shellcheck -x -e SC1091`. The new test file is named `tests/run-*-tests.sh` so `tests/run-all.sh` discovers it.
@@ -156,6 +159,11 @@ assert_eq "v2 ref" "v2" "$(stub_ref < "$FIX/implicit-claude.yml")"
 assert_eq "v1 claude-implement.yml ref" "38875eeeaddf323ad3f47238da6dc5dfaca4c303" "$(stub_ref < "$FIX/inherit-v1.yml")"
 assert_eq "no ref reads -" "-" "$(printf 'jobs: {}\n' | stub_ref)"
 
+assert_eq "pipeline target of a v2 stub" $'freaxnx01/agent-workflow\tagent-implement.yml' \
+  "$(stub_pipeline_target < "$FIX/implicit-claude.yml")"
+assert_eq "pipeline target of a v1 stub" $'freaxnx01/agent-workflow\tclaude-implement.yml' \
+  "$(stub_pipeline_target < "$FIX/inherit-v1.yml")"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf 'failed: %s\n' "${FAIL_NAMES[*]}"; exit 1; fi
 ```
@@ -229,6 +237,15 @@ stub_ref() {
   ref="$(grep -oE '(agent|claude)-implement\.yml@[^[:space:]]+' | head -1 | sed 's|.*@||' || true)"
   printf '%s' "${ref:--}"
 }
+
+# stub_pipeline_target — "<owner/repo>\t<file>" of the reusable workflow the
+# stub calls (agent-implement.yml, or claude-implement.yml on v1); nothing if
+# the stub calls neither. The defaults that apply to the stub live there, at
+# the pinned ref — not in this checkout.
+stub_pipeline_target() {
+  grep -oE '[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/\.github/workflows/(agent|claude)-implement\.yml@' \
+    | head -1 | sed -E 's|^([^/]+/[^/]+)/\.github/workflows/([^@]+)@$|\1\t\2|' || true
+}
 ```
 
 - [ ] **Step 5: Run it and confirm it passes**
@@ -245,7 +262,7 @@ git commit -m "feat(consumer): parse agent, model and key forwarding from a stub
 
 ### Task 2: Reusable defaults and effective resolution
 
-**Files:** `scripts/lib/stub-routing.sh`, `tests/run-stub-routing-tests.sh`
+**Files:** `scripts/lib/stub-routing.sh`, `tests/run-stub-routing-tests.sh`, `tests/fixtures/stub-routing/claude-implement-v1.yml`
 
 - [ ] **Step 1: Write the failing test**
 
@@ -254,31 +271,58 @@ Insert before the summary `printf` in `tests/run-stub-routing-tests.sh`:
 ```bash
 section "reusable defaults and effective resolution"
 
-REUSABLE="$ROOT/.github/workflows/agent-implement.yml"
-export REUSABLE
-assert_eq "reusable agent default" "opencode" "$(reusable_input_default agent)"
-assert_eq "reusable default-model default" "z-ai/glm-5.2" "$(reusable_input_default default-model)"
-assert_eq "reusable escalate-model default" "claude-sonnet-5" "$(reusable_input_default escalate-model)"
+HEAD_REUSABLE="$ROOT/.github/workflows/agent-implement.yml"
+V1_REUSABLE="$FIX/claude-implement-v1.yml"
+assert_eq "reusable agent default" "opencode" "$(reusable_input_default agent "$HEAD_REUSABLE")"
+assert_eq "reusable default-model default" "z-ai/glm-5.2" "$(reusable_input_default default-model "$HEAD_REUSABLE")"
+assert_eq "reusable escalate-model default" "claude-sonnet-5" "$(reusable_input_default escalate-model "$HEAD_REUSABLE")"
+assert_eq "v1 agent default is claude" "claude" "$(reusable_input_default agent "$V1_REUSABLE")"
+assert_eq "input missing from v1 prints nothing" "" "$(reusable_input_default review-model "$V1_REUSABLE")"
 
 # The 24 implicit repos: no agent, no key, a Claude model.
 assert_eq "no agent + no key resolves to claude, implicit" \
   $'claude\tclaude-sonnet-5\timplicit' \
-  "$(resolve_effective o/r '' claude-sonnet-5 '' no)"
+  "$(resolve_effective o/r '' claude-sonnet-5 '' no "$HEAD_REUSABLE")"
 # Explicit opencode with the key forwarded stays opencode on its model.
 assert_eq "explicit opencode with key stays explicit" \
   $'opencode\tz-ai/glm-5.2\texplicit' \
-  "$(resolve_effective o/r opencode z-ai/glm-5.2 '' yes)"
+  "$(resolve_effective o/r opencode z-ai/glm-5.2 '' yes "$HEAD_REUSABLE")"
 # Explicit opencode without a key is implicit too: the credential guard flips it.
 assert_eq "explicit opencode without key flips to claude" \
   $'claude\tclaude-sonnet-5\timplicit' \
-  "$(resolve_effective o/r opencode z-ai/glm-5.2 '' no)"
+  "$(resolve_effective o/r opencode z-ai/glm-5.2 '' no "$HEAD_REUSABLE")"
 # inherit counts as forwarded.
 assert_eq "inherit counts as a forwarded key" \
   $'opencode\tz-ai/glm-5.2\texplicit' \
-  "$(resolve_effective o/r '' '' '' inherit)"
+  "$(resolve_effective o/r '' '' '' inherit "$HEAD_REUSABLE")"
 assert_eq "explicit claude is explicit" \
   $'claude\tclaude-opus-5\texplicit' \
-  "$(resolve_effective o/r claude claude-opus-5 '' yes)"
+  "$(resolve_effective o/r claude claude-opus-5 '' yes "$HEAD_REUSABLE")"
+# The v1 line defaulted to claude: `quotes` (no agent:, key forwarded,
+# default-model claude-opus-4-7) runs claude, and that is not implicit.
+assert_eq "v1 stub resolves against v1 defaults" \
+  $'claude\tclaude-opus-4-7\texplicit' \
+  "$(resolve_effective o/r '' claude-opus-4-7 '' inherit "$V1_REUSABLE")"
+```
+
+Also create the fixture `tests/fixtures/stub-routing/claude-implement-v1.yml`. It is a trimmed copy of the `workflow_call.inputs` of `claude-implement.yml` at `38875eeeaddf323ad3f47238da6dc5dfaca4c303`. That version has `agent` defaulting to `claude`, and no `review-model` or `escalate-model` input:
+
+```yaml
+on:
+  workflow_call:
+    inputs:
+      issue-number:
+        type: number
+        required: true
+      default-model:
+        type: string
+        default: claude-sonnet-5
+      agent:
+        type: string
+        default: claude
+      timeout-minutes:
+        type: number
+        default: 30
 ```
 
 - [ ] **Step 2: Run it and confirm it fails**
@@ -293,10 +337,12 @@ Append to `scripts/lib/stub-routing.sh`:
 ```bash
 STUB_ROUTING_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# reusable_input_default <input> — the `default:` of a workflow_call input in
-# $REUSABLE. Read rather than hardcoded: the classifiers' own defaults
-# (claude / claude-sonnet-5) are not what a consumer inherits, and using them
-# would make every implicit-Claude repo read as explicit.
+# reusable_input_default <input> <reusable-file> — the `default:` of a
+# workflow_call input in the reusable workflow the stub calls, at its pinned
+# ref; nothing when the input does not exist there. Read rather than
+# hardcoded: the classifiers' own defaults (claude / claude-sonnet-5) are not
+# what a consumer inherits, and the defaults moved between major lines (v1
+# claude-implement.yml defaulted agent to claude, v2 to opencode).
 reusable_input_default() {
   awk -v input="$1" '
     $0 ~ "^      " input ":[[:space:]]*$" { inb = 1; next }
@@ -305,21 +351,23 @@ reusable_input_default() {
       v = $0; sub(/^        default:[[:space:]]*/, "", v); sub(/[[:space:]]+#.*$/, "", v)
       if (v ~ /^".*"$/ || v ~ /^\047.*\047$/) v = substr(v, 2, length(v) - 2)
       print v; exit
-    }' "${REUSABLE:?REUSABLE must point at agent-implement.yml}"
+    }' "${2:?reusable file required}"
 }
 
 # chosen_from <output> — the <x> of a classifier's `chosen: <x> (…)` line.
 chosen_from() { sed -n 's/^chosen: \([^ ]*\) .*/\1/p' | head -1; }
 
-# resolve_effective <repo> <agent> <model> <escalate-model> <key> — prints
-# "<agent>\t<model>\t<implicit|explicit>" for an unlabelled attempt-1 issue
-# with an empty body, by running the pipeline's own classifiers through their
-# test seams (empty-but-set ISSUE_LABELS/ISSUE_BODY skip gh). Empty arguments
-# fall back to $REUSABLE's defaults.
+# resolve_effective <repo> <agent> <model> <escalate-model> <key> <reusable-file>
+# — prints "<agent>\t<model>\t<implicit|explicit>" for an unlabelled attempt-1
+# issue with an empty body, by running the pipeline's own classifiers through
+# their test seams (empty-but-set ISSUE_LABELS/ISSUE_BODY skip gh). Empty
+# arguments fall back to <reusable-file>'s defaults; an escalate-model that
+# file lacks (v1) is left to classify-task.sh's own default.
 resolve_effective() {
-  local repo="$1" configured="${2:-$(reusable_input_default agent)}"
-  local model="${3:-$(reusable_input_default default-model)}"
-  local escalate="${4:-$(reusable_input_default escalate-model)}"
+  local repo="$1" reusable="$6"
+  local configured="${2:-$(reusable_input_default agent "$reusable")}"
+  local model="${3:-$(reusable_input_default default-model "$reusable")}"
+  local escalate="${4:-$(reusable_input_default escalate-model "$reusable")}"
   local has_key=false agent chosen_model marker=explicit
   [[ "$5" == yes || "$5" == inherit ]] && has_key=true
   agent="$(env -u GITHUB_OUTPUT ISSUE_NUMBER=0 REPO="$repo" ISSUE_LABELS='' ATTEMPT=1 \
@@ -341,7 +389,7 @@ Expected: every assertion passes. If `reusable_input_default` prints nothing, ch
 - [ ] **Step 5: Commit**
 
 ```bash
-git add scripts/lib/stub-routing.sh tests/run-stub-routing-tests.sh
+git add scripts/lib/stub-routing.sh tests/run-stub-routing-tests.sh tests/fixtures/stub-routing/claude-implement-v1.yml
 git commit -m "feat(consumer): resolve a stub's effective agent and model via the classifiers (#445)"
 ```
 
@@ -361,17 +409,32 @@ printf 'deadbeef\n' > "$inv_tmp/sha"
 base64 -w0 < "$FIX/implicit-claude.yml"   > "$inv_tmp/implicit.b64"
 base64 -w0 < "$FIX/explicit-opencode.yml" > "$inv_tmp/explicit.b64"
 base64 -w0 < "$FIX/inherit-v1.yml"        > "$inv_tmp/v1.b64"
+sed 's/agent-implement.yml@v2/agent-implement.yml@v9/' "$FIX/implicit-claude.yml" | base64 -w0 > "$inv_tmp/v9.b64"
+# The reusable workflow each stub calls, at its pinned ref: HEAD's copy stands
+# in for v2/v2.4.0, the trimmed v1 fixture for the v1 SHA.
+base64 -w0 < "$ROOT/.github/workflows/agent-implement.yml" > "$inv_tmp/reusable-head.b64"
+base64 -w0 < "$FIX/claude-implement-v1.yml"               > "$inv_tmp/reusable-v1.b64"
 # ORDER MATTERS: the mock answers the first matching substring.
-printf '.sha\t%s\nrepos/o/implicit/contents\t%s\nrepos/o/explicit/contents\t%s\nrepos/o/v1/contents/.github/workflows/claude.yml\t%s\n' \
-  "$inv_tmp/sha" "$inv_tmp/implicit.b64" "$inv_tmp/explicit.b64" "$inv_tmp/v1.b64" > "$inv_tmp/map"
-printf 'repos/o/v1/contents/.github/workflows/agent.yml\tgh: Not Found (HTTP 404)\n' > "$inv_tmp/fail"
+{
+  printf 'workflows/agent-implement.yml?ref=v2\t%s\n' "$inv_tmp/reusable-head.b64"
+  printf 'workflows/claude-implement.yml?ref=38875eeeaddf323ad3f47238da6dc5dfaca4c303\t%s\n' "$inv_tmp/reusable-v1.b64"
+  printf '.sha\t%s\n' "$inv_tmp/sha"
+  printf 'repos/o/implicit/contents\t%s\n' "$inv_tmp/implicit.b64"
+  printf 'repos/o/explicit/contents\t%s\n' "$inv_tmp/explicit.b64"
+  printf 'repos/o/v1/contents/.github/workflows/claude.yml\t%s\n' "$inv_tmp/v1.b64"
+  printf 'repos/o/v9/contents\t%s\n' "$inv_tmp/v9.b64"
+} > "$inv_tmp/map"
+{
+  printf 'repos/o/v1/contents/.github/workflows/agent.yml\tgh: Not Found (HTTP 404)\n'
+  printf 'workflows/agent-implement.yml?ref=v9\tgh: Not Found (HTTP 404)\n'
+} > "$inv_tmp/fail"
 
 run_inv() {
   PATH="$MOCKS:$PATH" GH_MOCK_LOG="$inv_tmp/log" GH_MOCK_STDOUT_MAP="$inv_tmp/map" \
     GH_MOCK_FAIL_MAP="$inv_tmp/fail" bash "$MIGRATE" "$@"
 }
 
-out="$(CONSUMERS=$'o/implicit\no/explicit\no/v1' run_inv)"
+out="$(CONSUMERS=$'o/implicit\no/explicit\no/v1\no/v9' run_inv)"
 assert_contains "implicit repo line" "$out" \
   'o/implicit  v2  inventory  perms:ok  agent:-  model:claude-sonnet-5  review:claude-opus-5  key:no  retry:missing  effective:claude/claude-sonnet-5 (implicit)'
 assert_contains "explicit opencode line" "$out" \
@@ -379,16 +442,26 @@ assert_contains "explicit opencode line" "$out" \
 assert_not_contains "explicit is not flagged implicit" "$(grep '^o/explicit' <<< "$out")" '(implicit)'
 assert_contains "v1 claude.yml stub is read when agent.yml is absent" "$out" \
   'o/v1  38875eeeaddf323ad3f47238da6dc5dfaca4c303  inventory'
-assert_contains "v1 stub inherits the key" "$(grep '^o/v1' <<< "$out")" 'key:inherit'
+v1_line="$(grep '^o/v1' <<< "$out")"
+assert_contains "v1 stub inherits the key" "$v1_line" 'key:inherit'
+# v1 defaulted agent to claude: quotes-shaped stubs run claude on their model,
+# and that is configured behaviour, not implicit.
+assert_contains "v1 stub resolves against the v1 reusable's defaults" "$v1_line" \
+  'agent:-  model:claude-opus-4-7  review:-  key:inherit  retry:missing  effective:claude/claude-opus-4-7'
+assert_not_contains "v1 default claude is not implicit" "$v1_line" '(implicit)'
+assert_contains "unreadable pinned reusable reads ?, never HEAD's defaults" \
+  "$(grep '^o/v9' <<< "$out")" 'effective:?'
+assert_eq "the reusable is fetched once per ref" "1" \
+  "$(grep -c 'agent-implement.yml?ref=v2 ' "$inv_tmp/log" || true)"
 
 # Migrate-mode lines carry no new columns.
 out="$(CONSUMERS='o/implicit' run_inv --to v3)"
 assert_not_contains "dry-run migrate line unchanged" "$out" 'effective:'
 ```
 
-The `review:claude-opus-5` expectation is the reusable workflow's current `review-model` default. If `agent-implement.yml:53` has a different default, use that value. The test pins the reusable's default and is not a fixed constant.
+The `review:claude-opus-5` expectation is HEAD's `review-model` default. If `agent-implement.yml:53` has a different default, use that value: the test pins the reusable's default, not a fixed constant. The v1 fixture stub has no `permissions:` block, so its `perms:` column is whatever `check-caller-permissions.sh` says, and the test deliberately asserts only from `agent:` on. `o/explicit` pins `v2.4.0`. The `?ref=v2` key matches it as a substring, which is intended.
 
-The v1 fixture's `permissions:` block is absent, so its `perms:` column is whatever `check-caller-permissions.sh` says. The test deliberately asserts only the prefix and the key column for it.
+The "fetched once per ref" assertion counts log lines that contain `agent-implement.yml?ref=v2 `, with the trailing space. The gh mock logs argv space-joined, so the `--jq` that follows the path keeps the match exact. If the implementation puts the path last, count `?ref=v2$` instead. Do not drop the assertion.
 
 - [ ] **Step 2: Run it and confirm it fails**
 
@@ -406,14 +479,40 @@ In `scripts/migrate-consumers.sh`:
    source "$SCRIPT_DIR/lib/stub-routing.sh"
    ```
 
-2. Add a query that builds the new columns. Place it after `perms_verdict`. It sets `ROUTING_*` globals as well as printing, because `--summary`, `--format json` and `--expect-agent` (Tasks 5–6) read the same values. To keep command-query separation, make it a pure printer of one tab-separated record, `agent model review key retry eff_agent eff_model marker`, plus a formatter:
+2. Add `pinned_reusable`, a cached fetch of the reusable workflow the stub calls, at the ref it pins. Use one cache directory per run (`mktemp -d`, removed by the existing or a new `trap … EXIT`). It prints the cached file path, and returns 1 when the fetch failed. A failure is cached too, so a broken ref costs one call, not one per repo. On failure the callers print `?`. They never fall back to `$REUSABLE`/HEAD, because the defaults differ between major lines (v1 `agent` defaulted to `claude`, v2 to `opencode`).
 
    ```bash
-   # routing_record <repo> — stub on stdin; prints the tab-separated record
-   # agent, model, review, key, retry, effective agent, effective model,
-   # implicit|explicit. `agent` is `-` when the stub does not set it.
+   # pinned_reusable <stub-content> <ref> — path of a cached copy of the
+   # reusable workflow this stub calls, at <ref>; returns 1 when it cannot be read.
+   pinned_reusable() {
+     local target pipeline file key path
+     target="$(printf '%s' "$1" | stub_pipeline_target)"
+     [[ -n "$target" && "$2" != "-" ]] || return 1
+     pipeline="${target%%$'\t'*}"; file="${target#*$'\t'}"
+     key="$(printf '%s' "${pipeline}_${file}_$2" | tr '/' '_')"
+     path="$REUSABLE_CACHE/$key"
+     [[ -e "$path.failed" ]] && return 1
+     if [[ ! -s "$path" ]]; then
+       if ! gh api "repos/${pipeline}/contents/.github/workflows/${file}?ref=$2" --jq '.content' 2>/dev/null \
+            | base64 -d > "$path" 2>/dev/null || [[ ! -s "$path" ]]; then
+         : > "$path.failed"; return 1
+       fi
+     fi
+     printf '%s' "$path"
+   }
+   ```
+
+3. Add the record builder and its formatter after `perms_verdict`. `routing_record` is a pure query that prints one tab-separated record, `agent model review key retry eff_agent eff_model marker`. `--summary`, `--format json` and `--expect-agent` (Tasks 5–6) parse the same record, so there are no globals.
+
+   ```bash
+   # routing_record <repo> <reusable-file|''> — stub on stdin; prints the
+   # tab-separated record agent, model, review, key, retry, effective agent,
+   # effective model, implicit|explicit|unknown. `agent` is `-` when the stub
+   # does not set it. With no readable reusable, every default-dependent field
+   # the stub does not set itself reads `?`.
    routing_record() {
-     local repo="$1" stub agent model review key retry escalate eff
+     local repo="$1" reusable="$2" stub agent model review key retry escalate
+     local eff=$'?\t?\tunknown'
      stub="$(cat)"
      agent="$(stub_with_value agent <<< "$stub")"
      model="$(stub_with_value default-model <<< "$stub")"
@@ -421,37 +520,49 @@ In `scripts/migrate-consumers.sh`:
      escalate="$(stub_with_value escalate-model <<< "$stub")"
      key="$(stub_key_forwarding <<< "$stub")"
      retry="$(stub_retry_trigger <<< "$stub")"
-     eff="$(resolve_effective "$repo" "$agent" "$model" "$escalate" "$key")"
-     printf '%s\t%s\t%s\t%s\t%s\t%s' "${agent:--}" \
-       "${model:-$(reusable_input_default default-model)}" \
-       "${review:-$(reusable_input_default review-model)}" "$key" "$retry" "$eff"
+     if [[ -n "$reusable" ]]; then
+       eff="$(resolve_effective "$repo" "$agent" "$model" "$escalate" "$key" "$reusable")"
+       model="${model:-$(reusable_input_default default-model "$reusable")}"
+       review="${review:-$(reusable_input_default review-model "$reusable")}"
+       review="${review:--}"
+     fi
+     printf '%s\t%s\t%s\t%s\t%s\t%s' "${agent:--}" "${model:-?}" "${review:-?}" \
+       "$key" "$retry" "$eff"
    }
 
    # routing_columns — a routing_record on stdin; prints the inventory columns.
    routing_columns() {
-     local agent model review key retry ea em marker suffix=''
+     local agent model review key retry ea em marker eff
      IFS=$'\t' read -r agent model review key retry ea em marker
-     [[ "$marker" == implicit ]] && suffix=' (implicit)'
-     printf 'agent:%s  model:%s  review:%s  key:%s  retry:%s  effective:%s/%s%s' \
-       "$agent" "$model" "$review" "$key" "$retry" "$ea" "$em" "$suffix"
+     case "$marker" in
+       unknown)  eff='?' ;;
+       implicit) eff="$ea/$em (implicit)" ;;
+       *)        eff="$ea/$em" ;;
+     esac
+     printf 'agent:%s  model:%s  review:%s  key:%s  retry:%s  effective:%s' \
+       "$agent" "$model" "$review" "$key" "$retry" "$eff"
    }
    ```
 
-3. In the main loop (`:603-627`), inventory mode only, fall back to `claude.yml` when `agent.yml` 404s. Leave the existing fetch for every other mode alone. Introduce `INVENTORY` as true when none of `--to`, `--rename-flow`, `--fix-perms` or `--add-milestone-guard` is set. Compute it after argument parsing.
+4. In the main loop (`:603-627`), in inventory mode only, fall back to `claude.yml` when `agent.yml` 404s. Leave the existing fetch for every other mode alone.
+   - Introduce `INVENTORY`, true when none of `--to`, `--rename-flow`, `--fix-perms` or `--add-milestone-guard` is set. Compute it after argument parsing.
+   - Fetch through a helper:
+
+     ```bash
+     # fetch_stub <repo> — prints the decoded stub; inventory mode also tries the
+     # v1 claude.yml. Returns 1 when neither exists (404), 2 on any other failure.
+     ```
+
+   - Implement it with `gh api "repos/${repo}/contents/${path}" --jq '.content'`. Capture stderr to tell a 404 from an outage, as `guard_file_state` (`:445-451`) does.
+   - **Inventory mode must skip the sha lookup at `:609`.** It has no `|| true`, so under `set -e` a 404 on `agent.yml` aborts the whole run. Inventory never writes, so it needs no sha. Keep that line for the write modes only.
+   - In inventory mode, use `stub_ref` instead of `current_ref` for the ref column. Keep `current_ref` for the write modes.
+
+5. Replace the inventory print at `:627`:
 
    ```bash
-   # fetch_stub <repo> — prints "<path>\t<base64>" for the stub; inventory mode
-   # also tries the v1 claude.yml. Returns 1 when neither exists (404), 2 on any
-   # other failure.
-   ```
-
-   Implement it with `gh api "repos/${repo}/contents/${path}" --jq '.content'`, and capture stderr to tell a 404 from an outage, as `guard_file_state` (`:445-451`) does. In inventory mode, use `stub_ref` instead of `current_ref` for the ref column. Keep `current_ref` for the write modes.
-
-4. Replace the inventory print at `:627`:
-
-   ```bash
+   reusable="$(pinned_reusable "$content" "$cur")" || reusable=''
    printf '%s  %s  inventory  %s  %s\n' "$repo" "$cur" "$perms" \
-     "$(printf '%s' "$content" | routing_record "$repo" | routing_columns)"
+     "$(printf '%s' "$content" | routing_record "$repo" "$reusable" | routing_columns)"
    continue
    ```
 
@@ -489,6 +600,7 @@ out="$(PATH="$MOCKS:$PATH" GH_MOCK_LOG="$inv_tmp/log" GH_MOCK_STDOUT_MAP="$inv_t
        CONSUMERS='o/implicit' bash "$MIGRATE" --last-run)"
 assert_contains "last-run column" "$out" 'last-run:claude-opus-5/claude 2026-10-01'
 
+: > "$inv_tmp/log"
 out="$(CONSUMERS='o/implicit' run_inv)"
 assert_not_contains "no last-run without the flag" "$out" 'last-run:'
 assert_not_contains "no comment lookup without the flag" "$(cat "$inv_tmp/log")" 'issues/comments'
