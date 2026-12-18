@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-18-shim-lockstep-design.md`
 
-## Global Constraints
+**Global Constraints:**
 
 - Every input added to the shim carries **exactly** `agent-implement.yml`'s `type` and `default` — never a different default (that would change behaviour for existing shim callers, who get the callee default today).
 - Do **not** change the shim defaults of `agent` (`claude`), `default-model` (`claude-sonnet-5`), `max-turns` (`30`). They are frozen on purpose: aligning `agent` moves shim callers onto opencode/OpenRouter billing.
@@ -19,7 +19,7 @@
 - Do not remove the shim; it is removed at v3.
 - Test script prelude: `#!/usr/bin/env bash`, `set -euo pipefail`, `IFS=$'\n\t'`; temp files via `mktemp -d` + `trap … EXIT`; no network.
 
-## Review Focus
+**Review Focus:**
 
 - A future input added to `agent-implement.yml` only → the test must fail naming it (Task 1 mutation `add-callee-input`).
 - A shim input declared but never forwarded → silently uses the callee default; must fail (mutation `drop-forward`).
