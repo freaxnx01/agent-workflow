@@ -10,14 +10,14 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-18-diagnostics-upload-continue-on-error-design.md`
 
-## Global Constraints
+### Global Constraints
 
 - Only the two diagnostics upload steps change: `Upload raw Claude output (diagnostics)` (`agent-implement.yml:985`) and `Upload raw OpenCode output (diagnostics)` (`agent-implement.yml:1095`). The issue's `:701` / `:~792` are stale.
 - Keep `if:`, `uses:` (pinned SHA `ea165f8d65b6e75b540449e92b4886f43607fa02`), `if-no-files-found: ignore` and `retention-days: 7` unchanged.
 - Test script prelude: `#!/usr/bin/env bash`, `set -euo pipefail`, `IFS=$'\n\t'`; must pass `shellcheck -x -e SC1091`; workflow must pass `actionlint`.
 - Test file is named `tests/run-*-tests.sh` so `tests/run-all.sh` discovers it — no registration.
 
-## Review Focus
+### Review Focus
 
 - A future third `upload-artifact` step added without `continue-on-error` — the test asserts over **every** such step, not the two by name.
 - The test passing vacuously because the step lookup finds nothing (e.g. a job/step rename) — the test asserts at least 2 upload steps are found.
