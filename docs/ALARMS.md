@@ -32,6 +32,13 @@ run refused for billing pauses as `claude_billing` instead — Anthropic exposes
 no spend endpoint to confirm against, so that class is confirmed by the CLI's
 own `terminal_reason` rather than by a budget read.
 
+A 402 with **no** request host never pauses either — it is a `rate_limit`. That
+covers an older opencode `APIError` without `metadata.url`, and the 402 opencode
+writes only to its stderr log, which `adapt-opencode-result.sh` now surfaces so
+the run stops reading as "no PR was opened" (#168). The host is deliberately
+left empty for log evidence: the log records agent-authored bash commands raw,
+so a run could otherwise forge the one field a pause depends on.
+
 A plain Claude 429 carries the same structural fields as the subscription
 billing shape, so the billing text is what separates them: without it the run
 stays `rate_limit` and retries. `classify-failure.sh` emits `pause=true|false`

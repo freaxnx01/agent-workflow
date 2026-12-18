@@ -15,6 +15,11 @@
 #                   `mistralai/mistral-large-latest`). Echoed into
 #                   `result` on error so classify-failure.sh has
 #                   provenance for bucketing.
+#   LOG_FILE        Path to OpenCode's stderr log (`--print-logs`). Defaults to
+#                   the `.log` sibling of EXECUTION_FILE, which is where
+#                   agent-implement.yml already writes it. Read ONLY as a last
+#                   resort (see "Log evidence" below). Missing or unreadable is
+#                   "no log evidence" — never an error.
 #
 # Output (stdout):
 #   A single JSON object matching the keys ADR-001 §2 requires:
@@ -52,6 +57,24 @@
 #   error_agent_cut_off, is_error true, a fixed result naming the model.
 #   classify-failure.sh retries it as transient. Earlier tool-calls steps are
 #   normal — only the last one counts.
+#
+# Log evidence (#168): opencode has been seen to refuse a provider call with
+# HTTP 402 (OpenRouter: no credits / key limit reached) and write it ONLY to
+# its stderr log — the stdout stream then looks like a clean success, and with
+# no PR the run is reported as "no PR was opened". So when the stream carries no
+# error event AND was not cut off, LOG_FILE is scanned for the MAIN model's
+# refusal: an `ERROR ` line with ` service=llm `, ` providerID=openrouter `,
+# ` small=false ` and this run's ` modelID=`, whose JSON after ` error=` has
+# `.error.statusCode == 402`. Sidecar calls (`small=true agent=title`, on
+# anthropic/claude-haiku-4.5) are ignored: a refused title call does not stop
+# the main model, and flipping is_error there would turn a genuinely successful
+# run into a failure and block PR salvage (verify-or-recover-pr.sh).
+# Stdout evidence always wins — the log is consulted only when there is none.
+# `api_error_host` is NEVER taken from the log, so log evidence can never reach
+# out_of_credits and pause the repo: the log is forgeable, because
+# `service=permission` lines record agent-authored bash commands raw, newlines
+# included, so an agent can start a line with a fake `ERROR … service=llm …`.
+# An unknown-host 402 classifies as rate_limit — at most one retry, no pause.
 # On a parse failure (opencode errored before emitting events and wrote plain
 # text) we emit an error_during_execution result with the raw bytes inlined so
 # classify-failure.sh can bucket it and an operator can diagnose.
@@ -105,9 +128,55 @@ if ! jq -e -s 'type == "array"' "$EXECUTION_FILE" >/dev/null 2>&1; then
   exit 0
 fi
 
+# log_main_model_402 — print "402" when LOG_FILE records the MAIN model's call
+# being refused with HTTP 402, nothing otherwise. Never fails: a missing or
+# unreadable log, a log with no such line, or a line whose `error=` payload does
+# not parse all mean "no evidence". See "Log evidence" in the header.
+log_main_model_402() {
+  local log="${LOG_FILE:-${EXECUTION_FILE%.json}.log}"
+  [[ -r "$log" ]] || return 0
+  # The pipeline declares the model to opencode with an `openrouter/` provider
+  # prefix, which the log omits — compare on the bare id.
+  local model_id="${MODEL#openrouter/}"
+  local line payload status
+  # Fixed-string pre-filter: a log can run to tens of thousands of lines and a
+  # single provider-error line to ~700 KB (it embeds the whole prompt), so jq
+  # only ever sees the handful of lines that can possibly match.
+  while IFS= read -r line; do
+    [[ "$line" == "ERROR "* ]] || continue
+    payload="${line#* error=}"
+    [[ "$payload" != "$line" ]] || continue
+    # The JSON is followed by more text on the same line (` stack=…`), so read
+    # only the first value and ignore whatever jq makes of the rest.
+    status="$(printf '%s' "$payload" | jq -cn 'first(inputs) | .error.statusCode' 2>/dev/null || true)"
+    if [[ "$status" == "402" ]]; then
+      printf '402'
+      return 0
+    fi
+  done < <(grep -F ' providerID=openrouter ' "$log" 2>/dev/null \
+    | grep -F ' service=llm ' \
+    | grep -F ' small=false ' \
+    | grep -F " modelID=$model_id " || true)
+  return 0
+}
+
+# Does the stdout stream already say how the run ended? "errors" (at least one
+# error event) and "cut" (#558) are both verdicts of their own, and stdout
+# always wins — only a "clean" stream is worth checking the log for.
+stream_verdict="$(jq -s -r '
+  (map(select(.type == "error")) | length) as $n |
+  if $n > 0 then "errors"
+  elif ((map(select(.type == "step_finish")) | last | .part.reason?) // "") == "tool-calls" then "cut"
+  else "clean" end' "$EXECUTION_FILE")"
+log_status=''
+if [[ "$stream_verdict" == "clean" ]]; then
+  log_status="$(log_main_model_402)"
+fi
+
 # Aggregate the event stream into the canonical result shape.
 jq -s -c \
   --arg model "$MODEL" \
+  --arg log_status "$log_status" \
   '
   (map(select(.type == "error")))       as $errs  |
   (map(select(.type == "step_finish"))) as $steps |
@@ -118,19 +187,25 @@ jq -s -c \
   ([ $errs[] | .error
      | select(.name? == "APIError")
      | select((.data.statusCode? | type) == "number") ] | first) as $call |
+  (($log_status == "402") and ($errs | length) == 0 and ($cut | not)) as $log402 |
+  ("OpenRouter refused the main model call with HTTP 402 (insufficient credits "
+   + "or key limit) — found in opencode'"'"'s log, not on its event stream. "
+   + "Top up credits or raise the key limit. Model: " + $model) as $log_msg |
   {
     type: "result",
     subtype: (if ($errs | length) > 0 then "error_during_execution"
               elif $cut then "error_agent_cut_off"
+              elif $log402 then "error_during_execution"
               else "success" end),
-    is_error: ((($errs | length) > 0) or $cut),
+    is_error: ((($errs | length) > 0) or $cut or $log402),
     duration_ms: (if ($ts | length) > 0 then (($ts | max) - ($ts | min)) else 0 end),
     num_turns: ($steps | length),
     total_cost_usd: ([ $steps[] | (.part.cost // 0) ] | add // 0),
     api_error: (if ($errs | length) > 0
                 then [ $errs[] | (.error.data.message // .error.name // empty) ] | join("\n")
+                elif $log402 then $log_msg
                 else "" end),
-    api_error_status: ($call.data.statusCode // null),
+    api_error_status: (if $log402 then 402 else ($call.data.statusCode // null) end),
     api_error_host: (($call.data.metadata.url? // "")
                      | if type == "string"
                        then (capture("^https://(?<authority>[^/?#]+)").authority // ""
@@ -141,6 +216,7 @@ jq -s -c \
     result: (
       if $cut
       then "OpenCode stopped after a tool-calls step, before the model answered (agent loop cut off). Model: " + $model
+      elif $log402 then $log_msg
       else
         ($texts | last | .part.text)
         // (if ($errs | length) > 0

@@ -3731,6 +3731,37 @@ rm -f "$TMP_ERR_CUT"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "error event + last tool-calls → error_during_execution"
 assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "error event + last tool-calls → result keeps the error"
 
+# #168: a main-model 402 seen only in opencode's log (sibling .log default).
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .is_error <<<"$out")" true "log 402 → is_error true"
+assert_equals "$(jq -r .subtype <<<"$out")" error_during_execution "log 402 → error_during_execution"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "log 402 → api_error_status 402"
+assert_equals "$(jq -r .api_error_host <<<"$out")" "" "log 402 → host never taken from the log"
+assert_equals "$(jq -r .result <<<"$out")" \
+  "OpenRouter refused the main model call with HTTP 402 (insufficient credits or key limit) — found in opencode's log, not on its event stream. Top up credits or raise the key limit. Model: z-ai/glm-5.2" \
+  "log 402 → fixed result naming the credit problem"
+assert_equals "$(jq -r .num_turns <<<"$out")" 1 "log 402 → turns still from the stream"
+out2="$(MODEL=openrouter/z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .api_error_status <<<"$out2")" 402 "log 402 → openrouter/ prefix on MODEL still matches"
+# Sidecar title-agent 402 only → genuine success stays success.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" LOG_FILE="$FIXTURES/opencode-log-402-title.log" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "sidecar-only 402 → success"
+# A 402 for another model id is not this run's main model.
+out="$(MODEL=mistralai/mistral-large EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "402 for another modelID → success"
+# No log at all → unchanged behaviour.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" LOG_FILE=/no/such.log bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "missing log → success"
+# Stdout evidence wins over the log.
+TMP_BOTH="$(mktemp -d)"
+{ cat "$FIXTURES/opencode-log-402.json"
+  printf '%s\n' '{"type":"error","timestamp":9000,"sessionID":"s","error":{"name":"APIError","data":{"message":"Rate limit exceeded","statusCode":429,"metadata":{"url":"https://openrouter.ai/api/v1/chat/completions"}}}}'
+} > "$TMP_BOTH/x.json"
+cp "$FIXTURES/opencode-log-402.log" "$TMP_BOTH/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BOTH/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_BOTH"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 429 "stdout error wins over log 402"
+
 # End-to-end: adapter output piped into classify-failure.sh produces the
 # expected bucket. Verifies the new classify-failure regex (`403`,
 # `provider.error`, etc.) catches what the adapter passes through.
@@ -3763,6 +3794,16 @@ assert_contains "$out" 'class=model_not_found' "opencode 0-turn model-not-found 
 # Cut off after a tool-calls step is a hiccup, not a verdict: retry (#558).
 out="$(adapter_to_classifier opencode-cut-after-tool-calls.json)"
 assert_contains "$out" 'class=transient' "opencode cut after tool-calls → class=transient"
+
+# A log-only main-model 402 retries and never pauses (#168). The helper pins
+# MODEL=mistralai/codestral-2508, which would not match the log's modelID, so
+# the adapter is driven directly here.
+tmp="$(mktemp --suffix=.json)"
+MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC" > "$tmp"
+out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$tmp" bash "$ROOT/scripts/classify-failure.sh")"
+rm -f "$tmp"
+assert_contains "$out" 'class=rate_limit' "log-only 402 → class=rate_limit"
+assert_contains "$out" 'pause=false'      "log-only 402 → never pauses"
 
 # Error paths
 ec="$(run_capture_ec env bash "$ADAPT_OC")"
