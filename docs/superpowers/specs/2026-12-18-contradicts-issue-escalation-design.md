@@ -43,8 +43,11 @@ Escalation gets a **category**, not a new threshold.
    - `low` for `[low]`, only when accept-low is `no`
 
    Headless mode runs the gate on the Assumptions entries before Step 6. Any
-   output means escalate. This puts the routing in code that a fixture test can
-   exercise, instead of a judgment call made in prose.
+   output means escalate. The gate **only adds** escalations: an empty result
+   never overrides an entry the run can see is a one-way door, Blocked, `[low]`
+   or a contradiction, even with its marker out of position
+   (`commands/enrich.md:1106` allows "⛔ or similar"). This gives the routing a
+   fixture-testable floor without making the existing triggers fail-open.
 4. **`--accept-low` does not loosen the new category.** A contradiction is not a
    confidence level.
 5. **Attended quick mode is unchanged.** It writes the tag and shows the entry
