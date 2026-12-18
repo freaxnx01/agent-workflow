@@ -1584,7 +1584,9 @@ jobs:
           jq -r '
             "cost-usd="  + (.total_cost_usd | tostring),
             "num-turns=" + (.num_turns      | tostring),
-            "outcome="   + (if .is_error then "failed" else "success" end)
+            "outcome="   + (if .is_error then "failed" else "success" end),
+            "provider-payment-refused="
+              + (if .subtype == "error_provider_payment_required" then "true" else "false" end)
           ' "$RESULT_FILE" >> "$GITHUB_OUTPUT"
 
       - name: Ensure issue labels exist
@@ -1599,8 +1601,12 @@ jobs:
         # implement job and may have opened the PR, but its outputs are evidence.
         # Mirrors its IS_ERROR short-circuit: a failed run reports no PR.
         # #567: also on a timeout, so coverage grades the work the agent pushed.
+        # #168: and on a main-model 402, which lands mid-run — usually after the
+        # draft PR is open — and has the same shape. A boolean, not the raw
+        # subtype: `.subtype` is agent-reachable evidence and nothing it can
+        # contain may inject a line into this job's $GITHUB_OUTPUT.
         id: find_pr
-        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true')
+        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true' || steps.outputs.outputs.provider-payment-refused == 'true')
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}

@@ -369,6 +369,20 @@ assert_equals "$(classify_json '{"is_error":false,"subtype":"success","result":"
 # in the out_of_credits section above because classify_json is defined above.
 assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":2,"api_error_status":402,"api_error_host":"","result":"Everything looks good."}')" \
   rate_limit "402 without a host -> rate_limit (not bug)"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_provider_payment_required","num_turns":2,"api_error_status":402,"api_error_host":"","result":"OpenRouter refused the main model call with HTTP 402 (insufficient credits or key limit) — found in opencode'"'"'s log, not on its event stream. Top up credits or raise the key limit. Model: z-ai/glm-5.2"}')" \
+  rate_limit "the log-derived 402's own subtype still retries as rate_limit"
+# Which 402 texts must still reach an operator: a billing exhaustion whose
+# structural gate did not fire (no terminal api_error, so claude_refused_billing
+# misses it) keeps its pre-#168 bucket. Retrying it to the rate_limit cap would
+# spend the issue's attempts on an account only a human can top up.
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":2,"api_error_status":402,"api_error_host":"","result":"API Error: 402 Your credit balance is too low to access the Anthropic API."}')" \
+  bug "host-less 402 reading as a credit balance exhaustion -> bug, not a silent retry"
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":2,"api_error_status":402,"api_error_host":"","result":"You have reached your specified API usage limits"}')" \
+  bug "host-less 402 reading as a usage-limit exhaustion -> bug, not a silent retry"
+# ... and that carve-out does not reach the confirmed path: with the structural
+# gate the same text is still the pause it was.
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":2,"terminal_reason":"api_error","api_error_status":402,"api_error_host":"","result":"Your credit balance is too low to access the Anthropic API."}')" \
+  claude_billing "the same text with a terminal api_error is still claude_billing"
 ad="$(adapt_events '{"type":"error","error":{"name":"APIError","data":{"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","statusCode":402}}}')"
 f="$(mktemp)"; printf '%s' "$ad" > "$f"
 assert_equals "$(env -u OPENROUTER_API_KEY RESULT_FILE="$f" bash "$ROOT/scripts/classify-failure.sh" | sed -n 's/^class=//p')" \

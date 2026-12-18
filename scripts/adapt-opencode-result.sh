@@ -64,17 +64,34 @@
 # no PR the run is reported as "no PR was opened". So when the stream carries no
 # error event AND was not cut off, LOG_FILE is scanned for the MAIN model's
 # refusal: an `ERROR ` line with ` service=llm `, ` providerID=openrouter `,
-# ` small=false ` and this run's ` modelID=`, whose JSON after ` error=` has
-# `.error.statusCode == 402`. Sidecar calls (`small=true agent=title`, on
-# anthropic/claude-haiku-4.5) are ignored: a refused title call does not stop
-# the main model, and flipping is_error there would turn a genuinely successful
-# run into a failure and block PR salvage (verify-or-recover-pr.sh).
+# ` small=false ` and this run's `modelID=`, whose JSON after ` error=` has
+# `.error.statusCode == 402`. That line shape is MEASURED, not guessed —
+# opencode-ai@1.15.13, three runs on 2026-12-16; the 402 line itself is from
+# game-rhyflitzer run 49879910549, whose refusal also reached stdout
+# (tests/fixtures/opencode-stdout-402.json). The captured shape is quoted in
+# docs/superpowers/specs/2026-12-18-opencode-log-402-design.md §Log format, and
+# the .log fixtures are built from it. A future opencode that renames, drops or
+# reorders one of those tokens means "no evidence" and #168 regresses silently;
+# that is the accepted cost of a defensive net (1.15.13's own 402 reached
+# stdout). Only `modelID=` tolerates variation, because it is the one token the
+# shape puts no guaranteed text after: it may end the line.
+# Sidecar calls (`small=true agent=title`, on anthropic/claude-haiku-4.5) are
+# ignored: a refused title call does not stop the main model, and flipping
+# is_error there would turn a genuinely successful run into a failure and block
+# PR salvage (verify-or-recover-pr.sh).
 # Stdout evidence always wins — the log is consulted only when there is none.
 # `api_error_host` is NEVER taken from the log, so log evidence can never reach
 # out_of_credits and pause the repo: the log is forgeable, because
 # `service=permission` lines record agent-authored bash commands raw, newlines
 # included, so an agent can start a line with a fake `ERROR … service=llm …`.
 # An unknown-host 402 classifies as rate_limit — at most one retry, no pause.
+# The subtype is its OWN value, `error_provider_payment_required`, not the
+# generic `error_during_execution`: a main-model 402 lands mid-run, commonly
+# after the agent has already pushed its branch and opened the draft PR, so the
+# run has the shape error_agent_timeout has (work pushed, run cut short) rather
+# than the shape of a run that produced nothing. The gate's PR lookup and
+# post-run-report.sh both key on it, so such a run is graded against the PR it
+# left behind (ai:partial) instead of being reported as "no PR was opened".
 # On a parse failure (opencode errored before emitting events and wrote plain
 # text) we emit an error_during_execution result with the raw bytes inlined so
 # classify-failure.sh can bucket it and an operator can diagnose.
@@ -144,6 +161,11 @@ log_main_model_402() {
   # only ever sees the handful of lines that can possibly match.
   while IFS= read -r line; do
     [[ "$line" == "ERROR "* ]] || continue
+    # The pre-filter matches `modelID=` as a prefix, so `glm-5.2` also pulls in
+    # `glm-5.2-pro`. Padding the line demands the exact id with a delimiter on
+    # each side — and accepts an id that ENDS the line, where the trailing space
+    # a `grep -F " modelID=$id "` needs is absent.
+    [[ " $line " == *" modelID=$model_id "* ]] || continue
     payload="${line#* error=}"
     [[ "$payload" != "$line" ]] || continue
     # The JSON is followed by more text on the same line (` stack=…`), so read
@@ -156,7 +178,7 @@ log_main_model_402() {
   done < <(grep -F ' providerID=openrouter ' "$log" 2>/dev/null \
     | grep -F ' service=llm ' \
     | grep -F ' small=false ' \
-    | grep -F " modelID=$model_id " || true)
+    | grep -F " modelID=$model_id" || true)
   return 0
 }
 
@@ -195,7 +217,7 @@ jq -s -c \
     type: "result",
     subtype: (if ($errs | length) > 0 then "error_during_execution"
               elif $cut then "error_agent_cut_off"
-              elif $log402 then "error_during_execution"
+              elif $log402 then "error_provider_payment_required"
               else "success" end),
     is_error: ((($errs | length) > 0) or $cut or $log402),
     duration_ms: (if ($ts | length) > 0 then (($ts | max) - ($ts | min)) else 0 end),
