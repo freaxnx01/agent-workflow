@@ -4,7 +4,7 @@
 
 **Goal:** The AI-merge gate refuses to promote or arm auto-merge on a pipeline PR that has no closing-issue reference to its own issue in this repo. The refusal surfaces through the existing `ai:review-blocked` path.
 
-**Architecture:** New ADR-002 **gate 8** in `scripts/check-merge-envelope.sh`. It reads `closingIssuesReferences` via `gh api graphql`, scoped to `owner/name`, with a bounded retry, and fails closed with a distinct reason when the read fails. It has a test seam `PR_CLOSING_REFS` that follows the envelope's empty-means-live convention. The workflow passes `ISSUE_NUMBER` plus a stub-mode seam value into the existing "Check merge envelope" step. A failed envelope already blocks promotion and reaches `post-auto-review-block.sh`, so no new `if:` wiring is needed.
+**Architecture:** New ADR-002 **gate 8** in `scripts/check-merge-envelope.sh`. It reads `closingIssuesReferences` via `gh api graphql`, scoped to `owner/name`, with a bounded retry, and fails closed with a distinct reason when the read fails. It has a test seam `PR_CLOSING_REFS` that follows the envelope's empty-means-live convention. The workflow passes `ISSUE_NUMBER` plus a stub-mode seam value into both existing "Check merge envelope" steps (`agent-implement.yml` and `agent-review.yml`). A failed envelope already blocks promotion and reaches `post-auto-review-block.sh`, so no new `if:` wiring is needed.
 
 **Tech Stack:** Bash 5, `gh`, `jq`, GitHub Actions YAML, `actionlint`, `shellcheck`.
 
@@ -150,11 +150,12 @@ git add scripts/check-merge-envelope.sh tests/run-script-tests.sh
 git commit -m "feat(envelope): block AI-merge on a PR that does not close its issue (#385)"
 ```
 
-### Task 2: Wire gate 8 into the AI-merge gate job, and document it
+### Task 2: Wire gate 8 into both AI-merge envelope callers, and document it
 
-**Files:** `.github/workflows/agent-implement.yml`, `scripts/check-issue-link.sh`, `docs/DECISIONS.md`, `docs/CONSUMER-SETUP.md`, `tests/run-script-tests.sh`
+**Files:** `.github/workflows/agent-implement.yml`, `.github/workflows/agent-review.yml`, `scripts/check-issue-link.sh`, `docs/DECISIONS.md`, `docs/CONSUMER-SETUP.md`, `tests/run-script-tests.sh`
 
 - Modify: `.github/workflows/agent-implement.yml`
+- Modify: `.github/workflows/agent-review.yml`
 
 **Interfaces:**
 
@@ -173,15 +174,30 @@ assert_contains "$wf" "PR_CLOSING_REFS: \${{ inputs.stub-review-verdict != '' &&
 
   Scope `$wf` to the envelope step: the text between `- name: Check merge envelope` and the next `- name:`. `ISSUE_NUMBER:` occurs in other steps too.
 
+  `check-merge-envelope.sh` has a **second caller**: the AI-merge lane of the review-only rerun, `.github/workflows/agent-review.yml`, "Check merge envelope" step at about line 632 (#739). It has no `inputs.issue-number`. The issue comes from that job's own PR lookup, `steps.find_pr.outputs.issue-number`, which `find-pipeline-pr.sh` emits in PR mode. Scope a second `$wf_review` the same way and assert:
+
+```bash
+assert_contains "$wf_review" 'ISSUE_NUMBER: ${{ steps.find_pr.outputs.issue-number }}' "review rerun envelope passes ISSUE_NUMBER (#385)"
+assert_contains "$wf_review" "PR_CLOSING_REFS: \${{ inputs.stub-review-verdict != '' && format('{0}#{1}', github.repository, steps.find_pr.outputs.issue-number) || '' }}" \
+  "review rerun envelope stubs a linked PR only under stub-review-verdict (#385)"
+```
+
+  Without this wiring, the envelope exits 2 on every AI-merge review rerun.
+
 - [ ] **Step 2: Run it and confirm it fails**
 
   Run: `bash tests/run-script-tests.sh 2>&1 | grep '#385'`
 
-  Expected: both assertions FAIL.
+  Expected: all four assertions FAIL.
 
-- [ ] **Step 3: Add the two env lines to the "Check merge envelope" step**
+- [ ] **Step 3: Add the two env lines to both "Check merge envelope" steps**
 
-  The step is in `ai_review_ai_merge_gate`, `agent-implement.yml` around line 2247. Add both lines verbatim, next to `PR_NUMBER:`, with a one-line comment: `# Gate 8 (#385): live runs query GitHub; the stub path is a linked PR.`
+  - In `ai_review_ai_merge_gate`, `agent-implement.yml` around line 2247: add the two lines asserted for `$wf`.
+  - In `agent-review.yml` around line 632: add the two lines asserted for `$wf_review`.
+
+  In both, put the lines verbatim next to `PR_NUMBER:`, with a one-line comment: `# Gate 8 (#385): live runs query GitHub; the stub path is a linked PR.`
+
+  The `agent-review.test.yml` AI-merge approve scenario (around line 112) then still reaches `envelope=pass`. Its `stub-pr-json` has `closingIssuesReferences: []`, but the envelope reads the seam, not that JSON.
 
 - [ ] **Step 4: Update the docs**
 
@@ -193,13 +209,13 @@ assert_contains "$wf" "PR_CLOSING_REFS: \${{ inputs.stub-review-verdict != '' &&
 
 - [ ] **Step 5: Verify**
 
-  Run: `bash tests/run-script-tests.sh && actionlint .github/workflows/agent-implement.yml && shellcheck -x -e SC1091 scripts/check-issue-link.sh`
+  Run: `bash tests/run-script-tests.sh && actionlint .github/workflows/agent-implement.yml .github/workflows/agent-review.yml && shellcheck -x -e SC1091 scripts/check-issue-link.sh`
 
   Expected: all PASS, and both linters are silent.
 
 - [ ] **Step 6: Commit**
 
 ```bash
-git add .github/workflows/agent-implement.yml scripts/check-issue-link.sh docs/DECISIONS.md docs/CONSUMER-SETUP.md tests/run-script-tests.sh
+git add .github/workflows/agent-implement.yml .github/workflows/agent-review.yml scripts/check-issue-link.sh docs/DECISIONS.md docs/CONSUMER-SETUP.md tests/run-script-tests.sh
 git commit -m "feat(pipeline): enforce the closing-link gate in AI-merge (#385)"
 ```

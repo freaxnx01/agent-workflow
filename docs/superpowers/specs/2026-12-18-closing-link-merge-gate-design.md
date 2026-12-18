@@ -94,6 +94,8 @@ ISSUE_NUMBER: ${{ inputs.issue-number }}
 PR_CLOSING_REFS: ${{ inputs.stub-review-verdict != '' && format('{0}#{1}', github.repository, inputs.issue-number) || '' }}
 ```
 
+The AI-merge lane of the review-only rerun (`agent-review.yml`, #739) is the envelope's second caller. It gets the same two lines, with `steps.find_pr.outputs.issue-number` in place of `inputs.issue-number`.
+
 Under the stub, this keeps the act approve path linked. Live, it is empty, so the
 script queries.
 
