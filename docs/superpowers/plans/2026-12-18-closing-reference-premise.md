@@ -86,6 +86,7 @@ git commit -m "fix(pipeline): stop blaming the PR author in the missing-link war
 ### Task 2: Correct the workflow step comments
 
 **Files:** `.github/workflows/agent-implement.yml`
+- Modify: `.github/workflows/agent-implement.yml` (comment lines only, around 1882-1886 and 2452-2456)
 
 **Interfaces:**
 - Consumes: Task 1's wording (the comment summarises what the script now says).
