@@ -34,6 +34,9 @@
 
 **Files:** `scripts/lib/skew-tombstone.sh`, `scripts/check-auto-review-gate.sh`, `scripts/check-preview-gate.sh`, `tests/run-pipeline-ref-skew-tests.sh`
 
+- Create: `scripts/lib/skew-tombstone.sh`, `scripts/check-auto-review-gate.sh`, `scripts/check-preview-gate.sh`
+- Create: `tests/run-pipeline-ref-skew-tests.sh`
+
 **Interfaces:**
 - Produces: `skew_tombstone <retired-name> <successor-name>` in `scripts/lib/skew-tombstone.sh` — prints one `::error title=agent-workflow version skew::…` line to stdout naming `<retired-name>`, `<successor-name>`, the `PIPELINE_REF` env value if set (else `main`), and the remedy; then `exit 1`.
 - Produces: `tests/run-pipeline-ref-skew-tests.sh` with the same `section/pass/fail/assert_eq/assert_has/assert_lacks` helpers as `tests/run-plan-workflows-tests.sh`, exiting 1 on any failure. Task 2 appends to it.
@@ -67,6 +70,8 @@ done
 ### Task 2: Manifest sync test for the two workflows
 
 **Files:** `tests/run-pipeline-ref-skew-tests.sh`
+
+- Modify: `tests/run-pipeline-ref-skew-tests.sh`
 
 **Interfaces:**
 - Consumes: the test file from Task 1.
@@ -105,6 +110,8 @@ done
 
 **Files:** `.github/workflows/agent-implement.yml`
 
+- Modify: `.github/workflows/agent-implement.yml`
+
 **Interfaces:**
 - Consumes: the contract from Task 2.
 
@@ -141,6 +148,8 @@ Generate the entries, don't hand-type them: `grep -oE '\.claude-pipeline/scripts
 
 **Files:** `.github/workflows/agent-review.yml`
 
+- Modify: `.github/workflows/agent-review.yml`
+
 **Interfaces:**
 - Consumes: the contract from Task 2; the step body from Task 3 Step 2 verbatim.
 
@@ -155,6 +164,8 @@ Generate the entries, don't hand-type them: `grep -oE '\.claude-pipeline/scripts
 ### Task 5: Document the failure mode and run the full gates
 
 **Files:** `docs/CONSUMER-SETUP.md`
+
+- Modify: `docs/CONSUMER-SETUP.md`
 
 - [ ] **Step 1: Add a short subsection** under `## Pinning: which ref to use, and when to move it` (currently `docs/CONSUMER-SETUP.md:894`), titled `### When uses: and pipeline-ref disagree`: the `uses:` ref supplies the workflow, `pipeline-ref` supplies the scripts, and they must name the same ref; since #323 a mismatch that leaves a called script missing fails with the `agent-workflow version skew` annotation instead of `exit 127`; frozen `@v1` consumers hit tombstones for `check-auto-review-gate.sh` / `check-preview-gate.sh` with the same remedy; fix by adding `pipeline-ref:` matching `uses:` (or `scripts/migrate-consumers.sh` for many repos).
 
