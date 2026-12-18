@@ -33,6 +33,8 @@ by a human (Task 1); an agent cannot mint a token.
 
 **Files:** `.github/workflows/add-to-project.yml`
 
+- Modify: `.github/workflows/add-to-project.yml`
+
 - [ ] **Step 1: Replace the file content** with the following. Substitute
   `<TYPE>` and `<EXPIRY>` with the values from Task 1 Step 3. If the issue does
   not give them, write `unknown — set by the operator` and say so in the PR
