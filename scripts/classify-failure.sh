@@ -31,8 +31,9 @@
 #                    (#797) — pauses the whole pipeline, no retry
 #   - model_not_found → the model id is not on OpenRouter's list — operator
 #                    fixes the id; no retry, not an attempt, one ntfy push
-#   - rate_limit   → 429 / quota exceeded, or a provider 402 the budget check
-#                    did not confirm — retry after delay
+#   - rate_limit   → 429 / quota exceeded, a provider 402 the budget check
+#                    did not confirm, or a 402 with no provider host (#168) —
+#                    retry after delay
 #   - api_auth     → 401 / invalid token, or a provider 403 the budget check
 #                    did not confirm (a low budget does not) — operator
 #                    intervention, no retry
@@ -173,6 +174,11 @@ elif claude_refused_billing; then
   # is raised or resets, so it pauses the pipeline rather than failing one
   # issue — and, as a pause class, never counts as an attempt.
   class=claude_billing
+elif [[ "$api_status" == "402" && -z "$api_host" ]]; then
+  # A 402 whose request host is unknown (#168): from opencode's log, or a
+  # stdout APIError without metadata.url. Not evidence enough to pause (only
+  # an openrouter.ai host is), but a payment refusal, not a bug — retry.
+  class=rate_limit
 elif [[ "$num_turns" == "0" ]] && printf '%s' "$result_text" | grep -qiE 'model not found|ProviderModelNotFoundError'; then
   # The model id is not one OpenRouter lists (check-opencode-model.sh's
   # preflight event), or opencode itself could not resolve it. A configuration

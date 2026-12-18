@@ -1,0 +1,3 @@
+{"type":"step_finish","timestamp":1734376500000,"sessionID":"ses_402","part":{"type":"step-finish","reason":"tool-calls","tokens":{"total":48210,"input":41020,"output":1190,"reasoning":0,"cache":{"write":0,"read":6000}},"cost":0.0412}}
+{"type":"text","timestamp":1734376512000,"sessionID":"ses_402","part":{"type":"text","text":"Everything looks good. Let me now commit, push, and create the PR."}}
+{"type":"error","timestamp":1734376524000,"sessionID":"ses_402","error":{"name":"APIError","data":{"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","statusCode":402,"isRetryable":false,"metadata":{"url":"https://openrouter.ai/api/v1/chat/completions"}}}}

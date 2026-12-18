@@ -364,6 +364,23 @@ assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_executi
 assert_equals "$(classify_json '{"is_error":false,"subtype":"success","result":"Documented the spend limit handling."}')" \
   success "success with billing words stays success"
 
+# #168: a 402 with no provider host (log-derived, or a stdout APIError without
+# metadata.url) retries as rate_limit, and never pauses. Lives here rather than
+# in the out_of_credits section above because classify_json is defined above.
+assert_equals "$(classify_json '{"is_error":true,"subtype":"error_during_execution","num_turns":2,"api_error_status":402,"api_error_host":"","result":"Everything looks good."}')" \
+  rate_limit "402 without a host -> rate_limit (not bug)"
+ad="$(adapt_events '{"type":"error","error":{"name":"APIError","data":{"message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","statusCode":402}}}')"
+f="$(mktemp)"; printf '%s' "$ad" > "$f"
+assert_equals "$(env -u OPENROUTER_API_KEY RESULT_FILE="$f" bash "$ROOT/scripts/classify-failure.sh" | sed -n 's/^class=//p')" \
+  rate_limit "stdout APIError 402 without metadata.url -> rate_limit"
+rm -f "$f"
+# Regression (#168): the real stdout 402 from game-rhyflitzer run 49879910549.
+# Stdout evidence carries the host, so this one still reaches out_of_credits
+# when the budget confirms it — the log path must not change that.
+ad="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$ROOT/tests/fixtures/opencode-stdout-402.json" bash "$ROOT/scripts/adapt-opencode-result.sh")"
+assert_equals "$(jq -r .api_error_status <<<"$ad")" 402 "real stdout 402: status lifted"
+assert_equals "$(jq -r .api_error_host <<<"$ad")" openrouter.ai "real stdout 402: host lifted"
+
 # The pause output: true exactly for a pause class.
 assert_equals "$(classify_pause "$BILLING_APIKEY")" \
   true "claude_billing -> pause=true"
