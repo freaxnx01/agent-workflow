@@ -34,6 +34,9 @@
 
 **Files:** `scripts/classify-agent-timeout.sh`, `tests/run-agent-wallclock-tests.sh`
 
+- Create: `scripts/classify-agent-timeout.sh`
+- Create: `tests/run-agent-wallclock-tests.sh`
+
 **Interfaces:**
 - Consumes: nothing.
 - Produces: `scripts/classify-agent-timeout.sh`. Env: `TURNS` (optional), `CLAUDE_TIMEOUT_MINUTES` (required, `0` or `^[1-9][0-9]*$`), `JOB_TIMEOUT_MINUTES` (required, `^[1-9][0-9]*$`). Writes `minutes=<N>` and `reason=<text>` to `$GITHUB_OUTPUT` when set, and always to stdout. Prints `::notice title=Agent budget::<TURNS or ?> turns, <N>-minute wall-clock cap (<reason>)`; on clamp also `::warning title=Agent wall-clock clamped::...` naming the tier, the ceiling and the job cap.
@@ -92,6 +95,9 @@ git commit -m "feat(pipeline): derive the agent wall-clock cap from the turn bud
 
 **Files:** `.github/workflows/agent-implement.yml`, `tests/run-script-tests.sh`
 
+- Modify: `.github/workflows/agent-implement.yml`
+- Modify: `tests/run-script-tests.sh`
+
 **Interfaces:**
 - Consumes: `scripts/classify-agent-timeout.sh` (Task 1), outputs `minutes`, `reason`.
 - Produces: step `id: wallclock`; implement job output `agent-timeout-minutes`.
@@ -141,6 +147,9 @@ git commit -m "feat(pipeline): scale the agent step's wall-clock cap with its tu
 ### Task 3: Document the linked budgets
 
 **Files:** `docs/COMMAND-CHEATSHEET.md`, `CHANGELOG.md`
+
+- Modify: `docs/COMMAND-CHEATSHEET.md`
+- Modify: `CHANGELOG.md`
 
 **Interfaces:**
 - Consumes: tier table and `0` = auto semantics (Tasks 1–2).
