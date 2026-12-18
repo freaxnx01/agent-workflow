@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.11.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.11.1) - 2026-12-18
+
+### Fixed
+
+- **opencode:** Refresh the pinned installer checksum for the upstream v2 installer; every OpenCode run failed in ensure-toolchain with a checksum mismatch (#919)
+
 ## [2.11.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.11.0) - 2026-12-17
 
 ### Added
