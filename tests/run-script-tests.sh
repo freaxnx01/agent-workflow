@@ -3761,6 +3761,18 @@ cp "$FIXTURES/opencode-log-402.log" "$TMP_BOTH/x.log"
 out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BOTH/x.json" bash "$ADAPT_OC")"
 rm -rf "$TMP_BOTH"
 assert_equals "$(jq -r .api_error_status <<<"$out")" 429 "stdout error wins over log 402"
+# A real ERROR line embeds the whole prompt (~700 KB) and carries plain text
+# after the JSON, so only the FIRST JSON value on the line may be parsed.
+# Generated here rather than committed: the fixture would be a 1 MB blob.
+TMP_BIG="$(mktemp -d)"
+cp "$FIXTURES/opencode-log-402.json" "$TMP_BIG/x.json"
+BIG_TEXT="$(head -c 700000 /dev/zero | tr '\0' 'a')"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=z-ai/glm-5.2 session.id=ses_x small=false agent=build mode=primary error={"error":{"name":"AI_APICallError","statusCode":402,"requestBodyValues":{"prompt":"%s"}}} stack=AI_APICallError: %s\n' \
+  "$BIG_TEXT" "$BIG_TEXT" > "$TMP_BIG/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BIG/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_BIG"
+unset BIG_TEXT
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "a 1 MB ERROR line with trailing stack text still parses"
 
 # End-to-end: adapter output piped into classify-failure.sh produces the
 # expected bucket. Verifies the new classify-failure regex (`403`,
