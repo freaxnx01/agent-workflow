@@ -131,4 +131,3 @@ Expected: all pass, including the existing `#739` re-post test, and shellcheck i
 git add scripts/review-pr.sh tests/run-script-tests.sh
 git commit -m "fix(review): post a re-review whose verdict differs at the same head (#507)"
 ```
-
