@@ -35,6 +35,9 @@
 
 **Files:** `scripts/lib/review-prompt.md`, `tests/run-script-tests.sh`
 
+- Modify: `scripts/lib/review-prompt.md`
+- Modify: `tests/run-script-tests.sh`
+
 **Interfaces:**
 - Produces: the reply schema documents an optional `"unverifiable": [{"item": string, "reason": string}]`.
 
@@ -81,6 +84,11 @@ assert_contains "$(cat "$PROMPT")" 'machine checks are the gate' "review prompt:
 ### Task 2: review-pr.sh normalises, renders and emits `unverifiable`
 
 **Files:** `scripts/review-pr.sh`, `tests/fixtures/review-approve-unverifiable.json`, `tests/fixtures/review-approve-unverifiable-bad.json`, `tests/run-script-tests.sh`
+
+- Modify: `scripts/review-pr.sh`
+- Create: `tests/fixtures/review-approve-unverifiable.json`
+- Create: `tests/fixtures/review-approve-unverifiable-bad.json`
+- Modify: `tests/run-script-tests.sh`
 
 **Interfaces:**
 - Consumes: Task 1's field in the agent reply.
@@ -199,6 +207,9 @@ If `assert_not_contains` does not exist in the test harness, add it next to `ass
 
 **Files:** `scripts/self-fix-loop.sh`, `tests/run-script-tests.sh`
 
+- Modify: `scripts/self-fix-loop.sh`
+- Modify: `tests/run-script-tests.sh`
+
 **Interfaces:**
 - Consumes: Task 2's `.unverifiable` in each review's `summary-file`.
 - Produces: `$GITHUB_OUTPUT` key `unverifiable=<jq -c array>` (always emitted; `[]` when the latest concerns file has none or is unreadable).
@@ -245,6 +256,10 @@ If `MAX_ITERATIONS=0` or a nonexistent `CONCERNS_FILE` makes the loop exit befor
 ### Task 4: promote-human-merge.sh and the label definition
 
 **Files:** `scripts/promote-human-merge.sh`, `scripts/ensure-issue-labels.sh`, `tests/run-promote-human-merge-tests.sh`
+
+- Create: `scripts/promote-human-merge.sh`
+- Modify: `scripts/ensure-issue-labels.sh`
+- Create: `tests/run-promote-human-merge-tests.sh`
 
 **Interfaces:**
 - Consumes: env `GH_TOKEN`, `REPO`, `PR_NUMBER` (required), `UNVERIFIABLE` (optional JSON array string).
@@ -369,6 +384,9 @@ create needs-manual-verification FBCA04 "Promoted to ready, but the repo's manua
 
 **Files:** `.github/workflows/agent-implement.yml`, `.github/workflows/agent-review.yml`
 
+- Modify: `.github/workflows/agent-implement.yml`
+- Modify: `.github/workflows/agent-review.yml`
+
 **Interfaces:**
 - Consumes: `steps.review.outputs.unverifiable` (Task 2), `steps.self_fix.outputs.unverifiable` (Task 3), `scripts/promote-human-merge.sh` (Task 4).
 
@@ -397,6 +415,9 @@ Keep the step's `name:` and `if:` unchanged — the Layer-2 assertions (`agent-i
 ### Task 6: ADR and changelog
 
 **Files:** `docs/DECISIONS.md`, `CHANGELOG.md`
+
+- Modify: `docs/DECISIONS.md`
+- Modify: `CHANGELOG.md`
 
 - [ ] **Step 1: ADR.** Append to `docs/DECISIONS.md` a new `## ADR-0NN — Human-merge promotion marks verification still owed (ADR-004 follow-up) (<date>)`, taking the next free `ADR-0NN` number at implementation time (`rg -n '^## ADR-0' docs/DECISIONS.md | tail -1`; #248 also expects 027 — re-check). Sections, in the house ADR style used by ADR-022..026:
   - **Context:** #263, game-geography-quiz PR #19; the `browser-game` stack's manual test gate.
