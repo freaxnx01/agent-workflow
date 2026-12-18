@@ -154,6 +154,8 @@ git commit -m "feat(envelope): block AI-merge on a PR that does not close its is
 
 **Files:** `.github/workflows/agent-implement.yml`, `scripts/check-issue-link.sh`, `docs/DECISIONS.md`, `docs/CONSUMER-SETUP.md`, `tests/run-script-tests.sh`
 
+- Modify: `.github/workflows/agent-implement.yml`
+
 **Interfaces:**
 
 - **Consumes:** Task 1's env contract (`ISSUE_NUMBER`, `PR_CLOSING_REFS`).
