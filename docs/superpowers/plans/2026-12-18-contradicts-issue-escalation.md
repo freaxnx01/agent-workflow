@@ -276,12 +276,18 @@ if grep -qF '`[contradicts-issue]`' <<< "$policy"; then
 else
   fail "under the policy, [contradicts-issue] still escalates"
 fi
+
+if grep -qF 'An empty result never overrides an entry the run can see' <<< "$section"; then
+  pass "the gate only adds escalations, never removes one"
+else
+  fail "the gate only adds escalations, never removes one"
+fi
 ```
 
 - [ ] **Step 2: Run it and watch the new checks fail**
 
 Run: `bash tests/run-enrich-headless-doc-tests.sh`
-Expected: the 6 new checks fail, and every existing check passes.
+Expected: the 7 new checks fail, and every existing check passes.
 
 - [ ] **Step 3: Define the category in Quick mode**
 
@@ -322,19 +328,21 @@ Reviewing the Assumptions block asynchronously can catch a wrong guess, but a
 finding that the issue itself is wrong needs the issue's author before anyone
 builds it. It is one concrete answer to #252.
 
-Decide the marker triggers (⛔, `[low]`, `[contradicts-issue]`) with the gate,
-not by eye. Write the Assumptions entries to `assumptions.md` before Step 6,
-then run:
+Check the marker triggers (⛔, `[low]`, `[contradicts-issue]`) with the gate
+as well as by reading the block. Write the Assumptions entries to
+`assumptions.md` before Step 6, then run:
 
 ```bash
 source "$HOME/.claude/scripts/lib/assumptions-gate.sh"
 assumptions_escalations no < assumptions.md | tee escalations.txt
 ```
 
-Pass `yes` instead of `no` when `$ACCEPT_LOW` is `yes`. A non-empty
-`escalations.txt` means escalate. Each line names an entry and its reason. A
-one-way door is recorded as a ⛔ entry, so the gate sees it too. `size:l` comes
-from Step 5.6, not from the gate. If the call exits non-zero, follow
+Pass `yes` instead of `no` when `$ACCEPT_LOW` is `yes`. Any line in
+`escalations.txt` means escalate; each names an entry and its reason. The gate
+only adds escalations. An empty result never overrides an entry the run can see
+is a one-way door, Blocked, `[low]` (without accept-low) or a contradiction of
+the issue, even when its marker is written out of position. `size:l` comes from
+Step 5.6, not from the gate. If the call exits non-zero, follow
 [Never wait](#never-wait).
 ~~~
 
@@ -350,7 +358,7 @@ In `### Accept-low policy`, directly after the bullet that starts `- A **one-way
 - [ ] **Step 6: Run the doc tests and watch them pass**
 
 Run: `bash tests/run-enrich-headless-doc-tests.sh`
-Expected: every check passes, the 6 new ones included.
+Expected: every check passes, the 7 new ones included.
 
 - [ ] **Step 7: Commit**
 
