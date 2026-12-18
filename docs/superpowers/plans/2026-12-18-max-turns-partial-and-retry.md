@@ -1,4 +1,4 @@
-# error_max_turns: partial grade, PR-aware retry, retry turn bump — Implementation Plan
+**error_max_turns: partial grade, PR-aware retry, retry turn bump — Implementation Plan**
 
 **Goal:** A max-turns run whose work reached a PR is graded `ai:partial`, is not
 cold-retried, and a retry that does happen gets one turn tier more (#250).
@@ -11,7 +11,7 @@ additions in `agent-implement.yml` wire them up.
 
 **Spec:** `docs/superpowers/specs/2026-12-18-max-turns-partial-and-retry-design.md`
 
-## Global constraints
+### Global constraints
 
 - Bash prelude, quoting and `[[ ]]` per `CLAUDE.md`; no new external CLI calls
   without a mock (`find-pipeline-pr.sh` already has the `PIPELINE_PRS_JSON` seam).
