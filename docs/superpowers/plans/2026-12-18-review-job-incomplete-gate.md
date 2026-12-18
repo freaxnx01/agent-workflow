@@ -126,6 +126,8 @@ git commit -m "fix(pipeline): name an unfinished review job in the block reason 
 
 **Files:** `.github/workflows/agent-implement.yml`, `tests/run-script-tests.sh`
 
+- Modify: `.github/workflows/agent-implement.yml`
+
 **Interfaces:** gate job `if:`; the `Resolve gated verdict` step's new `REVIEW_JOB_RESULT` env, plus `value=incomplete`; the two new env vars on both `Mark issue blocked …` steps.
 
 - [ ] **Step 1: Write the failing structural test**
