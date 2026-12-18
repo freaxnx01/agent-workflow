@@ -186,9 +186,11 @@ ready.
 
 | Issue kind | Model |
 |---|---|
-| Simple: a clear one-file fix, a small UI tweak, an amendment to an already-enriched issue | **Sonnet** |
-| Architectural or cross-cutting, and bugs whose cause is unknown | **Opus** |
-| Graphics and design work for new things | **Fable** |
+| Default: a clear fix, a small UI tweak, an amendment to an already-enriched issue, and issues with open design choices (the interview in `/enrich-batch` Step 3 settles those before dispatch) | **Sonnet** |
+| Bugs whose cause is unknown, and clearly architectural or cross-cutting issues | **Opus** (at most 2 at once) |
+| Graphics and design work for new things | **Fable**, only after asking the user |
+
+When in doubt pick Sonnet. Opus is the exception, not the fallback.
 
 A session cannot switch its own model. The **caller** picks it at launch: the
 Agent tool's `model` parameter for a subagent, or `claude --model` for a nested
