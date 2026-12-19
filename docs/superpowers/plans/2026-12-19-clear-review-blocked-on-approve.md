@@ -33,6 +33,10 @@
 
 **Files:** `scripts/clear-review-blocked.sh`, `scripts/verify-gh-mock-merge.sh`, `tests/run-script-tests.sh`
 
+- Create: `scripts/clear-review-blocked.sh`
+- Modify: `scripts/verify-gh-mock-merge.sh`
+- Modify: `tests/run-script-tests.sh`
+
 **Interfaces:**
 - Produces: `scripts/clear-review-blocked.sh`. Env `REPO` (required, else exit 2), `ISSUE_NUMBER` (empty → print `clear-review-blocked: no issue number — skipping`, exit 0), `GH_TOKEN`. Exit codes: 0 always, 2 for missing `REPO`. Document the exit codes in the header comment.
 - Produces: `verify-gh-mock-merge.sh` writes `cleared-labels=<comma-joined label names>` to stdout and `$GITHUB_OUTPUT`. The names come from every `--remove-label <name>` in `^issue edit ` lines of the mock log, in log order, deduplicated. The value is empty when there are none, or when the log is unreadable.
@@ -115,6 +119,9 @@ git commit -m "feat(review): add clear-review-blocked.sh for the promote path (#
 
 **Files:** `.github/workflows/agent-review.yml`, `.github/workflows/agent-review.test.yml`
 
+- Modify: `.github/workflows/agent-review.yml`
+- Modify: `.github/workflows/agent-review.test.yml`
+
 **Interfaces:**
 - Consumes: `scripts/clear-review-blocked.sh` (Task 1) and the `cleared-labels` output of `verify-gh-mock-merge.sh` (Task 1).
 - Produces: the `agent-review.yml` workflow output `cleared-labels` (test-only), value `${{ jobs.gate_human_merge.outputs.cleared-labels || jobs.gate_ai_merge.outputs.cleared-labels }}`.
@@ -164,6 +171,9 @@ git commit -m "feat(review): clear ai:review-blocked when a review-only run prom
 ### Task 3: Wire the clear step into `agent-implement.yml`
 
 **Files:** `.github/workflows/agent-implement.yml`, `CHANGELOG.md`
+
+- Modify: `.github/workflows/agent-implement.yml`
+- Modify: `CHANGELOG.md`
 
 **Interfaces:**
 - Consumes: `scripts/clear-review-blocked.sh` (Task 1).
