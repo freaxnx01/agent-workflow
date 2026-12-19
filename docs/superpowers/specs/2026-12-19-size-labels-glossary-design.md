@@ -95,6 +95,6 @@ A human has to choose between:
 
 - relabelling the 21 `size:XL` issues to `size:L` and deleting `size:XL`
   (irreversible: the label is removed from the issues),
-- keeping `size:XL` and accepting the mis-ranking,
+- keeping `size:XL` and accepting that it ranks wrongly,
 - re-describing `size:S/M/L` to the generic text from `plan-size.sh` (cosmetic and
   reversible).
