@@ -61,7 +61,7 @@ The issue body's "the merge envelope's reads" is stale: #535 moved the envelope 
 - `plan-coverage-step.sh:49` `gh issue view --json body` → issues: read; `:53` `pulls/<n>/files` → pull-requests: read
 - `wait-required-checks.sh:79,82` rules / branch endpoints (readable without admin, `:72-74`); `:90` `statusCheckRollup` → checks: read, statuses: read
 - `check-merge-envelope.sh` PR author/files/reviews, `gh pr checks --required`, `repos/<r>` settings → pull-requests, checks, statuses: read (#482: `github.token` cannot see checks)
-- `gh pr ready` + `gh pr merge --auto --squash --match-head-commit` (`:2279-2280`) → pull-requests: write, contents: write
+- `gh pr ready` + `gh pr merge --auto --squash --match-head-commit` (`:2280-2281`) → pull-requests: write, contents: write
 
 Scope: `contents: write`, `pull-requests: write`, `issues: read`, `checks: read`, `statuses: read`.
 The issue comment's "pull-requests + contents write is enough" would fail gate 5 on every approve.
