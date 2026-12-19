@@ -27,7 +27,10 @@
 
 ### Task 1: Remove the `push` trigger, pinned by a structure test
 
-**Files:** `tests/run-knowledge-bundle-tests.sh`, `.github/workflows/knowledge-bundle.yml`, `README.md`
+**Files:**
+- Modify: `.github/workflows/knowledge-bundle.yml`
+- Modify: `README.md`
+- Test: `tests/run-knowledge-bundle-tests.sh`
 
 **Interfaces:**
 - Consumes: the existing helpers `assert_contains` / `assert_not_contains <haystack> <needle> <name>` and `$WF` in `tests/run-knowledge-bundle-tests.sh`.
