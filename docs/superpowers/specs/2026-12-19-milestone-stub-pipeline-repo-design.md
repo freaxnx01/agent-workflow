@@ -54,7 +54,8 @@ In `build_milestone_yml`, add `      pipeline-repo: $pipeline_repo` to `with:`,
 between `issue-number` and `pipeline-ref`. Tests:
 
 - `tests/run-migrate-guard-tests.sh` — assert `      pipeline-repo: freaxnx01/agent-workflow`
-  on the default stub and `      pipeline-repo: o/p` on the `o/p` stub; the existing
+  on the default stub and `      pipeline-repo: o/p` on the `o/p` stub, and drop
+  "only" from the "passes only the issue number, unexpanded" message; the existing
   actionlint/yamllint checks keep covering validity. The apply-path test at
   `:393` compares against the function's own output, so it follows automatically.
 - `tests/run-onboard-stub-tests.sh` — assert `pipeline-repo: freaxnx01/agent-workflow`
