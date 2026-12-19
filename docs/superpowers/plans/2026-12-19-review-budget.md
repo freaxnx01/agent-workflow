@@ -32,7 +32,10 @@
 
 ### Task 1: 20-minute budget in agent-implement.yml
 
-**Files:** `.github/workflows/agent-implement.yml`, `scripts/review-pr.sh`, `tests/run-script-tests.sh`
+**Files:**
+- Modify: `.github/workflows/agent-implement.yml`
+- Modify: `scripts/review-pr.sh`
+- Test: `tests/run-script-tests.sh`
 
 **Interfaces:**
 - Consumes: `AGENT_TIMEOUT_SECONDS` env read by `scripts/review-pr.sh:121`; inherited by the re-review that `scripts/self-fix-loop.sh:233` runs.
@@ -82,7 +85,9 @@ git commit -m "fix(review): give pipeline reviews a 20-minute budget (#707)"
 
 ### Task 2: 20-minute budget in agent-review.yml
 
-**Files:** `.github/workflows/agent-review.yml`, `tests/run-script-tests.sh`
+**Files:**
+- Modify: `.github/workflows/agent-review.yml`
+- Test: `tests/run-script-tests.sh`
 
 **Interfaces:**
 - Consumes: `REVIEW_CALLEE="$ROOT/.github/workflows/agent-review.yml"` already defined in `tests/run-script-tests.sh` (~line 5490).
