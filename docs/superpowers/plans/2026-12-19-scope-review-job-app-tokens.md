@@ -37,6 +37,8 @@
 
 **Files:** `tests/run-agent-isolation-tests.sh`, `.github/workflows/agent-implement.yml`
 
+- Modify: `.github/workflows/agent-implement.yml`, `tests/run-agent-isolation-tests.sh`
+
 **Interfaces:**
 - Consumes: `WANT_MINTS`, `check_workflow`, the mutator loop in `tests/run-agent-isolation-tests.sh` (#592).
 - Produces: nothing later tasks call.
@@ -118,6 +120,8 @@ git commit -m "fix(security): scope the review jobs' App tokens (#638)"
 ### Task 2: Document the per-job scopes
 
 **Files:** `docs/PIPELINE-APP-SETUP.md`
+
+- Modify: `docs/PIPELINE-APP-SETUP.md`
 
 **Interfaces:**
 - Consumes: the scopes from Task 1.
