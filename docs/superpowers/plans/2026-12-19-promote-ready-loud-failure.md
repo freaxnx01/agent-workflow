@@ -32,6 +32,10 @@
 
 **Files:** `scripts/promote-pr-ready.sh`, `tests/run-promote-pr-ready-tests.sh`, `tests/run-agent-isolation-tests.sh`
 
+- Create: `scripts/promote-pr-ready.sh`
+- Create: `tests/run-promote-pr-ready-tests.sh`
+- Modify: `tests/run-agent-isolation-tests.sh`
+
 - [ ] **Step 1: Write the failing test**
 
 Create `tests/run-promote-pr-ready-tests.sh` (executable). `tests/run-all.sh` discovers `run-*-tests.sh` by itself; no registration.
@@ -207,6 +211,8 @@ git commit -m "fix(gate): verify promote-to-ready before claiming it (#788)"
 
 **Files:** `.github/workflows/agent-implement.yml`
 
+- Modify: `.github/workflows/agent-implement.yml`
+
 - [ ] **Step 1: Job env + App token step**
 
 In job `ai_review_human_merge_gate` (currently `agent-implement.yml:2595`), add between `timeout-minutes: 15` and `permissions:`:
@@ -274,6 +280,8 @@ git commit -m "fix(gate): promote human-merge PRs with the App token (#788)"
 ### Task 3: Wire the script and the App token into `agent-review.yml`
 
 **Files:** `.github/workflows/agent-review.yml`
+
+- Modify: `.github/workflows/agent-review.yml`
 
 - [ ] **Step 1: Job env + App token step**
 
