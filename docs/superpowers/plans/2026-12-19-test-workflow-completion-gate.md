@@ -34,6 +34,9 @@
 
 **Files:** `scripts/check-needs-results.sh`, `tests/run-test-workflow-gate-tests.sh`, `tests/fixtures/needs-all-success.json`, `tests/fixtures/needs-one-cancelled.json`, `tests/fixtures/needs-one-skipped.json`, `tests/fixtures/needs-mixed.json`
 
+- Create: `scripts/check-needs-results.sh`, `tests/run-test-workflow-gate-tests.sh`
+- Create: `tests/fixtures/needs-all-success.json`, `tests/fixtures/needs-one-cancelled.json`, `tests/fixtures/needs-one-skipped.json`, `tests/fixtures/needs-mixed.json`
+
 **Interfaces:**
 - Produces: `scripts/check-needs-results.sh`. Env `NEEDS_JSON` (string, the `toJSON(needs)` object: `{"<job-id>": {"result": "...", "outputs": {...}}, ...}`). Stdout: one `::error::<job-id> result=<result>` line per job whose `result != "success"`, sorted by job id. On exit 0 it prints `all <n> jobs succeeded`.
 - Produces: `tests/run-test-workflow-gate-tests.sh`. A self-contained runner with the same `section`/`pass`/`fail`/`assert_*` helpers and the same exit convention as `tests/run-all-discovery-tests.sh`. Task 2 adds a section to it.
@@ -81,6 +84,9 @@ Expected: all pass, no shellcheck findings.
 ### Task 2: `all-scenarios-completed` gate job and the coverage assertion
 
 **Files:** `.github/workflows/agent-implement.test.yml`, `tests/run-test-workflow-gate-tests.sh`
+
+- Modify: `.github/workflows/agent-implement.test.yml`
+- Modify: `tests/run-test-workflow-gate-tests.sh`
 
 **Interfaces:**
 - Consumes: `scripts/check-needs-results.sh` with env `NEEDS_JSON` (Task 1).
