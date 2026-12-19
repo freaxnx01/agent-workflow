@@ -48,7 +48,7 @@ lines, keep the rest (the repo-agnostic eligibility keys, in their order), then
 append `issue list --repo o/a`, `issue list --repo o/b`, `repos/o/a`, `repos/o/b`.
 Deriving rather than copying means an eligibility key added to the main map later
 (e.g. by #512's ruleset check) carries over without touching this section. The
-`repos/o/<x>` catch-alls stay last so they never shadow the protection/runs keys
+`repos/o/<x>` catch-all lines stay last so they never shadow the protection/runs keys
 (the ORDER MATTERS note at the top of the suite, #381).
 
 `issue list` argv is `issue list --repo <repo> --state open …`

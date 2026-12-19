@@ -54,7 +54,7 @@ section "the cap is global across repos (#373, #513)"
 # queried and "gets what remains" is not observable.
 printf 'max_per_run=2\nrepo=o/a:ci.yml\nrepo=o/b:ci.yml\n' > "$TMPDIR_T/ap-two.conf"
 # Derived from the main map so any repo-agnostic eligibility key stays in its
-# order; only the per-repo lines are replaced. The repos/o/<x> catch-alls go
+# order; only the per-repo lines are replaced. The repos/o/<x> catch-all lines go
 # last so they never shadow the protection/runs keys (#381).
 {
   grep -v -e '^issue list' -e '^repos/o/r' "$TMPDIR_T/gh.map"
