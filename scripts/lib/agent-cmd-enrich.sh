@@ -8,6 +8,10 @@
 # repo's managed clone, so this inherits the working directory — /enrich commits
 # and pushes from there.
 #
+# The prompt carries --autopilot, which tells /enrich to record
+# `enriched-by: autopilot` in the plan section so /ai-stats can tell an
+# auto-enriched plan from a hand-written one (#843).
+#
 # Mirrors agent-cmd-claude-fix.sh: `claude --print` with a tool allowlist, the
 # prompt on stdin, MODEL passed through the blocked-models denylist first. One
 # nested session per issue, never one per run: a single long-lived session would
@@ -62,7 +66,7 @@ args=(--print --allowedTools 'Edit,Write,Read,Glob,Grep,MultiEdit,TodoWrite,Bash
 log_dir="${AUTOPILOT_LOG_DIR:-${TMPDIR:-/tmp}}"
 mkdir -p "$log_dir"
 
-prompt="/enrich $issue --quick --headless"
+prompt="/enrich $issue --quick --headless --autopilot"
 if [[ "${ENRICH_ACCEPT_LOW:-0}" == "1" ]]; then
   prompt+=" --accept-low"
 fi

@@ -18,6 +18,30 @@
 #   closedByPullRequestsReferences     catches an issue closed by hand that a merged
 #                                      PR still points at.
 #
+# Three further raw inputs carry dispatch provenance (#843). They are collected
+# here and derived into lane / source / enrichment_source in grade_program, so a
+# `--from` dump and the fixtures exercise the derivation without the network:
+#
+#   review_events     review-label Labeled/Unlabeled history → the dispatch LANE
+#   dispatch_markers  `<!-- dispatched-by: … -->` comments    → WHO dispatched
+#   enrichment        `<!-- enriched-by: …; mode: … -->` under the issue body's
+#                     `## Implementation Plan`                → HOW the plan was made
+#
+# Comments are read `last:100`, not `first:60`: each dispatch now adds a marker
+# comment, which on a churned issue would push the run reports out of a
+# first-60 window — and the newest comments are the ones this report needs.
+#
+# That leaves the two windows paging in OPPOSITE directions: label events are
+# `first:100` (oldest-biased), comments `last:100` (newest-biased). On an issue
+# past BOTH caps the per-issue row mixes two disjoint stretches of the timeline
+# — `attempts` counts the oldest label events while `cost`, `ok`/`bad`, `model`
+# and `grade` come from the newest run reports, so cost-per-attempt is not a
+# ratio of the same dispatches. Both caps are deliberate and each is right for
+# its own side (an early dispatch is still a dispatch; a stale run report is
+# not), so the asymmetry is documented rather than resolved: an issue with 100+
+# label events AND 100+ comments is far past the point where a per-issue grade
+# means anything.
+#
 # The ClosedEvent selection is aliased and queried separately with `last:`, not
 # folded into the LABELED_EVENT window: a ClosedEvent is late in an issue's
 # timeline, so sharing a `first:100` page with label events would let a heavily
@@ -85,7 +109,10 @@ parse_args() {
         (( EXCLUDES_CLEARED )) || { EXCLUDES=(); EXCLUDES_CLEARED=1; }
         EXCLUDES+=("$2"); shift 2 ;;
       --no-exclude) EXCLUDES=(); EXCLUDES_CLEARED=1; shift ;;
-      -h|--help) sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+      # The whole header, stopping at the first line that is not a comment. A
+      # hardcoded line range silently truncated the options list the moment the
+      # header grew (#843).
+      -h|--help) awk 'NR > 1 { if (!/^#/) exit; sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
       *) die "unknown option: $1" ;;
     esac
   done
@@ -149,11 +176,12 @@ query(\$endCursor:String){
   repository(owner:"$1",name:"$2"){
     issues(first:25, after:\$endCursor){
       pageInfo{hasNextPage endCursor}
-      nodes{ number title state
+      nodes{ number title state body
         timelineItems(first:100, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
+        unlabeledEvents: timelineItems(first:100, itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt label{name}}}}
         closedEvents: timelineItems(last:10, itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged}}}}}
         closedByPullRequestsReferences(first:10, includeClosedPrs:true){nodes{number merged}}
-        comments(first:60){nodes{createdAt body}}
+        comments(last:100){nodes{createdAt body}}
       }
     }
   }
@@ -165,7 +193,8 @@ EOF
 # Kept as a jq program so the same shaping is testable from a fixture.
 shape_program() {
   cat <<'EOF'
-[.[].data.repository.issues.nodes] | flatten | .[] | . as $i
+["ai-review-human-merge","ai-pre-preview","ai-review-ai-merge","ai-auto-review"] as $review
+| [.[].data.repository.issues.nodes] | flatten | .[] | . as $i
 | { repo: $repo,
     issue: $i.number,
     title: $i.title,
@@ -189,7 +218,29 @@ shape_program() {
                 model: ((.body | capture("\\*\\*Model:\\*\\* (?<m>[^ \n]+)").m) // "unknown"),
                 turns: ((.body | capture("Turns:\\*\\* (?<t>[0-9]+)").t | tonumber) // 0),
                 cost:  ((.body | capture("Cost:\\*\\* \\$(?<c>[0-9.]+)").c | tonumber) // 0),
-                plan:  ((.body | capture("\\*\\*Plan:\\*\\* (?<p>[^ \n]+)").p) // "unknown") } ] }
+                plan:  ((.body | capture("\\*\\*Plan:\\*\\* (?<p>[^ \n]+)").p) // "unknown") } ],
+    review_events: ( [ $i.timelineItems.nodes[]
+                       | select(.label.name | IN($review[]))
+                       | {at: .createdAt, label: .label.name, added: true} ]
+                   + [ ($i.unlabeledEvents.nodes // [])[]
+                       | select(.label.name | IN($review[]))
+                       | {at: .createdAt, label: .label.name, added: false} ]
+                   | sort_by(.at) ),
+    # Both label windows are capped at 100. A full page means newer events were
+    # dropped, so "no review label seen" stops meaning "no review lane" — the
+    # lane derivation reads this and says `unknown` instead of guessing `none`.
+    label_events_capped: ( ($i.timelineItems.nodes | length) >= 100
+                        or ((($i.unlabeledEvents.nodes // []) | length) >= 100) ),
+    dispatch_markers: [ $i.comments.nodes[]
+                        | .createdAt as $at
+                        | (.body | capture("<!--\\s*dispatched-by:\\s*(?<s>[a-z-]+)\\s*-->").s) as $s
+                        | {at: $at,
+                           source: (if $s | IN("manual","autopilot","bridge") then $s else "unknown" end)} ],
+    enrichment: ( ((($i.body // "")
+                    | capture("## Implementation Plan[\\s\\S]*?<!--\\s*enriched-by:\\s*(?<source>[a-z-]+)\\s*;\\s*mode:\\s*(?<mode>[a-z-]+)\\s*-->"))
+                   // {source: "unknown", mode: "unknown"})
+                  | {source: (if .source | IN("autopilot","headless","interactive") then .source else "unknown" end),
+                     mode:   (if .mode   | IN("quick","full") then .mode else "unknown" end) } ) }
 | select(.dispatches | length > 0)
 EOF
 }
@@ -207,20 +258,78 @@ collect() {
 
 # A–F per issue. Attempts and money are the two things a dispatch actually
 # costs, so the grade is a function of both, gated on whether it shipped.
+#
+# This is also where the provenance fields (#843) are derived from the raw
+# inputs shape_program collected. A record that carries none of them — a --from
+# dump taken before #843 — reads `unknown` throughout rather than a guess.
 grade_program() {
   cat <<'EOF'
 def cheap: 2;      # USD — an A must also have been cheap
 def costly: 10;    # USD — enough money to cap the grade at D
+def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+
+# The review labels present at $until, replayed from the add/remove history.
+# Human-merge wins when both are set, as the pipeline itself decides it. The
+# deprecated ai-pre-preview / ai-auto-review spellings map per ADR-009.
+#
+# `none` is a claim, not a default: it means the replay saw this issue's review
+# labels and none was set. When the label page was capped ($capped) and the
+# replay saw no review event at all, the add may simply have fallen off the
+# page, so the lane is `unknown` — "could not tell", not "deliberately no lane".
+def lane_at($events; $until; $capped):
+  (reduce ($events[] | select((.at | epoch) <= $until)) as $e ({}; .[$e.label] = $e.added)) as $at
+  | if   ($at["ai-review-human-merge"] or $at["ai-pre-preview"]) then "human-merge"
+    elif ($at["ai-review-ai-merge"]    or $at["ai-auto-review"]) then "ai-merge"
+    elif ($capped and ($at | length) == 0)                       then "unknown"
+    else "none" end;
+
+# The marker comment that belongs to the dispatch at $t: posted after the
+# previous dispatch, no more than 10 min before and 2 min after this one, and
+# before the next. Closest wins. A marker whose label edit failed pairs with
+# nothing and drops out rather than being pinned on an unrelated dispatch.
+def source_at($markers; $t; $prev; $next):
+  [ $markers[] | (.at | epoch) as $m
+    | select($m > $prev and $m > $t - 600 and $m <= $t + 120 and $m < $next)
+    | {source, d: (($m - $t) | fabs)} ]
+  | sort_by(.d) | (first | .source) // "unknown";
+
+# One {at, lane, source} per dispatch, over ALL dispatches — the --since window
+# filters the result, so a windowed-out neighbour still bounds the pairing.
+def events_of($r):
+  ($r.dispatches | sort | map(epoch)) as $ts
+  | [ range(0; $ts | length) as $k
+      | ($ts[$k]) as $t
+      | (if $k == 0                   then -1e18 else $ts[$k - 1] end) as $prev
+      | (if $k == ($ts | length) - 1  then  1e18 else $ts[$k + 1] end) as $next
+      | { at: ($r.dispatches | sort | .[$k]),
+          lane: (if $r | has("review_events")
+                 # +60s of slack: /gh:implement applies the review label in a
+                 # second call after ai-implement. Never past the next dispatch.
+                 then lane_at($r.review_events;
+                              ([$t + 60, $next - 1] | min);
+                              ($r.label_events_capped // false))
+                 else "unknown" end),
+          source: (if $r | has("dispatch_markers")
+                   then source_at($r.dispatch_markers; $t; $prev; $next)
+                   else "unknown" end) } ];
 map(
   . as $i
-  | (if $since == "" then .dispatches else [.dispatches[] | select(. >= $since)] end) as $d
+  | (if $since == "" then (.dispatches | sort) else [.dispatches[] | select(. >= $since)] | sort end) as $d
   | select($d | length > 0)
   | (if $since == "" then .runs else [.runs[] | select(.at >= $since)] end) as $r
+  | (events_of(.) | if $since == "" then . else map(select(.at >= $since)) end) as $ev
   | ($d | length) as $attempts
   | ([$r[].cost] | add // 0) as $cost
   | ((.shipped_prs | length) > 0) as $shipped
   | $i + {
       dispatches: $d, runs: $r, attempts: $attempts,
+      dispatch_events: $ev,
+      dispatched_at: ($d | first),
+      last_dispatched_at: ($d | last),
+      lane:   (($ev | last | .lane)   // "unknown"),
+      source: (($ev | last | .source) // "unknown"),
+      enrichment_source: (.enrichment.source // "unknown"),
+      enrichment_mode:   (.enrichment.mode   // "unknown"),
       cost: ($cost * 100 | round / 100),
       shipped: $shipped,
       plan: ([$r[].plan // "unknown"] | (map(select(. != "unknown")) | first) // "unknown"),
@@ -258,6 +367,14 @@ render_report() {
     def sum(f): [.[] | f] | add // 0;
     def money(v): (v * 100 | round) as $c
       | "$\($c / 100 | floor).\($c % 100 | tostring | if length == 1 then "0" + . else . end)";
+    # One row per value of f, in the given order, empty buckets skipped. The
+    # three provenance tables (#843) differ only in f and the value set.
+    def group_rows($set; f; $keys):
+      $keys[] as $k
+      | ($set | map(select(f == $k))) as $g
+      | if ($g | length) == 0 then empty else
+          "| \($k) | \($g | length) | \($g | map(select(.shipped)) | length) | \(pct(($g | map(select(.shipped)) | length); ($g | length))) | \((($g | map(.attempts) | add) / ($g | length) * 10 | round / 10)) | \(money($g | map(.cost) | add)) |"
+        end;
 
     .kept as $all
     | .excluded as $excluded
@@ -321,6 +438,30 @@ render_report() {
        | if ($g | length) == 0 then empty else
            "| \($k) | \($g | length) | \($g | map(select(.shipped)) | length) | \(pct(($g | map(select(.shipped)) | length); ($g | length))) | \((($g | map(.attempts) | add) / ($g | length) * 10 | round / 10)) |"
          end)
+    , ""
+    , "## By lane"
+    , ""
+    , "Review lane at dispatch, from the review label on the issue. Counted on the latest dispatch."
+    , ""
+    , "| Lane | Issues | Shipped | Rate | Attempts/issue | Cost |"
+    , "|---|---|---|---|---|---|"
+    , group_rows($all; .lane; ["ai-merge","human-merge","none","unknown"])
+    , ""
+    , "## By source"
+    , ""
+    , "Who dispatched it, from the `dispatched-by` marker comment. Counted on the latest dispatch."
+    , ""
+    , "| Source | Issues | Shipped | Rate | Attempts/issue | Cost |"
+    , "|---|---|---|---|---|---|"
+    , group_rows($all; .source; ["manual","autopilot","bridge","unknown"])
+    , ""
+    , "## By enrichment source"
+    , ""
+    , "How the plan was made, from the `enriched-by` line in the plan section."
+    , ""
+    , "| Enrichment source | Issues | Shipped | Rate | Attempts/issue | Cost |"
+    , "|---|---|---|---|---|---|"
+    , group_rows($all; .enrichment_source; ["autopilot","headless","interactive","unknown"])
     , ""
     , "## By repo"
     , ""
