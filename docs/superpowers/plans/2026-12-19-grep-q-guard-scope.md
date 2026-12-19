@@ -66,7 +66,7 @@ Expected: FAIL — the tree scan still passes (old scope), the new scripts/mocks
 
 - [ ] **Step 3: Implement scope, pre-pass and regex**
 
-- `ROOT="${1:-$(cd "$HERE/.." && pwd)}"`; file list = `find "$ROOT/tests" -maxdepth 1 -type f -name 'run-*-tests.sh'` (skip `$SELF`) + `find "$ROOT/scripts" -type f -name '*.sh'` + for each existing dir of `tests/mocks`, `tests/lib`: `find -type f` filtered to `*.sh` or first line matching `^#!.*\b(ba)?sh\b`. Guard every `find` root with `[[ -d … ]]`.
+- `ROOT="${1:-$(cd "$HERE/.." && pwd)}"`; file list = `find "$ROOT/tests" -maxdepth 1 -type f -name 'run-*-tests.sh'` (skip `$SELF`) + `find "$ROOT/scripts" -type f -name '*.sh'` + for each existing dir of `tests/mocks`, `tests/lib`: `find -type f` filtered to `*.sh` or first line matching `^#!.*\b(bash|sh)\b`. Guard every `find` root with `[[ -d … ]]`.
 - `prepass FILE` (awk): skip full-line comments; cut from the first `#` preceded by whitespace to EOL; when a (cut) line ends in `|` or `\` (trailing whitespace allowed), append the next line and keep the first line's NR; print `NR:joined-text`. Match `SHAPE` against the text part.
 - In all three `SHAPE` alternatives insert `([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*` between `\|[[:space:]]*` and `grep`/`awk`.
 - Header: add the scope sentence (#728) and the `| head` paragraph from the spec ("writer writes again after head exits" criterion; argument-position substitutions don't reach `set -e`).
