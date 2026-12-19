@@ -81,7 +81,7 @@ Expected: all PASS, including actionlint/yamllint on the generated stub (when in
 
 - [ ] **Step 6: Run the full layer-1 suite**
 
-Run: `just test` (or `bash tests/run-script-tests.sh` if no justfile recipe)
+Run: `just test` (runs `bash tests/run-all.sh`)
 Expected: all PASS.
 
 - [ ] **Step 7: Commit**
