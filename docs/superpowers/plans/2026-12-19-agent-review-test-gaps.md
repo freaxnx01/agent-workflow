@@ -51,6 +51,9 @@
 
 **Files:** `scripts/mirror-local-scripts.sh`, `tests/run-mirror-local-scripts-tests.sh`
 
+- Create: `scripts/mirror-local-scripts.sh`
+- Create: `tests/run-mirror-local-scripts-tests.sh`
+
 - [ ] **Step 1: Write the failing test**
 
 Create `tests/run-mirror-local-scripts-tests.sh` (executable). The last section deliberately fails until Task 2 lands. Keep it: it is the guard that the workflow uses the script.
@@ -237,6 +240,8 @@ git commit -m "test(review): add mirror-local-scripts.sh with Layer-1 tests (#84
 
 **Files:** `.github/workflows/agent-review.yml`
 
+- Modify: `.github/workflows/agent-review.yml`
+
 - [ ] **Step 1: Replace each of the three steps**
 
 In the `review`, `gate_human_merge` and `gate_ai_merge` jobs, replace each block that reads:
@@ -281,6 +286,9 @@ git commit -m "refactor(review): mirror local scripts through one tested script 
 ### Task 3: `find-pipeline-pr.sh` tells "not found" from "could not read"
 
 **Files:** `scripts/find-pipeline-pr.sh`, `tests/run-script-tests.sh`
+
+- Modify: `scripts/find-pipeline-pr.sh`
+- Modify: `tests/run-script-tests.sh`
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -405,6 +413,9 @@ git commit -m "fix(review): report a PR read failure instead of PR not found (#8
 
 **Files:** `scripts/check-review-exists.sh`, `tests/run-script-tests.sh`
 
+- Modify: `scripts/check-review-exists.sh`
+- Modify: `tests/run-script-tests.sh`
+
 - [ ] **Step 1: Write the test**
 
 In `tests/run-script-tests.sh`, section `check-review-exists — pre-check before any agent call (#739)`, add after the `missing PR_NUMBER → exit 2` assertion:
@@ -448,6 +459,8 @@ git commit -m "test(review): pin check-review-exists exit 1 on a failed fetch (#
 ### Task 5: `agent-review.yml` seams and the runner-blocked step
 
 **Files:** `.github/workflows/agent-review.yml`
+
+- Modify: `.github/workflows/agent-review.yml`
 
 - [ ] **Step 1: Add the `stub-gate-pr-json` input**
 
@@ -528,6 +541,8 @@ git commit -m "feat(review): add gate stub seam, outcome-label and runner-blocke
 ### Task 6: New Layer-2 scenarios in `agent-review.test.yml`
 
 **Files:** `.github/workflows/agent-review.test.yml`
+
+- Modify: `.github/workflows/agent-review.test.yml`
 
 - [ ] **Step 1: Update the header comment**
 
