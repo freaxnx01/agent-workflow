@@ -241,8 +241,11 @@ assert_equals "$(opencode_fix_env 'z-ai/glm-5.3')" "$WANT_CONFIG" \
   "self-fix with a model → opencode started with the injected entry"
 assert_equals "$(opencode_fix_env 'openrouter/z-ai/glm-5.3')" "$WANT_CONFIG" \
   "self-fix with a prefixed model → same entry"
-assert_equals "$(opencode_fix_env '')" "" \
-  "self-fix without a model → nothing injected"
+# #525: a self-fix run with no MODEL used to get no config at all, which left
+# opencode on its own defaults — and an `ask` there ends the run. Intended
+# behaviour change: the permissions are injected either way.
+assert_equals "$(opencode_fix_env '')" "$(bash "$PERM_CONFIG")" \
+  "self-fix without a model → permissions still injected (#525)"
 
 section "check-opencode-model — OpenRouter model-list preflight (#518)"
 
