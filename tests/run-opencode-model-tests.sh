@@ -473,6 +473,24 @@ cap="$(cap_for 5)"
 assert_contains "$cap" 'non-starts=5'  "five of them → five non-starts"
 assert_contains "$cap" 'proceed=false' "  → the issue is parked at MAX_NON_STARTS"
 
+# And the park comment has to send the operator at the permission config: these
+# runs did turns and spent money, so "ended with 0 turns and $0.00" and a
+# credential checklist would be factually wrong for this class.
+park_dir="$(mktemp -d)"
+PATH="$MOCKS:$PATH" \
+  GITHUB_OUTPUT="$park_dir/out" GH_MOCK_LOG="$park_dir/argv" \
+  GH_MOCK_BODY_LOG="$park_dir/body" \
+  ISSUE_COMMENTS_JSON="$(jq -nc --arg b "$perm_comment" '[range(5) | {body: $b}]')" \
+  ISSUE_NUMBER=42 REPO=o/r bash "$ROOT/scripts/check-attempt-cap.sh" >/dev/null 2>&1 || true
+park_body="$(cat "$park_dir/body" 2>/dev/null || true)"
+rm -rf "$park_dir"
+assert_contains "$park_body" 'scripts/lib/opencode-permissions.sh' \
+  "the park comment names the permission config to extend"
+assert_contains "$park_body" 'failed: permission_rejected' \
+  "  → and the outcome line that points at it"
+assert_not_contains "$park_body" 'ended with 0 turns' \
+  "  → and does not claim every parked dispatch spent nothing"
+
 # A report from a real run still counts, so the non-start rule cannot be read
 # off any failing report.
 # shellcheck disable=SC2016  # `$0.10` is the report's own cost text, not an

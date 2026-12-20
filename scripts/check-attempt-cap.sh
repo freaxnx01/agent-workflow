@@ -175,19 +175,26 @@ PARK
 )"
 else
   park_body="$(cat <<PARK
-## ai-implement parked — the run never started
+## ai-implement parked — the run never reached the work
 
-**${non_starts} dispatches** ended with 0 turns and \$0.00, which is the configured
-cap (\`MAX_NON_STARTS=${MAX_NON_STARTS}\`). A run that spends nothing never reached the
-agent, so this is not a problem with the issue.
+**${non_starts} dispatches** never became an attempt at the work, which is the
+configured cap (\`MAX_NON_STARTS=${MAX_NON_STARTS}\`). Each of them either spent nothing,
+so it never reached the agent at all, or ended on a permission a headless run
+cannot grant (#525) — so this is not a problem with the issue.
 
-**Do not re-enrich.** The plan was never read. Check, in the order these
-actually occur:
+**Do not re-enrich.** The plan was never carried out. Read the outcome line of
+the run reports above and fix what it names:
 
-1. The credential for the selected agent — \`CLAUDE_CODE_OAUTH_TOKEN\`, or
-   \`OPENROUTER_API_KEY\` when the run resolves to opencode.
-2. An \`agent:\` override on this issue pointing at an agent whose key is absent.
-3. The runner toolchain — see \`docs/RUNNER-REQUIREMENTS.md\`.
+- \`failed: permission_rejected\` — opencode asked for a permission nobody can
+  answer in a pipeline run. Resolve it to \`allow\` or \`deny\` in
+  \`scripts/lib/opencode-permissions.sh\`; the report points at the log line
+  naming the permission. A redispatch without that change hits the same ask.
+- 0 turns and \$0.00 — the agent never started. Check, in the order these
+  actually occur:
+  1. The credential for the selected agent — \`CLAUDE_CODE_OAUTH_TOKEN\`, or
+     \`OPENROUTER_API_KEY\` when the run resolves to opencode.
+  2. An \`agent:\` override on this issue pointing at an agent whose key is absent.
+  3. The runner toolchain — see \`docs/RUNNER-REQUIREMENTS.md\`.
 
 The run reports above record which agent and model each attempt resolved to.
 PARK

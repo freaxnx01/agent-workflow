@@ -582,6 +582,14 @@ run_counts() {
     printf 'false'
     return 0
   fi
+  # #525: the cap's second non-start rule — a rejected headless ask. Keyed on
+  # the rendered outcome, exactly like check-attempt-cap.sh, so the two cannot
+  # disagree: the class alone is not enough, because a pause or a pre-agent
+  # failure takes the branch above it and never writes this line.
+  if [[ "${STATUS_EMOJI} ${STATUS_TEXT}" == ':x: failed: permission_rejected' ]]; then
+    printf 'false'
+    return 0
+  fi
   # A timed-out run did run; its zeros are placeholders (#567).
   if [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
     printf 'true'
