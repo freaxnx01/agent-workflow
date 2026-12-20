@@ -3789,6 +3789,21 @@ rm -f "$TMP_REJ_PLUS_ERR"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "rejection + another error event → error_during_execution"
 assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "rejection + another error event → result keeps the provider error"
 
+# Only a terminal rejection ends the run: a rejected call in an earlier step that
+# the model recovered from (the run went on and finished with reason "stop") is
+# a normal success, not error_permission_rejected.
+TMP_RECOVERED="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":5000,"sessionID":"ses_rec","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"tool_use","timestamp":5100,"sessionID":"ses_rec","part":{"type":"tool","tool":"bash","state":{"status":"error","error":"The user rejected permission to use this specific tool call."}}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5200,"sessionID":"ses_rec","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+  printf '%s\n' '{"type":"step_start","timestamp":5300,"sessionID":"ses_rec","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"text","timestamp":5400,"sessionID":"ses_rec","part":{"type":"text","text":"done"}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5500,"sessionID":"ses_rec","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_RECOVERED"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_RECOVERED" bash "$ADAPT_OC")"
+rm -f "$TMP_RECOVERED"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "success" "rejection in an earlier step, run finished → success"
+
 # Exact equality, not `contains`: a tool whose output merely quotes the string
 # has not been rejected. This one is a plain cut-off.
 TMP_ECHOED="$(mktemp)"

@@ -186,8 +186,9 @@ cannot grant (#525) — so this is not a problem with the issue.
 the run reports above and fix what it names:
 
 - \`failed: permission_rejected\` — opencode asked for a permission nobody can
-  answer in a pipeline run. Resolve it to \`allow\` or \`deny\` in
-  \`scripts/lib/opencode-permissions.sh\`; the report points at the log line
+  answer in a pipeline run. Resolve it to \`allow\` or \`deny\` in agent-workflow's
+  \`scripts/lib/opencode-permissions.sh\` (a consumer repo gets it through its
+  \`pipeline-ref\`); the report points at the log line
   naming the permission. A redispatch without that change hits the same ask.
 - 0 turns and \$0.00 — the agent never started. Check, in the order these
   actually occur:

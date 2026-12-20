@@ -18,8 +18,9 @@
 > Nobody can answer an ask in a pipeline run, so it counts as rejected and the
 > session ends. The `opencode-raw-output` artifact's `opencode-output.log`
 > names the permission — look for the `service=permission … asking` line.
-> Resolve it to `allow` or `deny` in `scripts/lib/opencode-permissions.sh`,
-> then re-dispatch. A retry without that change hits the same ask.
+> Resolve it to `allow` or `deny` in agent-workflow's
+> `scripts/lib/opencode-permissions.sh` (a consumer repo gets it through its
+> `pipeline-ref`), then re-dispatch. A retry without that change hits the same ask.
 > The run does not count as an attempt.
 
 [View workflow run](https://example/run/test)

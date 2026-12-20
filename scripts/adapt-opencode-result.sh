@@ -131,9 +131,16 @@ jq -s -c \
   (["The user rejected permission to use this specific tool call.",
     "The user dismissed this question"])                  as $rej_msgs |
   (["PermissionRejectedError", "QuestionRejectedError"])  as $rej_names |
-  ([ .[] | select(.type == "tool_use")
+  # A rejected tool call counts only in the final step, and only when that step
+  # ended cut off (reason "tool-calls", the shape $cut reads below): an earlier
+  # rejection the model recovered from is not what ended the run.
+  ([ to_entries[] | select(.value.type == "step_start") | .key ] | last // -1) as $last_start |
+  ((($steps | last | .part.reason?) // "tool-calls") == "tool-calls") as $last_cut |
+  ([ to_entries[] | select(.key > $last_start) | .value
+     | select(.type == "tool_use")
      | select(.part.state.status? == "error")
-     | select(.part.state.error? as $e | $rej_msgs | any(. == $e)) ]) as $rej_tools |
+     | select(.part.state.error? as $e | $rej_msgs | any(. == $e))
+     | select($last_cut) ]) as $rej_tools |
   ([ $errs[] | . as $ev
      | select(($ev.error.name?         as $n | $rej_names | any(. == $n))
               or ($ev.error.data.message? as $m | $rej_msgs | any(. == $m))) ]) as $rej_errs |
