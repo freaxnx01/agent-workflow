@@ -3841,6 +3841,11 @@ assert_contains "$out" 'class=model_not_found' "opencode 0-turn model-not-found 
 out="$(adapter_to_classifier opencode-cut-after-tool-calls.json)"
 assert_contains "$out" 'class=transient' "opencode cut after tool-calls → class=transient"
 
+# A rejected headless ask is not (#525): the same permission is still missing
+# from the injected config, so a retry dies the same way.
+out="$(adapter_to_classifier opencode-permission-rejected-tool.json)"
+assert_contains "$out" 'class=permission_rejected' "opencode rejected ask → class=permission_rejected"
+
 # Error paths
 ec="$(run_capture_ec env bash "$ADAPT_OC")"
 assert_equals "$ec" "2" "adapter: missing EXECUTION_FILE → exit 2"
@@ -3887,6 +3892,12 @@ assert_contains "$out" 'class=task_failure' "result-opencode-task-failure.json �
 
 out="$(RESULT_FILE="$FIXTURES/result-opencode-cut-after-tool-calls.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=transient' "result-opencode-cut-after-tool-calls.json → transient"
+
+# #525: a rejected headless ask is a pipeline config gap, not a hiccup. No
+# retry (the next run hits the same missing permission) and no pause.
+out="$(RESULT_FILE="$FIXTURES/result-opencode-permission-rejected.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=permission_rejected' "result-opencode-permission-rejected.json → permission_rejected"
+assert_contains "$out" 'pause=false' "result-opencode-permission-rejected.json → not a pause class"
 
 # post-run-report.sh renders the OpenCode-flavored success fixture without
 # error. RENDER_ONLY skips the gh comment/label side effects.

@@ -54,7 +54,7 @@ retry_policy() {
         delay=10
       fi
       ;;
-    out_of_credits|claude_billing|model_not_found|api_auth|agent_timeout|bug)
+    out_of_credits|claude_billing|model_not_found|permission_rejected|api_auth|agent_timeout|bug)
       # operator intervention. out_of_credits is a pause class
       # (scripts/lib/pause-reasons.sh): retrying it cannot succeed until the key
       # is topped up, and pipeline-pause.sh re-dispatches the issue on resume.
@@ -63,6 +63,9 @@ retry_policy() {
       # model_not_found is a wrong model id (#518): the operator corrects
       # `default-model` or the `model:` label and re-dispatches. Not retrying is
       # also what keeps escalate-on-retry from moving the issue to Claude.
+      # permission_rejected (#525) is an ask a headless run cannot grant: a
+      # recurrence means the injected permission config misses a permission, so
+      # a retry would hit the same ask and die at the same point.
       # agent_timeout (#567) is a run that used its whole wall clock; its work is
       # on the PR, and a retry would repeat the most expensive kind of run from
       # scratch.
