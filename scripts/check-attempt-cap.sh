@@ -22,8 +22,12 @@
 #   MAX_NON_STARTS     Non-start reports tolerated before parking. Default 5.
 #                      A non-start is a run report stating 0 turns AND $0.00 —
 #                      it never reached the agent, so it is not an attempt at
-#                      the work (#393). They still need a ceiling: a missing or
-#                      invalid credential produces them indefinitely.
+#                      the work (#393) — or one whose outcome is
+#                      `failed: permission_rejected`, where opencode asked for a
+#                      permission a headless run cannot grant and the session
+#                      ended on a pipeline config gap (#525). They still need a
+#                      ceiling: a missing or invalid credential, or a permission
+#                      nobody adds, produces them indefinitely.
 #   PARK_LABEL         Label applied when parking. Default "parked".
 #   DISPATCH_LABEL     Label removed when parking. Default "ai-implement".
 #   ISSUE_COMMENTS_JSON  Seam (tests): JSON array of {body}, skips the API call.
@@ -102,7 +106,14 @@ count_reports() {
       ( [ (.body | capture("Turns:\\*\\* (?<t>[0-9]+)") | .t | tonumber) ] ) as $t
       | ( [ (.body | capture("Cost:\\*\\* \\$(?<c>[0-9.]+)") | .c | tonumber) ] ) as $c
       | ( ($t | length) == 1 and ($c | length) == 1
-          and $t[0] == 0 and $c[0] == 0 );
+          and $t[0] == 0 and $c[0] == 0 )
+        # A rejected headless ask (#525) is a non-start too, even though the run
+        # did turns and spent money: opencode asked for a permission nobody
+        # could grant and the session ended on a pipeline config gap, which is
+        # no evidence about the plan. Matched on the Outcome line
+        # post-run-report.sh writes for the class. Bounded like the others —
+        # MAX_NON_STARTS still parks an issue whose permission never gets added.
+        or (.body | contains("**Outcome:** :x: failed: permission_rejected"));
     [ .[]
       | select(.body | startswith("## ai-implement run"))
       | select((nonstart) == ($want_nonstart | . == 1)) ]
