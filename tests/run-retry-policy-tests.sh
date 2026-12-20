@@ -62,11 +62,14 @@ check "task_failure 1"    task_failure 1 retry 10
 check "task_failure 2"    task_failure 2 stop 0
 
 section "operator-intervention classes stop silently"
-for cls in out_of_credits claude_billing model_not_found api_auth bug; do
+for cls in out_of_credits claude_billing model_not_found permission_rejected api_auth bug; do
   check "$cls 1" "$cls" 1 stop 0
   retry_policy "$cls" 1 >/dev/null 2>"$TMP/err"
   assert_eq "$cls 1 stderr empty" "" "$(cat "$TMP/err")"
 done
+# A rejected headless ask stops on every attempt, not just the first: the
+# permission is still missing from the injected config (#525).
+check "permission_rejected 2" permission_rejected 2 stop 0
 
 section "unknown class"
 out="$(retry_policy nonsense 1 2>"$TMP/err")"
