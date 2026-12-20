@@ -51,6 +51,9 @@
 #                       would spend the issue's budget on an empty key (#517).
 #                       `model_not_found` (#518) renders `failed: model_not_found`
 #                       plus a block naming the model and the fix.
+#                       `permission_rejected` (#525) renders
+#                       `failed: permission_rejected` plus a block naming the
+#                       raw log to read and the permission config to extend.
 #                       `error_agent_timeout` (#567) renders `:warning: timed out at
 #                       the agent's N-minute wall-clock cap` + ai:partial when a PR
 #                       exists, `failed: timed out ... before a PR was opened` +
@@ -221,6 +224,25 @@ if [[ "$FAILURE_CLASS" == "model_not_found" ]]; then
 > The run did no turns and cost \$0.00, so it does not count as an attempt.
 "
   fi
+fi
+
+# #525: opencode asked for a permission a headless run cannot grant, the ask
+# counted as rejected, and the session ended mid-work. Built like
+# MODEL_FIX_BLOCK above and rendered in the same slot. The fix is always the
+# same — one more key in the injected permission config — so the block names
+# the file to extend and the log line that says which permission it was.
+PERMISSION_FIX_BLOCK=''
+if [[ "$FAILURE_CLASS" == "permission_rejected" ]]; then
+  PERMISSION_FIX_BLOCK="
+> [!WARNING]
+> **OpenCode asked for a permission a headless run cannot grant.**
+> Nobody can answer an ask in a pipeline run, so it counts as rejected and the
+> session ends. The \`opencode-raw-output\` artifact's \`opencode-output.log\`
+> names the permission — look for the \`service=permission … asking\` line.
+> Resolve it to \`allow\` or \`deny\` in \`scripts/lib/opencode-permissions.sh\`,
+> then re-dispatch. A retry without that change hits the same ask.
+> The run does not count as an attempt.
+"
 fi
 
 # --- formatters -------------------------------------------------------------
@@ -474,6 +496,14 @@ elif [[ "$FAILURE_CLASS" == "model_not_found" ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT='failed: model_not_found'
   STATUS_LABEL='ai:failed'
+elif [[ "$FAILURE_CLASS" == "permission_rejected" ]]; then
+  # #525: a rejected headless ask. The run did turns and spent money, so the
+  # 0-turn/$0.00 rule above does not cover it — check-attempt-cap.sh keys its
+  # non-start rule on this exact Outcome line instead. Still ai:failed: the run
+  # failed, it just failed on the pipeline's config rather than on the work.
+  STATUS_EMOJI=':x:'
+  STATUS_TEXT='failed: permission_rejected'
+  STATUS_LABEL='ai:failed'
 elif [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
   # #567: the agent step hit its wall-clock cap. Grade what it pushed rather
   # than calling it a plain failure: a PR with work on it is partial.
@@ -664,7 +694,7 @@ ${META_LINES}
 | Cache create | $(format_int "$CACHE_CREATE") |
 | Total tokens | $(format_int "$TOTAL_TOKENS") |
 | Max context per turn | ${CONTEXT_ROW} |
-${CHECKS_BLOCKED_BLOCK}${MODEL_FIX_BLOCK}
+${CHECKS_BLOCKED_BLOCK}${MODEL_FIX_BLOCK}${PERMISSION_FIX_BLOCK}
 [View workflow run](${WORKFLOW_RUN_URL})
 $(render_run_marker)
 EOF

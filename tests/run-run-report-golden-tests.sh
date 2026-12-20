@@ -51,6 +51,7 @@ fail() {
 CASES=(
   success success-full high-context failed-max-turns failed-no-pr partial
   unverifiable salvaged checks-blocked paused model-not-found
+  permission-rejected
 )
 
 declare -A CASE_RESULT=(
@@ -65,6 +66,7 @@ declare -A CASE_RESULT=(
   [checks-blocked]=result-success-cheap.json
   [paused]=result-rate-limit.json
   [model-not-found]=result-opencode-model-not-found.json
+  [permission-rejected]=result-opencode-permission-rejected.json
 )
 
 declare -A CASE_ENV=(
@@ -93,6 +95,9 @@ CHECKS_BLOCKED_REASON=no-app-token'
   [paused]='FAILURE_CLASS=out_of_credits'
   [model-not-found]='FAILURE_CLASS=model_not_found
 MODEL=z-ai/glm-9
+AGENT=opencode'
+  [permission-rejected]='FAILURE_CLASS=permission_rejected
+MODEL=z-ai/glm-5.3
 AGENT=opencode'
 )
 

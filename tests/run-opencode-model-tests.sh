@@ -434,6 +434,53 @@ assert_contains "$cap" 'attempt=1' "a model_not_found report does not consume an
 assert_contains "$cap" 'non-starts=1' "it is counted as a non-start"
 assert_contains "$cap" 'proceed=true' "and the next dispatch proceeds"
 
+section "permission_rejected is not an attempt (#525)"
+
+# The run DID turns and DID spend money (2 turns, $0.006 in the issue's own
+# case), so #518's "0 turns AND $0.00" non-start rule does not cover it. It is
+# still not evidence about the plan: the agent was stopped by a pipeline config
+# gap, not by the work. check-attempt-cap.sh therefore keys on the Outcome line.
+perm_report="$(RENDER_ONLY=1 RESULT_FILE="$FIXTURES/result-opencode-permission-rejected.json" \
+               ISSUE_NUMBER=42 WORKFLOW_RUN_URL=https://example/run/test \
+               FAILURE_CLASS=permission_rejected MODEL=z-ai/glm-5.3 AGENT=opencode \
+               bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$perm_report" ':x: failed: permission_rejected' "report names the class as the outcome"
+assert_contains "$perm_report" 'LABELS: ai:failed' "report stamps ai:failed"
+assert_contains "$perm_report" 'opencode-output.log' "report points at the raw log that holds the asking line"
+assert_contains "$perm_report" 'scripts/lib/opencode-permissions.sh' "report names the config to extend"
+assert_contains "$perm_report" 'The run does not count as an attempt.' "report says it costs no attempt"
+
+perm_comment="${perm_report%%$'\n---\nLABELS:'*}"
+# cap_for <n copies of the report> → check-attempt-cap.sh's stdout
+cap_for() {
+  local bodies
+  bodies="$(jq -nc --arg b "$perm_comment" --argjson n "$1" '[range($n) | {body: $b}]')"
+  ISSUE_COMMENTS_JSON="$bodies" ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+    bash "$ROOT/scripts/check-attempt-cap.sh"
+}
+
+cap="$(cap_for 1)"
+assert_contains "$cap" 'attempt=1'    "one permission_rejected report → still attempt 1"
+assert_contains "$cap" 'non-starts=1' "  → counted as a non-start"
+assert_contains "$cap" 'proceed=true' "  → the next dispatch proceeds"
+
+# Bounded, not free: MAX_NON_STARTS (default 5) still parks the issue, so a
+# permission the config never gains cannot redispatch forever.
+cap="$(cap_for 5)"
+assert_contains "$cap" 'non-starts=5'  "five of them → five non-starts"
+assert_contains "$cap" 'proceed=false' "  → the issue is parked at MAX_NON_STARTS"
+
+# A report from a real run still counts, so the non-start rule cannot be read
+# off any failing report.
+# shellcheck disable=SC2016  # `$0.10` is the report's own cost text, not an
+# expansion — the whole point is that the body is byte-for-byte a report.
+real_comment="$(printf '## ai-implement run\n\n**Outcome:** :x: failed: bug\n**Turns:** 3\n**Cost:** $0.10\n')"
+cap="$(ISSUE_COMMENTS_JSON="$(jq -nc --arg p "$perm_comment" --arg r "$real_comment" \
+                             '[{body: $p}, {body: $r}]')" \
+       ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$ROOT/scripts/check-attempt-cap.sh")"
+assert_contains "$cap" 'attempt=2'    "a real failed run next to it → attempt 2"
+assert_contains "$cap" 'non-starts=1' "  → and still one non-start"
+
 section "agent-implement.yml — model preflight, injection and alert are wired (#518)"
 
 WF="$ROOT/.github/workflows/agent-implement.yml"
