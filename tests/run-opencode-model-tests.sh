@@ -87,8 +87,12 @@ run_capture_ec() {
 }
 
 MODEL_CONFIG="$ROOT/scripts/opencode-model-config.sh"
+PERM_CONFIG="$ROOT/scripts/opencode-permission-config.sh"
 OPENCODE_FIX="$ROOT/scripts/lib/agent-cmd-opencode-fix.sh"
-WANT_CONFIG='{"provider":{"openrouter":{"models":{"z-ai/glm-5.3":{}}}}}'
+# #525: the model config now also carries the headless permission block, so
+# every opencode run the pipeline starts resolves opencode's `ask` actions.
+WANT_PERMISSIONS='{"doom_loop":"allow","external_directory":"allow","read":{"*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"question":"deny"}'
+WANT_CONFIG='{"provider":{"openrouter":{"models":{"z-ai/glm-5.3":{}}}},"permission":'"$WANT_PERMISSIONS"'}'
 
 section "opencode-model-config — the injected provider/model entry (#518)"
 
@@ -105,6 +109,120 @@ assert_equals "$(printf '%s' "$out" | jq -r '.provider.openrouter.models | keys[
 
 ec="$(run_capture_ec env MODEL= bash "$MODEL_CONFIG")"
 assert_equals "$ec" "2" "empty MODEL → exit 2"
+
+section "opencode permissions — no ask survives in a headless run (#525)"
+
+# opencode resolves a tool call against the rules from `merge(defaults,
+# agent overrides, userConfig)`, flattened in key order and resolved with
+# `findLast`. An action of `ask` has nobody to answer it in a pipeline run: the
+# ask counts as rejected, PermissionRejectedError sets `blocked`, and the
+# session ends. So the assertion that matters is not "the JSON has the keys we
+# wrote" but "the EFFECTIVE action for every known ask is no longer ask".
+#
+# The evaluator below mirrors opencode 1.15.13's own logic. The defaults it
+# evaluates against are measured from the pinned binary — see the spec for the
+# `strings` commands that re-extract them.
+# shellcheck disable=SC2016  # the `${...}` is the pinned line's own text being
+# matched, not an expansion this test wants — single quotes are the point.
+OPENCODE_VERSION="$(sed -n 's/^OPENCODE_VERSION="${OPENCODE_VERSION:-\([^}"]*\)}"$/\1/p' \
+                    "$ROOT/scripts/ensure-toolchain.sh" | head -1)"
+DEFAULTS_FIXTURE="$FIXTURES/opencode-default-permissions-$OPENCODE_VERSION.json"
+if [[ -r "$DEFAULTS_FIXTURE" ]]; then
+  pass "defaults fixture matches the pinned opencode ($OPENCODE_VERSION)"
+else
+  fail "defaults fixture matches the pinned opencode ($OPENCODE_VERSION)" \
+    "no $DEFAULTS_FIXTURE — re-extract opencode's defaults for the new pin"
+fi
+
+# resolve <rulesets-json-array> <permission> <pattern> → the effective action.
+#
+#   fromConfig: a string value is one rule with pattern "*"; an object value is
+#               one rule per entry, in key order.
+#   evaluation: findLast over the concatenated rules where the rule's own
+#               permission glob matches the permission AND its pattern glob
+#               matches the pattern. No match → "ask".
+resolve() {
+  printf '%s' "$1" | jq -r --arg perm "$2" --arg pat "$3" '
+    # A glob is matched as an anchored regex: `*` is the only wildcard, every
+    # regex metacharacter is escaped.
+    def glob_re:
+      "^" + (gsub("(?<c>[.+?^${}()|\\[\\]\\\\])"; "\\" + .c) | gsub("\\*"; ".*")) + "$";
+    [ .[]
+      | to_entries[] as $e
+      | if ($e.value | type) == "string"
+        then {permission: $e.key, pattern: "*", action: $e.value}
+        else ($e.value | to_entries[] | {permission: $e.key, pattern: .key, action: .value})
+        end ]
+    | map(select(. as $rule
+                 | ($perm | test($rule.permission | glob_re))
+                 and ($pat | test($rule.pattern | glob_re))))
+    | (last | .action) // "ask"'
+}
+
+if [[ -r "$DEFAULTS_FIXTURE" ]]; then
+  DEFAULTS="$(cat "$DEFAULTS_FIXTURE")"
+  # Baseline: with opencode's own defaults, a repeated read IS an ask. This is
+  # what killed game-rhyflitzer#249, and it keeps the evaluator honest — a test
+  # that cannot report `ask` proves nothing about the fix.
+  assert_equals "$(resolve "$DEFAULTS" doom_loop read)" "ask" \
+    "defaults alone → doom_loop resolves to ask (the #525 failure)"
+  assert_equals "$(resolve "$DEFAULTS" external_directory /tmp/x)" "ask" \
+    "defaults alone → external_directory /tmp resolves to ask (game-rhyflitzer#226)"
+
+  # The injected block merges last, exactly as opencode merges userConfig last.
+  EFFECTIVE="$(printf '%s' "$DEFAULTS" | jq -c --argjson p "$WANT_PERMISSIONS" '. + [$p]')"
+
+  while IFS=' ' read -r perm pat; do
+    [[ -n "$perm" ]] || continue
+    got="$(resolve "$EFFECTIVE" "$perm" "$pat")"
+    if [[ "$got" != "ask" ]]; then
+      pass "injected block → $perm '$pat' is $got, not ask"
+    else
+      fail "injected block → $perm '$pat' is not ask" "still resolves to ask"
+    fi
+  done <<'PROBES'
+doom_loop read
+external_directory /tmp/x
+external_directory /home/runner/work/_temp/x
+read repo/.env
+read repo/.env.local
+read repo/.env.example
+read src/main.sh
+question *
+PROBES
+
+  # The exact actions, not just "not ask": `.env` must stay unreadable and
+  # `.env.example` readable, which only holds because `*.env.example` is the
+  # last key in the `read` object.
+  assert_equals "$(resolve "$EFFECTIVE" read repo/.env)" "deny" \
+    "injected block → reading .env is denied, not sent to the provider"
+  assert_equals "$(resolve "$EFFECTIVE" read repo/.env.local)" "deny" \
+    "injected block → reading .env.local is denied"
+  assert_equals "$(resolve "$EFFECTIVE" read repo/.env.example)" "allow" \
+    "injected block → .env.example stays readable despite matching *.env.*"
+  assert_equals "$(resolve "$EFFECTIVE" read src/main.sh)" "allow" \
+    "injected block → an ordinary file stays readable"
+  assert_equals "$(resolve "$EFFECTIVE" question '*')" "deny" \
+    "injected block → a question is denied (nobody can answer it headless)"
+  assert_equals "$(resolve "$EFFECTIVE" doom_loop read)" "allow" \
+    "injected block → a repeated read is allowed"
+  assert_equals "$(resolve "$EFFECTIVE" external_directory /tmp/x)" "allow" \
+    "injected block → reading back a /tmp helper is allowed"
+fi
+
+perm_out="$(bash "$PERM_CONFIG")"
+assert_equals "$perm_out" "{\"permission\":$WANT_PERMISSIONS}" \
+  "opencode-permission-config → the permission block alone"
+assert_equals "$(run_capture_ec bash "$PERM_CONFIG")" "0" \
+  "opencode-permission-config → exit 0 with no environment"
+
+# The issue's own acceptance check: no `ask` string anywhere in the generated
+# configs, whatever the key order.
+for label_and_json in "model config:$(MODEL=z-ai/glm-5.3 bash "$MODEL_CONFIG")" \
+                      "permission config:$perm_out"; do
+  assert_equals "$(printf '%s' "${label_and_json#*:}" | jq -c '[.. | strings] | index("ask")')" "null" \
+    "${label_and_json%%:*} contains no \"ask\" action"
+done
 
 section "agent-cmd-opencode-fix — injects the model entry (#518)"
 
