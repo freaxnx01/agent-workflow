@@ -3705,7 +3705,10 @@ assert_contains "$out" 'not parseable'                         "unparseable → 
 
 # Cut off after a tool-calls step (#558): the last step_finish asked for tool
 # calls and the model never answered. Structure from game-rhyflitzer run
-# 39326381307. Not a success: is_error, its own subtype, usage still summed.
+# 39326381307 — except the first tool part's `state.error`, a hand-written
+# "File not found" stand-in since #525 moved that run's rejected-permission
+# error to opencode-permission-rejected-tool.json, which now owns the
+# provenance. Not a success: is_error, its own subtype, usage still summed.
 out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-cut-after-tool-calls.json" bash "$ADAPT_OC")"
 assert_equals "$(printf '%s' "$out" | jq -r '.is_error')" "true" "cut after tool-calls → is_error true"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_agent_cut_off" "cut after tool-calls → subtype error_agent_cut_off"

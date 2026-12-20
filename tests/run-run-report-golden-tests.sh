@@ -252,6 +252,16 @@ assert_jq "$json" '.cost_usd == 0'              "model-not-found — cost_usd"
 assert_jq "$json" '.counts == false'            "model-not-found — counts is false for a non-start"
 assert_jq "$json" 'has("attempt") | not'        "model-not-found — no attempt on a non-start"
 
+# #525: a non-start that did turns and spent money — the marker still has to
+# agree with check-attempt-cap.sh, which reads the Outcome line, not the zeros.
+json="$(marker_json "$(render_case permission-rejected ATTEMPT=3)")"
+assert_jq "$json" '.class == "permission_rejected"' "permission-rejected — class"
+assert_jq "$json" '.status == "ai:failed"'          "permission-rejected — status"
+assert_jq "$json" '.turns == 1'                     "permission-rejected — turns"
+assert_jq "$json" '.cost_usd == 0.002024'           "permission-rejected — cost_usd"
+assert_jq "$json" '.counts == false'                "permission-rejected — counts is false despite the non-zero turns and cost"
+assert_jq "$json" 'has("attempt") | not'            "permission-rejected — no attempt on a non-start"
+
 json="$(marker_json "$(render_case partial)")"
 assert_jq "$json" '.status == "ai:partial"'      "partial — status"
 assert_jq "$json" '.plan_coverage == "partial"'  "partial — plan_coverage"
