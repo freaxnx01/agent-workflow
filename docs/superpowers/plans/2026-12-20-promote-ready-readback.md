@@ -34,7 +34,11 @@ approve scenarios stay green.
 
 ### Task 1: `promote-draft-ready.sh` with Layer-1 tests
 
-**Files:** `scripts/promote-draft-ready.sh`, `tests/run-promote-draft-ready-tests.sh`, `tests/fixtures/promote-draft-ready/is-draft-false.txt`, `tests/fixtures/promote-draft-ready/is-draft-true.txt`
+**Files:**
+- Create: `scripts/promote-draft-ready.sh`
+- Create: `tests/run-promote-draft-ready-tests.sh`
+- Create: `tests/fixtures/promote-draft-ready/is-draft-false.txt`
+- Create: `tests/fixtures/promote-draft-ready/is-draft-true.txt`
 
 - [ ] **Step 1: Write the fixtures**
 
@@ -245,7 +249,11 @@ git commit -m "fix(review): post 'promoted to ready' only after an isDraft read-
 
 ### Task 2: Use the script in both human-merge gates and keep the act scenarios green
 
-**Files:** `.github/workflows/agent-implement.yml`, `.github/workflows/agent-review.yml`, `tests/fixtures/promote-draft-ready/act-stdout-map.tsv`, `tests/run-agent-isolation-tests.sh`
+**Files:**
+- Modify: `.github/workflows/agent-implement.yml`
+- Modify: `.github/workflows/agent-review.yml`
+- Create: `tests/fixtures/promote-draft-ready/act-stdout-map.tsv`
+- Modify: `tests/run-agent-isolation-tests.sh`
 
 - [ ] **Step 1: Add the act stdout map**
 
