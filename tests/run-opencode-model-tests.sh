@@ -126,7 +126,10 @@ section "opencode permissions — no ask survives in a headless run (#525)"
 # matched, not an expansion this test wants — single quotes are the point.
 OPENCODE_VERSION="$(sed -n 's/^OPENCODE_VERSION="${OPENCODE_VERSION:-\([^}"]*\)}"$/\1/p' \
                     "$ROOT/scripts/ensure-toolchain.sh" | head -1)"
-DEFAULTS_FIXTURE="$FIXTURES/opencode-default-permissions-$OPENCODE_VERSION.json"
+# Its own directory, not alongside the stream fixtures: this is a config-shape
+# fixture, and run-gate-evidence-tests.sh feeds every tests/fixtures/opencode-*.json
+# to the adapter as an opencode event stream.
+DEFAULTS_FIXTURE="$FIXTURES/opencode-permissions/defaults-$OPENCODE_VERSION.json"
 if [[ -r "$DEFAULTS_FIXTURE" ]]; then
   pass "defaults fixture matches the pinned opencode ($OPENCODE_VERSION)"
 else
