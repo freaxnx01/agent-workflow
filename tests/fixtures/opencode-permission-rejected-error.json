@@ -1,0 +1,4 @@
+{"type":"step_start","timestamp":2000,"sessionID":"ses_perm","part":{"type":"step-start"}}
+{"type":"tool_use","timestamp":2100,"sessionID":"ses_perm","part":{"type":"tool","tool":"read","state":{"status":"completed"}}}
+{"type":"step_finish","timestamp":2200,"sessionID":"ses_perm","part":{"type":"step-finish","reason":"tool-calls","tokens":{"total":9000,"input":4000,"output":120,"reasoning":0,"cache":{"write":0,"read":4880}},"cost":0.006}}
+{"type":"error","timestamp":2300,"sessionID":"ses_perm","error":{"name":"UnknownError","data":{"message":"The user rejected permission to use this specific tool call."}}}
