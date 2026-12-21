@@ -8,7 +8,10 @@
 #
 # Usage:
 #   gh-token-store.sh "<passbolt name>" [--description "<text>"] [--to <target>]
-#     <target> = <ssh-host>:<path>  or  pct:<ctid>@<pve-ssh-host>:<path>
+#   gh-token-store.sh "<passbolt name>" --from-passbolt --to <target>
+#     <target> = <ssh-host>:<abs path>  or  pct:<ctid>@<pve-ssh-host>:<abs path>
+#   --from-passbolt reads the stored token instead of the clipboard and only
+#   writes the target (recovery after a failed target write).
 #
 # Exit codes: 0 ok; 2 clipboard is not a GitHub token; 3 Passbolt name is
 # ambiguous; 4 Passbolt error; 5 target write failed; 64 usage.
@@ -26,6 +29,7 @@ SSH_BIN="${SSH_BIN:-ssh}"
 
 usage() {
   echo 'usage: gh-token-store.sh "<passbolt name>" [--description "<text>"] [--to <target>]' >&2
+  echo '       gh-token-store.sh "<passbolt name>" --from-passbolt --to <target>' >&2
   exit 64
 }
 
@@ -41,7 +45,7 @@ default_clip_read() {
 
 default_clip_clear() {
   if command -v cmd.exe >/dev/null 2>&1; then
-    echo 'cmd.exe /c "echo off | clip"'
+    echo 'cmd.exe /c "type nul | clip"'
   elif command -v wl-copy >/dev/null 2>&1; then
     echo 'wl-copy --clear'
   else
@@ -59,17 +63,28 @@ read_token() {
   raw="$(bash -c "$CLIP_READ" 2>/dev/null || true)"
   raw="${raw//$'\r'/}"
   raw="${raw%$'\n'}"
-  if [[ ! "$raw" =~ ^(ghp_|github_pat_)[A-Za-z0-9_]+$ ]]; then
+  if ! is_token "$raw"; then
     echo "clipboard does not look like a GitHub token; copy it again from GitHub" >&2
     exit 2
   fi
   printf '%s' "$raw"
 }
 
+is_token() { [[ "$1" =~ ^(ghp_|github_pat_)[A-Za-z0-9_]+$ ]]; }
+
+read_token_from_passbolt() {
+  local id token
+  id="$(find_resource_id "$1")"
+  [[ -n "$id" ]] || { echo "no Passbolt entry named \"$1\"" >&2; exit 4; }
+  token="$("$PASSBOLT_BIN" get resource --id "$id" --json 2>/dev/null | jq -r '.password // .Password')" || true
+  is_token "$token" || { echo "Passbolt entry \"$1\" holds no GitHub token" >&2; exit 4; }
+  printf '%s' "$token"
+}
+
 # Prints the id of the one resource named $1, nothing if none; exits 3/4 otherwise.
 find_resource_id() {
   local json ids count
-  json="$("$PASSBOLT_BIN" list resource --filter "Name == \"$1\"" --column ID --json)" || {
+  json="$("$PASSBOLT_BIN" list resource --filter "Name == \"$1\"" --column ID --json 2>/dev/null)" || {
     echo "passbolt lookup failed" >&2; exit 4; }
   ids="$(jq -r '.[].id // .[].ID' <<< "${json:-[]}")"
   count="$(grep -c . <<< "$ids" || true)"
@@ -85,55 +100,79 @@ store_in_passbolt() {
   id="$(find_resource_id "$name")"
   if [[ -z "$id" ]]; then
     "$PASSBOLT_BIN" create resource --name "$name" --password "$token" \
-      --description "${description:-created by gh-token-store $(date +%F)}" >/dev/null \
+      --description "${description:-created by gh-token-store $(date +%F)}" >/dev/null 2>&1 \
       || { echo "passbolt create failed" >&2; exit 4; }
   elif [[ -n "$description" ]]; then
-    "$PASSBOLT_BIN" update resource --id "$id" --password "$token" --description "$description" >/dev/null \
+    "$PASSBOLT_BIN" update resource --id "$id" --password "$token" --description "$description" >/dev/null 2>&1 \
       || { echo "passbolt update failed" >&2; exit 4; }
   else
-    "$PASSBOLT_BIN" update resource --id "$id" --password "$token" >/dev/null \
+    "$PASSBOLT_BIN" update resource --id "$id" --password "$token" >/dev/null 2>&1 \
       || { echo "passbolt update failed" >&2; exit 4; }
   fi
   echo "stored in Passbolt: $name"
 }
 
-# umask only covers new files; touch + chmod forces 600 on an existing one too.
-secure_write_cmd() { printf 'umask 077; touch %s && chmod 600 %s && cat > %s' "$1" "$1" "$1"; }
-
-write_target() {
-  local target="$1" token="$2" host path ct remote write
+# Sets TARGET_HOST and TARGET_REMOTE from a --to value; exits 64 on a bad one.
+# Paths must be absolute; they are %q-quoted so spaces and quotes stay one path.
+parse_target() {
+  local target="$1" path ct write
   if [[ "$target" =~ ^pct:([0-9]+)@([^:]+):(.+)$ ]]; then
-    ct="${BASH_REMATCH[1]}"; host="${BASH_REMATCH[2]}"; path="${BASH_REMATCH[3]}"
-    write="$(secure_write_cmd "$path")"
-    remote="pct exec $ct -- sh -c '$write'"
+    ct="${BASH_REMATCH[1]}"; TARGET_HOST="${BASH_REMATCH[2]}"; path="${BASH_REMATCH[3]}"
   elif [[ "$target" =~ ^([^:]+):(.+)$ ]]; then
-    host="${BASH_REMATCH[1]}"; path="${BASH_REMATCH[2]}"
-    remote="$(secure_write_cmd "$path")"
+    ct=""; TARGET_HOST="${BASH_REMATCH[1]}"; path="${BASH_REMATCH[2]}"
   else
     echo "bad --to target: $target" >&2; exit 64
   fi
-  if ! printf '%s' "$token" | "$SSH_BIN" "$host" "$remote"; then
-    echo "writing to $target failed; Passbolt already updated, re-run with --to only after fixing" >&2
+  [[ "$TARGET_HOST" != -* ]] || { echo "bad --to host: $TARGET_HOST" >&2; exit 64; }
+  [[ "$path" == /* ]] || { echo "--to path must be absolute: $path" >&2; exit 64; }
+  write="$(secure_write_cmd "$path")"
+  if [[ -n "$ct" ]]; then
+    TARGET_REMOTE="pct exec $ct -- sh -c $(printf '%q' "$write")"
+  else
+    TARGET_REMOTE="$write"
+  fi
+}
+
+# umask only covers new files; touch + chmod forces 600 on an existing one too.
+secure_write_cmd() {
+  local q
+  q="$(printf '%q' "$1")"
+  printf 'umask 077; touch %s && chmod 600 %s && cat > %s' "$q" "$q" "$q"
+}
+
+write_target() {
+  local target="$1" token="$2" name="$3"
+  if ! printf '%s' "$token" | "$SSH_BIN" -- "$TARGET_HOST" "$TARGET_REMOTE"; then
+    echo "writing to $target failed; Passbolt already updated. Fix it, then run:" >&2
+    echo "  gh-token-store.sh \"$name\" --from-passbolt --to $target" >&2
     exit 5
   fi
   echo "written to $target"
 }
 
 main() {
-  local name="" description="" target="" token
+  local name="" description="" target="" from_passbolt="" token
   [[ $# -ge 1 && "$1" != --* ]] || usage
   name="$1"; shift
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --description) [[ $# -ge 2 ]] || usage; description="$2"; shift 2 ;;
       --to) [[ $# -ge 2 ]] || usage; target="$2"; shift 2 ;;
+      --from-passbolt) from_passbolt=1; shift ;;
       *) usage ;;
     esac
   done
+  [[ -z "$target" ]] || parse_target "$target"
+  if [[ -n "$from_passbolt" ]]; then
+    [[ -n "$target" ]] || usage
+    token="$(read_token_from_passbolt "$name")"
+    write_target "$target" "$token" "$name"
+    return
+  fi
   trap clear_clipboard EXIT
   token="$(read_token)"
   store_in_passbolt "$name" "$token" "$description"
-  [[ -z "$target" ]] || write_target "$target" "$token"
+  [[ -z "$target" ]] || write_target "$target" "$token" "$name"
 }
 
 main "$@"

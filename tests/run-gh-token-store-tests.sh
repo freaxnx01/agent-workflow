@@ -43,15 +43,30 @@ setup() {
   cat > "$d/bin/passbolt" <<EOF
 #!/usr/bin/env bash
 printf '%s\n' "\$*" >> "$d/pb.log"
-if [[ "\$1" == list ]]; then cat "$d/list.json"; fi
+case "\$1" in
+  list) cat "$d/list.json" ;;
+  get) cat "$d/get.json" ;;
+  create|update)
+    if [[ -f "$d/pb.fail" ]]; then echo "Error: rejected \$*" >&2; exit 1; fi ;;
+esac
 EOF
+  # ssh mock: records host, then runs the remote command locally (with a pct
+  # mock on PATH), so quoting is tested by behaviour, not by string.
   cat > "$d/bin/ssh" <<EOF
 #!/usr/bin/env bash
-printf '%s\n' "\$*" >> "$d/ssh.log"
-cat > "$d/ssh.stdin"
-exit "\$(cat "$d/ssh.exit")"
+[[ "\$1" == -- ]] && { echo "dashdash" >> "$d/ssh.log"; shift; }
+printf 'host=%s\n' "\$1" >> "$d/ssh.log"
+code="\$(cat "$d/ssh.exit")"
+[[ "\$code" == 0 ]] || exit "\$code"
+PATH="$d/bin:\$PATH" bash -c "\$2"
 EOF
-  chmod +x "$d/bin/passbolt" "$d/bin/ssh"
+  cat > "$d/bin/pct" <<EOF
+#!/usr/bin/env bash
+printf 'pct %s %s\n' "\$1" "\$2" >> "$d/ssh.log"
+shift 3
+exec "\$@"
+EOF
+  chmod +x "$d/bin/passbolt" "$d/bin/ssh" "$d/bin/pct"
 }
 
 # run_store <args...>; sets RC and OUT (stdout+stderr)
@@ -102,28 +117,68 @@ assert_eq "$RC" 2 "text clipboard exit 2"
 assert_contains "$OUT" "clipboard does not look like a GitHub token" "message"
 assert_eq "$(pb_log)" "" "passbolt not called (text)"
 
-section store_to_ssh_target_pipes_token_on_stdin
-setup "$FAKE" '[]'
-run_store "X" --to h:/etc/x
-assert_eq "$RC" 0 "exit 0"
-assert_eq "$(cat "$TMP/case/ssh.log")" "h umask 077; touch /etc/x && chmod 600 /etc/x && cat > /etc/x" "ssh command enforces 600 on existing file"
-assert_eq "$(cat "$TMP/case/ssh.stdin")" "$FAKE" "token on stdin"
-assert_contains "$OUT" "written to h:/etc/x" "prints target line"
+file_mode() { stat -c %a "$1"; }
 
-section store_to_pct_target
+section store_to_ssh_target_with_spaces_writes_600
 setup "$FAKE" '[]'
-run_store "X" --to pct:142@cirrus-pve:/etc/gh-runner/dispatch-pat
+mkdir -p "$TMP/case/out dir"; tgt="$TMP/case/out dir/tok file"
+printf 'old' > "$tgt"; chmod 644 "$tgt"
+run_store "X" --to "h:$tgt"
 assert_eq "$RC" 0 "exit 0"
-assert_eq "$(cat "$TMP/case/ssh.log")" \
-  "cirrus-pve pct exec 142 -- sh -c 'umask 077; touch /etc/gh-runner/dispatch-pat && chmod 600 /etc/gh-runner/dispatch-pat && cat > /etc/gh-runner/dispatch-pat'" "pct ssh command enforces 600"
-assert_eq "$(cat "$TMP/case/ssh.stdin")" "$FAKE" "token on stdin"
+assert_eq "$(cat "$tgt")" "$FAKE" "token written to the path with spaces"
+assert_eq "$(file_mode "$tgt")" 600 "existing 644 file tightened to 600"
+assert_contains "$(cat "$TMP/case/ssh.log")" "dashdash" "ssh gets -- before the host"
+assert_contains "$(cat "$TMP/case/ssh.log")" "host=h" "ssh host"
+assert_contains "$OUT" "written to h:$tgt" "prints target line"
+
+section store_to_pct_target_with_quote_writes_600
+setup "$FAKE" '[]'
+mkdir -p "$TMP/case/it's"; tgt="$TMP/case/it's/dispatch-pat"
+run_store "X" --to "pct:142@cirrus-pve:$tgt"
+assert_eq "$RC" 0 "exit 0"
+assert_eq "$(cat "$tgt")" "$FAKE" "token written through pct"
+assert_eq "$(file_mode "$tgt")" 600 "mode 600"
+assert_contains "$(cat "$TMP/case/ssh.log")" "host=cirrus-pve" "ssh to the pve host"
+assert_contains "$(cat "$TMP/case/ssh.log")" "pct exec 142" "pct exec on the container"
+
+section bad_targets_exit_64_before_passbolt
+setup "$FAKE" '[]'
+run_store "X" --to "h:relative/path"
+assert_eq "$RC" 64 "relative path exit 64"
+run_store "X" --to "-oProxyCommand=x:/tmp/x"
+assert_eq "$RC" 64 "dash host exit 64"
+assert_eq "$(pb_log)" "" "passbolt not called"
 
 section target_failure_exits_5_and_clears
 setup "$FAKE" '[]' 1
-run_store "X" --to h:/etc/x
+run_store "X" --to h:/tmp/x
 assert_eq "$RC" 5 "exit 5"
 assert_contains "$OUT" "Passbolt already updated" "says passbolt is done"
+assert_contains "$OUT" "--from-passbolt --to h:/tmp/x" "names the working recovery command"
 assert_eq "$([[ -f $TMP/case/cleared ]] && echo yes)" yes "clipboard cleared"
+
+section from_passbolt_writes_target_only
+setup "" '[{"id":"abc-1"}]'
+printf '{"password":"%s"}' "$FAKE" > "$TMP/case/get.json"
+tgt="$TMP/case/recovered"
+run_store "X" --from-passbolt --to "h:$tgt"
+assert_eq "$RC" 0 "exit 0"
+assert_eq "$(cat "$tgt")" "$FAKE" "token from passbolt written"
+assert_contains "$(pb_log)" "get resource --id abc-1" "reads by id"
+assert_not_contains "$(pb_log)" "update resource" "no passbolt write"
+assert_not_contains "$(pb_log)" "create resource" "no passbolt create"
+
+section from_passbolt_needs_to
+setup "" '[{"id":"abc-1"}]'
+run_store "X" --from-passbolt
+assert_eq "$RC" 64 "exit 64"
+
+section passbolt_error_hides_its_stderr
+setup "$FAKE" '[]'
+touch "$TMP/case/pb.fail"
+run_store "X"
+assert_eq "$RC" 4 "exit 4"
+assert_contains "$OUT" "passbolt create failed" "fixed message"
 
 section usage_without_name_exits_64
 setup "$FAKE" '[]'
