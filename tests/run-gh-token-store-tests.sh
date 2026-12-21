@@ -106,7 +106,7 @@ section store_to_ssh_target_pipes_token_on_stdin
 setup "$FAKE" '[]'
 run_store "X" --to h:/etc/x
 assert_eq "$RC" 0 "exit 0"
-assert_eq "$(cat "$TMP/case/ssh.log")" "h umask 077; cat > /etc/x" "ssh command"
+assert_eq "$(cat "$TMP/case/ssh.log")" "h umask 077; touch /etc/x && chmod 600 /etc/x && cat > /etc/x" "ssh command enforces 600 on existing file"
 assert_eq "$(cat "$TMP/case/ssh.stdin")" "$FAKE" "token on stdin"
 assert_contains "$OUT" "written to h:/etc/x" "prints target line"
 
@@ -115,7 +115,7 @@ setup "$FAKE" '[]'
 run_store "X" --to pct:142@cirrus-pve:/etc/gh-runner/dispatch-pat
 assert_eq "$RC" 0 "exit 0"
 assert_eq "$(cat "$TMP/case/ssh.log")" \
-  "cirrus-pve pct exec 142 -- sh -c 'umask 077; cat > /etc/gh-runner/dispatch-pat'" "pct ssh command"
+  "cirrus-pve pct exec 142 -- sh -c 'umask 077; touch /etc/gh-runner/dispatch-pat && chmod 600 /etc/gh-runner/dispatch-pat && cat > /etc/gh-runner/dispatch-pat'" "pct ssh command enforces 600"
 assert_eq "$(cat "$TMP/case/ssh.stdin")" "$FAKE" "token on stdin"
 
 section target_failure_exits_5_and_clears

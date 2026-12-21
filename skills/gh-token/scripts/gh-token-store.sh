@@ -97,14 +97,18 @@ store_in_passbolt() {
   echo "stored in Passbolt: $name"
 }
 
+# umask only covers new files; touch + chmod forces 600 on an existing one too.
+secure_write_cmd() { printf 'umask 077; touch %s && chmod 600 %s && cat > %s' "$1" "$1" "$1"; }
+
 write_target() {
-  local target="$1" token="$2" host path ct remote
+  local target="$1" token="$2" host path ct remote write
   if [[ "$target" =~ ^pct:([0-9]+)@([^:]+):(.+)$ ]]; then
     ct="${BASH_REMATCH[1]}"; host="${BASH_REMATCH[2]}"; path="${BASH_REMATCH[3]}"
-    remote="pct exec $ct -- sh -c 'umask 077; cat > $path'"
+    write="$(secure_write_cmd "$path")"
+    remote="pct exec $ct -- sh -c '$write'"
   elif [[ "$target" =~ ^([^:]+):(.+)$ ]]; then
     host="${BASH_REMATCH[1]}"; path="${BASH_REMATCH[2]}"
-    remote="umask 077; cat > $path"
+    remote="$(secure_write_cmd "$path")"
   else
     echo "bad --to target: $target" >&2; exit 64
   fi
