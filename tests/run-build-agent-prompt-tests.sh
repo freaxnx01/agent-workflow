@@ -163,6 +163,34 @@ assert_contains "$(build_out)" "has-plan=false"  "plan heading only in a comment
 assert_contains "$(cat "$tmp/prompt.md")" "### Task 1: nope" \
   "the quoted plan does reach the prompt (so has-plan=false is not vacuous)"
 
+# Regression (#532): a LARGE enriched body must report has-plan=true EVERY
+# time. `printf "$body" | grep -q` lets grep exit on its first match while
+# printf is still writing; printf dies of SIGPIPE and pipefail turns the match
+# into false. Same race as #280 in classify-turns.sh. It hit 25/25 locally on
+# this 57KB fixture. One run proves nothing, so assert over repeated runs.
+big_json="$(jq -n --rawfile b "$HERE/fixtures/issue-body-large-plan.md" \
+  '{title: "big", body: $b, comments: []}')"
+big_dir="$(mktemp -d)"
+big_stable=true
+big_got=''
+for _i in $(seq 1 25); do
+  : > "$big_dir/ghout"
+  env ISSUE_JSON="$big_json" ISSUE_NUMBER=42 REPO=o/r \
+    PROMPT_FILE="$big_dir/prompt.md" GITHUB_OUTPUT="$big_dir/ghout" \
+    bash "$SCRIPT" >/dev/null 2>&1
+  big_got="$(cat "$big_dir/ghout")"
+  if [[ "$big_got" != *'has-plan=true'* ]]; then
+    big_stable=false
+    break
+  fi
+done
+rm -rf "$big_dir"
+if [[ "$big_stable" == true ]]; then
+  pass "57KB enriched body → has-plan=true on all 25 runs (no SIGPIPE race)"
+else
+  fail "57KB enriched body → has-plan=true on all 25 runs (no SIGPIPE race)" "got: $big_got"
+fi
+
 section "ISSUE_JSON seam — an injected payload skips the gh call (#253)"
 
 # The same seam classify-agent, classify-turns and check-attempt-cap already
