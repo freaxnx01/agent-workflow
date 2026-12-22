@@ -297,7 +297,7 @@ section "the azdo call sites declare the forge (#468)"
 # the driver is pinned here. Line continuations are folded first so a wrapped
 # invocation is matched as one line.
 azdo_driver="$HERE/../scripts/implement-azdo.sh"
-azdo_calls="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$azdo_driver" \
+azdo_calls="$(sed -e ':join' -e '/\\$/{N;s/\\\n//;bjoin' -e '}' "$azdo_driver" \
   | grep -F 'build-agent-prompt.sh' || true)"
 if [[ -z "$azdo_calls" ]]; then
   fail "implement-azdo.sh calls build-agent-prompt.sh" "no invocation found"
