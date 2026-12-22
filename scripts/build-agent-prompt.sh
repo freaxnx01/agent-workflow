@@ -200,8 +200,16 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
 
 # Enrichment marker, read by /ai-stats. Derived from the body alone: a plan
 # quoted in a comment is not an enriched issue.
+#
+# This MUST be a here-string, never `printf '%s' "$body" | grep -q`. With a
+# pipe, grep exits the moment it matches while printf is still writing the
+# rest of a large body; printf dies of SIGPIPE (141) and `pipefail` hands that
+# to the `if`, so a genuinely enriched issue reports has-plan=false. Bodies
+# past the 64KB pipe buffer lose the race nearly every time -- #532 saw 25/25
+# on a 57KB body, which is why run reports said "Plan: none" for issues that
+# clearly had one. classify-turns.sh was fixed the same way in #280.
 has_plan=false
-if printf '%s' "$body" | grep -qi '^## Implementation Plan'; then
+if grep -qi '^## Implementation Plan' <<< "$body"; then
   has_plan=true
 fi
 
