@@ -183,6 +183,16 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
     printf 'The PR body MUST include "Closes #%s" on its own line so the\n' "$ISSUE_NUMBER"
     printf 'pipeline can link the PR back to this issue (find-pipeline-pr.sh\n'
     printf 'searches for that exact phrase).\n'
+    # #835: the Claude sandbox masks .git/config, so `push -u` pushes and then
+    # errors on the upstream write; an agent that chases that error burns turns.
+    # shellcheck disable=SC2016  # the backticks are Markdown for the agent, not expansions
+    {
+      printf '\n'
+      printf 'Push with `git push origin HEAD:<branch>` and pass `--head <branch>`\n'
+      printf 'to `gh pr create`. git config may be read-only in this sandbox, so do\n'
+      printf 'not use `git push -u`, `git branch --set-upstream-to`, `git remote add`\n'
+      printf 'or `git config`.\n'
+    }
 
     # #974. The App token minted at job start lives one hour; an agent step may
     # run longer (claude-timeout-minutes allows 100 min). Past the expiry push

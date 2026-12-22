@@ -652,30 +652,47 @@ out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$mixed" \
 assert_contains "$out" 'chosen: 80' "mixed h2+h3 counts twice (documented, not guarded)"
 
 # A plan section with no countable tasks at all is almost always a
-# heading-level bug (#359), not a genuinely task-free plan. It still takes
-# the default budget, but it must not do so silently — silence here is
-# exactly what let #354 burn a run at the default cap.
+# heading-level bug (#359), not a genuinely task-free plan. Its size is
+# unknown, exactly like a missing plan, so it takes the discovery budget
+# (#297) — and it must say so, not claim "default budget enough". This is
+# also the #193 regression: a plan with no countable headings once crashed
+# the script outright, so the exit-0 check stays.
 nostasks="$(printf '## Implementation Plan\n\nProse only, no numbered tasks.\n')"
 ec="$(run_capture_ec env ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY="$nostasks" bash "$CLASSIFY_TURNS")"
 assert_equals "$ec" "0" "zero-task plan → exit 0, no crash"
 out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
        bash "$CLASSIFY_TURNS" 2>&1)"
-assert_contains "$out" 'chosen: 50'   "zero-task plan still takes the default"
+assert_contains "$out" \
+  'chosen: 120 (heuristic: plan present but no countable task headings, budgeting for discovery)' \
+  "zero-task plan → discovery budget, not the floor"
+assert_not_contains "$out" 'default budget enough' "zero-task plan does not claim a size"
 assert_contains "$out" 'no countable' "zero-task plan warns"
 assert_contains "$out" '::warning::'  "zero-task plan emits an Actions annotation"
+assert_contains "$out" 'budget defaulted to 120 turns' "the annotation reports the budget actually chosen"
+
+# UNPLANNED_MAX_TURNS env override applies on the zero-task branch too.
+out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
+       UNPLANNED_MAX_TURNS=160 bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 160 (heuristic: plan present but no countable task headings' \
+  "UNPLANNED_MAX_TURNS env override applied on a zero-task plan"
+
+# An explicit turns:* label still beats a zero-task plan (stage 1 wins).
+out="$(ISSUE_LABELS=$'ai-implement\nturns:50' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
+       bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 50 (label turns:50)' "turns:50 label beats a zero-task plan"
 
 # ...and a plan that does size must NOT warn.
 out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY="$(plan_body '###' 4)" bash "$CLASSIFY_TURNS" 2>&1)"
 assert_not_contains "$out" '::warning::' "a sized plan warns about nothing"
 
-# DEFAULT_MAX_TURNS env override still applies on the plan-present-but-zero-tasks
-# branch (a plan section exists, so its size is known to be small).
-out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
-       DEFAULT_MAX_TURNS=30 bash "$CLASSIFY_TURNS" 2>/dev/null)"
-assert_contains "$out" 'chosen: 30 (heuristic: 0 plan task(s), default budget enough)' \
-  "DEFAULT_MAX_TURNS env override applied"
+# DEFAULT_MAX_TURNS keeps exactly one use: a one-task plan, whose size IS known
+# to be small. The env override still applies there.
+out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
+       ISSUE_BODY="$(plan_body '###' 1)" DEFAULT_MAX_TURNS=30 bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 30 (heuristic: 1 plan task(s), default budget enough)' \
+  "DEFAULT_MAX_TURNS env override applied on a one-task plan"
 
 # No "## Implementation Plan" section at all → UNPLANNED_MAX_TURNS, NOT the floor.
 # An un-enriched issue does not mean "small"; it means the agent has to do the

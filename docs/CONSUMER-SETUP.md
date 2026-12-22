@@ -198,6 +198,17 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
    public API list prices regardless of how you authenticated. With a
    `claude setup-token` (Max subscription) token nothing is billed per-token —
    usage counts against subscription limits. Read it as "equivalent API cost".
+8. **The Claude agent runs in a sandbox: git config is read-only.** With the
+   subprocess scrub (#835) the CLI runs the agent's shell inside bubblewrap and
+   masks `.git/config`: inside the agent session `git push -u` pushes but then
+   errors on the upstream write, and `git branch --set-upstream-to`,
+   `git remote add` and `git config` fail. Plain `git push origin HEAD:<branch>`
+   and `gh pr create --head <branch>` work, and the prompt says so. bubblewrap also leaves empty read-only placeholder files
+   (`.bashrc`, `.mcp.json`, `.vscode`, …) in the checkout.
+   `scripts/exclude-sandbox-placeholders.sh` lists them in `.git/info/exclude`,
+   so no `git add` stages them. Trade-off: a genuinely new, untracked root
+   `.gitmodules`, `.mcp.json` or shell rc file is hidden from `git add -A` as
+   well; stage it by name with `git add -f`.
 
 ## 1. Minimum stub
 
@@ -586,6 +597,11 @@ Claude-path labels (`model:opus` / `model:sonnet` / `model:haiku` / `model:fable
 
 - The secret is declared `required: false` at the workflow boundary; consumers that never set `agent: opencode` don't need to provide it.
 - Inside the runner, the OpenCode step (added in #10) reads it via `${{ secrets.OPENROUTER_API_KEY }}`. The value is never logged: `set +x` is applied around any line that interpolates it, and the GitHub Actions runtime auto-masks secret values in log output by default.
+- **Only on the owner's personal-account repos.** opencode's shell tool can read
+  `OPENROUTER_API_KEY`: the Claude subprocess scrub (#835) does not cover it, and
+  isolating it is tracked in
+  [#1007](https://github.com/freaxnx01/agent-workflow/issues/1007). The key is a personal key, so repos of any other
+  account must never be given `OPENROUTER_API_KEY` and must run `agent: claude`.
 
 > **Troubleshooting — `ProviderModelNotFoundError` / "Model not found: openrouter/…".**
 > This is almost always a **missing `OPENROUTER_API_KEY`**, not a bad model id.
