@@ -71,7 +71,7 @@ section "the prompt"
 
 rc=0; "$WRAPPER" 373 || rc=$?
 assert_eq "wrapper returns 0 when the session succeeds" "0" "$rc"
-assert_eq "prompt is the headless enrich command" "/enrich 373 --quick --headless" "$(cat "$TMPDIR_T/stdin")"
+assert_eq "prompt is the headless enrich command" "/enrich 373 --quick --headless --autopilot" "$(cat "$TMPDIR_T/stdin")"
 
 section "the flags"
 
@@ -143,15 +143,15 @@ section "the accept-low policy (#550)"
 
 rc=0; ENRICH_ACCEPT_LOW=1 "$WRAPPER" 550 || rc=$?
 assert_eq "ENRICH_ACCEPT_LOW=1 adds --accept-low" \
-  "/enrich 550 --quick --headless --accept-low" "$(cat "$TMPDIR_T/stdin")"
+  "/enrich 550 --quick --headless --autopilot --accept-low" "$(cat "$TMPDIR_T/stdin")"
 
 for v in 0 yes true ''; do
   rc=0; ENRICH_ACCEPT_LOW="$v" "$WRAPPER" 550 || rc=$?
-  assert_eq "ENRICH_ACCEPT_LOW='$v' stays strict" "/enrich 550 --quick --headless" "$(cat "$TMPDIR_T/stdin")"
+  assert_eq "ENRICH_ACCEPT_LOW='$v' stays strict" "/enrich 550 --quick --headless --autopilot" "$(cat "$TMPDIR_T/stdin")"
 done
 
 rc=0; env -u ENRICH_ACCEPT_LOW "$WRAPPER" 550 || rc=$?
-assert_eq "unset ENRICH_ACCEPT_LOW stays strict" "/enrich 550 --quick --headless" "$(cat "$TMPDIR_T/stdin")"
+assert_eq "unset ENRICH_ACCEPT_LOW stays strict" "/enrich 550 --quick --headless --autopilot" "$(cat "$TMPDIR_T/stdin")"
 
 rc=0; ENRICH_ACCEPT_LOW=1 STUB_RC=3 "$WRAPPER" 550 || rc=$?
 assert_eq "the session's exit status still propagates with the policy" "3" "$rc"

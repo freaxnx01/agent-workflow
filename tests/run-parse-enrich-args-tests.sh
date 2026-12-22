@@ -64,35 +64,45 @@ assert_eq "issue number only" \
   "ISSUE=256
 QUICK=no
 HEADLESS=no
-ACCEPT_LOW=no" \
+ACCEPT_LOW=no
+ENRICHED_BY=interactive
+ENRICH_MODE=full" \
   "$(run_parse "256")"
 
 assert_eq "issue with --quick flag" \
   "ISSUE=256
 QUICK=yes
 HEADLESS=no
-ACCEPT_LOW=no" \
+ACCEPT_LOW=no
+ENRICHED_BY=interactive
+ENRICH_MODE=quick" \
   "$(run_parse "256 --quick")"
 
 assert_eq "--quick before issue" \
   "ISSUE=256
 QUICK=yes
 HEADLESS=no
-ACCEPT_LOW=no" \
+ACCEPT_LOW=no
+ENRICHED_BY=interactive
+ENRICH_MODE=quick" \
   "$(run_parse "--quick 256")"
 
 assert_eq "issue with leading #" \
   "ISSUE=256
 QUICK=no
 HEADLESS=no
-ACCEPT_LOW=no" \
+ACCEPT_LOW=no
+ENRICHED_BY=interactive
+ENRICH_MODE=full" \
   "$(run_parse "#256")"
 
 assert_eq "issue with # and --quick" \
   "ISSUE=256
 QUICK=yes
 HEADLESS=no
-ACCEPT_LOW=no" \
+ACCEPT_LOW=no
+ENRICHED_BY=interactive
+ENRICH_MODE=quick" \
   "$(run_parse "#256 --quick")"
 
 section "error cases"
@@ -157,6 +167,32 @@ assert_eq "no --accept-low -> ACCEPT_LOW=no" "ACCEPT_LOW=no" "$(printf '%s\n' "$
 # shellcheck disable=SC1090
 err="$(source "$LIB"; parse_enrich_args "--accept-low" 2>&1 1>/dev/null || true)"
 assert_eq "missing issue still reports ACCEPT_LOW" "ACCEPT_LOW=yes" "$(printf '%s\n' "$err" | grep '^ACCEPT_LOW=')"
+
+section "--autopilot (enrichment provenance, #843)"
+
+# shellcheck disable=SC1090
+out="$(source "$LIB"; parse_enrich_args "373 --quick --headless --autopilot")"
+assert_eq "--autopilot -> ENRICHED_BY=autopilot" "ENRICHED_BY=autopilot" "$(printf '%s\n' "$out" | grep '^ENRICHED_BY=')"
+assert_eq "--autopilot keeps quick mode" "ENRICH_MODE=quick" "$(printf '%s\n' "$out" | grep '^ENRICH_MODE=')"
+assert_eq "--autopilot keeps the issue number" "ISSUE=373" "$(printf '%s\n' "$out" | grep '^ISSUE=')"
+
+# shellcheck disable=SC1090
+out="$(source "$LIB"; parse_enrich_args "373 --headless")"
+assert_eq "--headless without --autopilot -> headless" "ENRICHED_BY=headless" "$(printf '%s\n' "$out" | grep '^ENRICHED_BY=')"
+assert_eq "--headless implies quick mode" "ENRICH_MODE=quick" "$(printf '%s\n' "$out" | grep '^ENRICH_MODE=')"
+
+# shellcheck disable=SC1090
+out="$(source "$LIB"; parse_enrich_args "373")"
+assert_eq "no flags -> interactive" "ENRICHED_BY=interactive" "$(printf '%s\n' "$out" | grep '^ENRICHED_BY=')"
+assert_eq "no flags -> full mode" "ENRICH_MODE=full" "$(printf '%s\n' "$out" | grep '^ENRICH_MODE=')"
+
+# shellcheck disable=SC1090
+out="$(source "$LIB"; parse_enrich_args "373 --autopilot --accept-low --headless")"
+assert_eq "--autopilot does not disturb --accept-low" "ACCEPT_LOW=yes" "$(printf '%s\n' "$out" | grep '^ACCEPT_LOW=')"
+
+# shellcheck disable=SC1090
+err="$(source "$LIB"; parse_enrich_args "--autopilot" 2>&1 1>/dev/null || true)"
+assert_eq "missing issue still reports ENRICHED_BY" "ENRICHED_BY=autopilot" "$(printf '%s\n' "$err" | grep '^ENRICHED_BY=')"
 
 # --- summary ---------------------------------------------------------------
 
