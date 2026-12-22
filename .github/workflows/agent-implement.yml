@@ -874,14 +874,26 @@ jobs:
           printf 'has-api-key=%s\n' "$has" >> "$GITHUB_OUTPUT"
 
       - name: Set up subprocess isolation
-        # #835: lets CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (set on the run steps below)
-        # add PID-namespace isolation, so agent subprocesses cannot read the
-        # token from the parent's /proc/<pid>/environ. Best-effort, never fails.
+        # #835: installs bubblewrap (GitHub-hosted only) for the subprocess env
+        # scrub. "Decide subprocess env scrub" below turns the scrub on only if
+        # bubblewrap then works. Never fails the job.
         if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' }}
         timeout-minutes: 5
         # A hung apt-get hits the timeout: never let that skip the agent run.
         continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
+
+      - name: Decide subprocess env scrub
+        # #835: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is 1 only when bubblewrap is
+        # usable here; with it on and no bwrap the CLI aborts at startup. Else 0
+        # plus a ::warning:: (token exposed to agent subprocesses, as before
+        # #835). Its own step, so a setup step killed by its timeout still gets
+        # a decision. Writes 0 first: a failed or killed probe leaves 0.
+        id: scrub_probe
+        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' }}
+        timeout-minutes: 2
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/probe-subprocess-isolation.sh
 
       - name: Run Claude Code
         if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' && steps.api_key.outputs.has-api-key != 'true' }}
@@ -896,10 +908,12 @@ jobs:
           # App token when configured (#55) so `gh pr create` opens the PR as
           # the App and triggers required checks; else the ambient GITHUB_TOKEN.
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
-          # #835: strip the OAuth token from the agent's Bash/hook subprocesses.
-          # Reaches the CLI the same way GH_TOKEN does. GH_TOKEN itself is not
-          # scrubbed, so gh and git push keep working.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          # #835: strip the OAuth token from the agent's Bash/hook subprocesses,
+          # when "Decide subprocess env scrub" found bubblewrap usable (else 0:
+          # the CLI aborts with the scrub on and no bwrap). Reaches the CLI the
+          # same way GH_TOKEN does. GH_TOKEN itself is not scrubbed, so gh and
+          # git push keep working.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
         # Pinned to a main-branch SHA, not a release tag, on purpose. The newest
         # release of this action is v0.0.63 (2025-08-22) and it installs Claude
         # Code 1.0.88, which the API refuses for current models:
@@ -993,7 +1007,7 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           # #835: keep the Claude credential out of agent subprocesses.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
           PROMPT_FILE: ${{ steps.issue.outputs.prompt-file }}
           MODEL: ${{ steps.triage.outputs.model }}
           MAX_TURNS: ${{ steps.triage_turns.outputs.turns }}
@@ -1946,6 +1960,21 @@ jobs:
         continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
 
+      - name: Decide subprocess env scrub
+        # #835: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is 1 only when bubblewrap is
+        # usable here; with it on and no bwrap the CLI aborts at startup. Else 0
+        # plus a ::warning:: (token exposed to agent subprocesses, as before
+        # #835). Its own step, so a setup step killed by its timeout still gets
+        # a decision. Writes 0 first: a failed or killed probe leaves 0.
+        id: scrub_probe
+        # Not gated on stub-review-verdict: the self-fix step below is not.
+        if: |
+          steps.self_mod_guard.outputs.blocked != 'true'
+          && steps.find_pr.outputs.found == 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/probe-subprocess-isolation.sh
+
       - name: Mark issue runner-blocked
         # The "Mark issue blocked" step below inherits the default success(),
         # so before this existed an install failure aborted the job and posted
@@ -1970,7 +1999,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # #835: keep the Claude credential out of agent subprocesses.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
@@ -2051,7 +2080,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           # #835: keep the Claude credential out of agent subprocesses.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
@@ -2522,6 +2551,19 @@ jobs:
         continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
 
+      - name: Decide subprocess env scrub
+        # #835: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is 1 only when bubblewrap is
+        # usable here; with it on and no bwrap the CLI aborts at startup. Else 0
+        # plus a ::warning:: (token exposed to agent subprocesses, as before
+        # #835). Its own step, so a setup step killed by its timeout still gets
+        # a decision. Writes 0 first: a failed or killed probe leaves 0.
+        id: scrub_probe
+        # Not gated on stub-review-verdict: the self-fix step below is not.
+        if: steps.find_pr.outputs.found == 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/probe-subprocess-isolation.sh
+
       - name: Mark issue runner-blocked
         if: failure() && steps.install_cli.outcome == 'failure'
         env:
@@ -2541,7 +2583,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           # #835: keep the Claude credential out of agent subprocesses.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
@@ -2615,7 +2657,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           # #835: keep the Claude credential out of agent subprocesses.
-          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}

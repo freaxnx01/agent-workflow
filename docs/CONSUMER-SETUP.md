@@ -200,7 +200,11 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
    usage counts against subscription limits. Read it as "equivalent API cost".
 8. **The Claude agent runs in a sandbox: git config is read-only.** With the
    subprocess scrub (#835) the CLI runs the agent's shell inside bubblewrap and
-   masks `.git/config`: inside the agent session `git push -u` pushes but then
+   masks `.git/config`. The scrub is on only where bubblewrap works (normally on
+   GitHub-hosted runners, after the pipeline installs it); on a runner without a
+   usable `bwrap` the pipeline turns it off, warns that the Claude token is
+   exposed to agent subprocesses, and the rest of this item does not apply —
+   see `docs/RUNNER-REQUIREMENTS.md`. With the scrub on: inside the agent session `git push -u` pushes but then
    errors on the upstream write, and `git branch --set-upstream-to`,
    `git remote add` and `git config` fail. Plain `git push origin HEAD:<branch>`
    and `gh pr create --head <branch>` work, and the prompt says so. bubblewrap also leaves empty read-only placeholder files

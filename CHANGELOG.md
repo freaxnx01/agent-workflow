@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** Claude steps no longer abort on a runner without a usable
+  bubblewrap. The subprocess env scrub (#835) is now decided per job by
+  `scripts/probe-subprocess-isolation.sh`: on when `bwrap` resolves and a test
+  sandbox with the CLI's namespace flags runs, otherwise off (as before #835)
+  with a `::warning::` that the Claude token is exposed to agent subprocesses
+  and how to fix the runner. The CLI has no env-only fallback: with the scrub on
+  and no `bwrap` it exits at startup, which the docs wrongly denied.
+
 - **pipeline:** an issue whose `## Implementation Plan` holds no countable
   `## Task N` / `### Task N` headings now gets `UNPLANNED_MAX_TURNS` (120) instead of
   the `max-turns` floor (50), with a reason that says the plan could not be measured.
