@@ -124,6 +124,9 @@ create agent:opencode  0075CA 'Force the OpenCode (OpenRouter) agent for this ru
 
 create ai-review-ai-merge     0E8A16 'AI reviews the PR and auto-merges on approve+green'
 create ai-review-human-merge  1D76DB 'AI reviews the PR and promotes it to ready; a human merges'
+# #263: promote-human-merge.sh stamps this when the reviewer reports a test gate
+# it could not run. Same color and description there — keep the two in step.
+create needs-manual-verification FBCA04 "Promoted to ready, but the repo's manual test gate has not been run — verify before merging"
 create ai-chain        0E8A16 'Eligible for chain-dispatch when blockers resolve'
 create ai:chain-paused D73A4A 'Repo-wide kill switch for chain-dispatch'
 
