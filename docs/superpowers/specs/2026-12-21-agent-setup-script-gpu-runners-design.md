@@ -1,7 +1,8 @@
 # Pre-agent setup script for GPU runners (#984) — design
 
-**Status:** spec written headless (`/enrich --quick --headless`); the isolation
-decision below is open and routed to a human (`needs-human`).
+**Status:** approved. The isolation decision was made by the operator on
+2026-12-22 (option b, see "Decision" below); amended the same day against
+current `main`.
 
 ## Intent
 
@@ -17,17 +18,17 @@ consumer-owned step that prepares the GPU browser before the agent starts.
 - `runner-labels` already places the `implement` job and both review jobs
   (`ai_review_ai_merge`, `ai_review_human_merge` — where self-fix runs) on any
   pool, self-hosted included (`.github/workflows/agent-implement.yml:469`,
-  `:1734`, `:2348`).
+  `:1794`, `:2437`).
 - `gate-runner-labels` / `allow-shared-gate-runner` keep the verdict jobs off
   the agent's machine, and `check-gate-runner-isolation.sh` refuses a
-  self-hosted run without them (#592 F7, `agent-implement.yml:652-668`).
+  self-hosted run without them (#592 F7, `agent-implement.yml:666`).
 - Env reaches the agent only through the process env of its step
-  (`agent-implement.yml:874-879`); anything written to `$GITHUB_ENV` by an
+  (`agent-implement.yml:904-910`); anything written to `$GITHUB_ENV` by an
   earlier step is in that env.
 - A failure before "Mark the agent step reached" is reported on the issue by
-  `implement_prefail` (`agent-implement.yml:1234-1255`), with no agent cost.
+  `implement_prefail` (`agent-implement.yml:1269-1290`), with no agent cost.
 - `self-fix-pr.sh` clones the PR head into its own `WORK_DIR`
-  (`scripts/self-fix-pr.sh:121`); the job workspace stays at the consumer's
+  (`scripts/self-fix-pr.sh:120`); the job workspace stays at the consumer's
   default-branch checkout.
 
 **Missing:** a hook to start the GPU Chromium and export `PW_CDP_ENDPOINT` /
@@ -48,7 +49,7 @@ consumer-owned step that prepares the GPU browser before the agent starts.
 ## Non-goals
 
 - Changing game-rhyflitzer's `runner-labels`. That is a consumer-repo change,
-  and it waits on the isolation decision below.
+  and the decision below rules it out while that repo is public.
 - Building or changing the `gh-runner-gpu:1` image. It is a homelab artifact.
   This repo documents what `ensure-toolchain.sh` needs from it.
 - GPU capacity planning. That is the operator's call per consumer.
@@ -61,24 +62,37 @@ consumer-owned step that prepares the GPU browser before the agent starts.
 - Running agent-authored code as setup. The script must come from the trusted
   default-branch checkout.
 
-## Open decision (⛔, needs a human)
+## Decision: public repos (operator, 2026-12-22)
 
 Running the agent job on homelab hardware puts its credentials on a machine
-that can reach the LAN. Those credentials are the App installation token
-(contents/PRs/issues write), the OAuth token, and the token persisted in
-`.git/config`. game-rhyflitzer and agent-workflow are both **public** repos
-(`gh api repos/…/game-rhyflitzer --jq .private` → `false`). The CI overlay says
-"Never attach self-hosted runners to public repos", and
-`docs/RUNNER-REQUIREMENTS.md:45` repeats that public repos stay on
-`ubuntu-latest`. game-rhyflitzer already runs *test* jobs on these runners.
-The agent job differs: it runs an LLM with write tokens and Bash
-(`agent-implement.yml:940`).
+that can reach the LAN: the App installation token (contents/PRs/issues write),
+the OAuth token, and the token persisted in `.git/config`. It also runs an LLM
+with Bash there. The CI overlay says "Never attach self-hosted runners to
+public repos".
 
-The pipeline hook is generic and safe on its own: it adds nothing unless a
-consumer points `runner-labels` at a self-hosted pool. But the only motivating
-use is exactly that. Someone has to decide, before dispatch, whether the
-pipeline should ship a feature whose intended use contradicts the overlay rule
-for public repos. If yes, the docs need the security note that comes with it.
+**Decided: option (b).** Ship the generic hook. The docs state the rule plainly:
+**public repos must not run the agent job on self-hosted runners.** The rule goes
+into the input description, `CONSUMER-SETUP.md` and `RUNNER-REQUIREMENTS.md`,
+and the GPU example is marked private repos only.
+
+The decision is a documentation rule. The pipeline does not enforce it at
+runtime.
+
+Consequence: game-rhyflitzer is public, so under this rule it cannot move its
+agent job to its GPU runners. It keeps "the agent writes browser tests, the PR's
+GPU Tests run executes them" while it stays public.
+
+## Subprocess sandbox (#835)
+
+When the env scrub is on, the Claude CLI runs every agent subprocess in
+bubblewrap, in its own user and PID namespace
+(`scripts/probe-subprocess-isolation.sh`). The setup script runs outside it. So:
+
+- A `PW_CDP_RESTART` command that uses `pkill`, as game-rhyflitzer's does,
+  cannot see or kill the Chromium the setup step started.
+- Whether the sandboxed agent reaches a CDP port on loopback is **unverified**.
+  The docs tell the consumer to check it on the first run. They do not advise
+  turning the scrub off.
 
 ## Approaches
 
@@ -141,11 +155,17 @@ In both `ai_review_ai_merge` and `ai_review_human_merge` there is one step,
 `if:` is that self-fix step's own condition plus
 `&& inputs.agent-setup-script != ''`, so Chromium starts only when a self-fix
 will actually run. It has `continue-on-error: true` (the #474 posture: the job
-still reaches the verdict step), and the self-fix loop's `if:` gains
+still reaches the verdict step) and `timeout-minutes: 5`, and the self-fix
+loop's `if:` gains
 `&& steps.agent_setup.outcome != 'failure'`. A failed setup therefore skips
 self-fix. The existing "skipped → trust the first verdict" path then keeps the
 `request_changes` verdict, which leaves the PR blocked rather than fixed
-without a GPU. The setup step emits a `::warning::` saying self-fix was skipped.
+without a GPU. The wrapper's own `::error::` annotation is the record of why.
+
+The review jobs are capped at 45 minutes: 10 for the review, 30 for self-fix,
+and overhead. A hanging setup could push the job past that cap, and a job
+cancelled on wall clock skips "Mark issue blocked" (#474). So both job caps go
+from 45 to 50, matching the 5-minute setup cap.
 
 ### Secrets
 
@@ -166,8 +186,12 @@ test enforces this.
     and `attempt_cap`, and before `agent_reached`;
   - the `if:` clauses match the design;
   - in both review jobs, the step sits before `self_fix` and `self_fix` is
-    gated on its outcome;
+    gated on its outcome. The two `if:`s otherwise match clause for clause;
+  - each review setup step has `timeout-minutes: 5`;
   - no setup step's env references `secrets.`, `GH_TOKEN` or `app_token`.
+- Two existing pins change on purpose, because they count or fix values this
+  design changes: `tests/run-pipeline-alarm-tests.sh` (pause-gated lines, 9 to
+  10) and `tests/run-script-tests.sh` (review job cap, 45 to 50).
 - `tests/run-agent-isolation-tests.sh` keeps its shim-parity check. The new
   input is added there only if that test enumerates the forwarded inputs
   explicitly.
@@ -175,5 +199,3 @@ test enforces this.
 ## Left to the builder
 
 - Wording of the annotations and docs.
-- Whether the wrapper's `::warning::` for skipped self-fix lives in the wrapper
-  or in a one-line follow-up step.
