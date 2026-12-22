@@ -511,7 +511,8 @@ jobs:
       PIPELINE_APP_ID: \${{ secrets.PIPELINE_APP_ID }}
       PIPELINE_APP_PRIVATE_KEY: \${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
     with:
-      pr-number: \${{ inputs.pr-number }}
+      # A CLI/API dispatch delivers the number as a string; agent-review.yml's input is type: number (#851).
+      pr-number: \${{ fromJSON(inputs.pr-number) }}
       runner-labels: '$RUNNER_LABELS'
       pipeline-ref: $REF$lanes
 YAML

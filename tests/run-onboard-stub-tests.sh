@@ -281,7 +281,7 @@ assert_contains 'uses: freaxnx01/agent-workflow/.github/workflows/agent-review.y
 assert_contains 'workflow_dispatch:' "$review" "runs on a manual dispatch"
 assert_contains 'pr-number:' "$review" "takes the PR number as input"
 # shellcheck disable=SC2016  # literal Actions expression
-assert_contains 'pr-number: ${{ inputs.pr-number }}' "$review" "passes the PR number through"
+assert_contains 'pr-number: ${{ fromJSON(inputs.pr-number) }}' "$review" "passes the PR number through as a number (#851)"
 assert_contains 'ai-review-human-merge: true' "$review" "mirrors the human-merge lane"
 assert_not_contains 'ai-review-ai-merge: true' "$review" "no ai-merge lane unless asked"
 assert_contains 'pipeline-ref: v2' "$review" "scripts come from the same ref"
