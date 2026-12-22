@@ -5,7 +5,7 @@
 `.github/workflows/add-to-project.yml` has failed on every issue opened since at
 least 2026-07-12 with `Bad credentials`. The secret `ADD_TO_PROJECT_PAT` exists
 (last set 2026-06-04) but the stored token is rejected, consistent with an
-expired PAT. Last observed failures: 2026-12-17.
+expired PAT. Last observed failure: 2026-12-22, with the secret still unchanged.
 
 The same file also breaks three CI-overlay rules: a mutable action tag
 (`actions/add-to-project@v1.0.2`), no `permissions:` block, and no
@@ -54,13 +54,20 @@ block is unchanged. v2.0.1 runs on `node24`, which clears the Node 20 warning.
 
 ### Expiry visibility
 
-The last AC item asks for the expiry to be "recorded somewhere it will be
-noticed before it lapses". A comment in the workflow file records it but nobody
-will read it in time. This spec records the date in the workflow header and
-leaves the reminder mechanism to the human. The options are a no-expiry token, a
-calendar entry, or a dated follow-up issue. It does **not** add a scheduled
-token-check workflow: that is a second workflow file and scope growth beyond
-this issue.
+Decided by the operator on 2026-12-22: **a dated follow-up issue.** The fix files
+a reminder issue in a milestone that is due 7 days before the new token expires.
+
+- The date in the workflow header stays as the record. The milestone is what gets
+  noticed.
+- The milestone and issue are created in the same sitting as the token, because
+  the due date depends on the expiry date chosen there.
+- The reminder carries the renewal steps, including filing the next reminder.
+  It is labelled `needs-human`, not `needs-enrichment`, so the unattended enrich
+  lane does not pick it up.
+- A token without an expiry needs no reminder. The header then says `none`.
+
+Rejected: a calendar entry (not visible in the repo) and a scheduled token-check
+workflow (a second workflow file, scope growth beyond this issue).
 
 ## Out of scope
 
@@ -69,6 +76,8 @@ this issue.
 
 ## Verification
 
+- The reminder issue is open in a milestone whose due date is the token's expiry
+  minus 7 days (skipped for a token without an expiry).
 - `actionlint .github/workflows/add-to-project.yml` passes.
 - After the secret is replaced and the PR merged: open a throwaway issue. The
   run is green and the issue appears in project 5. Then close the throwaway
