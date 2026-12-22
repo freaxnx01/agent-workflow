@@ -157,7 +157,10 @@ salvage_worktree() {
   git -c user.name="${SALVAGE_AUTHOR_NAME:-github-actions[bot]}" \
       -c user.email="${SALVAGE_AUTHOR_EMAIL:-github-actions[bot]@users.noreply.github.com}" \
       commit -m "chore(salvage): uncommitted work from the run on #${ISSUE_NUMBER}" || return 1
-  git push -u origin "$head" || return 1
+  # No -u: setting the upstream writes .git/config, and a .git/config.lock
+  # placeholder left by the sandboxed agent (#835) makes git print a lock
+  # error after the push. Nothing here reads the upstream.
+  git push origin "HEAD:refs/heads/$head" || return 1
 }
 
 if [[ -z "$branch" || "$branch" == "HEAD" || "$branch" == "$default_branch" ]] \

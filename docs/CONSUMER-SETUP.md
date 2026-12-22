@@ -198,6 +198,17 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
    public API list prices regardless of how you authenticated. With a
    `claude setup-token` (Max subscription) token nothing is billed per-token —
    usage counts against subscription limits. Read it as "equivalent API cost".
+8. **The Claude agent runs in a sandbox: git config is read-only.** With the
+   subprocess scrub (#835) the CLI runs the agent's shell inside bubblewrap and
+   masks `.git/config`, so `git push -u`, `git branch --set-upstream-to`,
+   `git remote add` and `git config` fail inside the agent session; plain
+   `git push origin HEAD:<branch>` and `gh pr create --head <branch>` work, and
+   the prompt says so. bubblewrap also leaves empty read-only placeholder files
+   (`.bashrc`, `.mcp.json`, `.vscode`, …) in the checkout.
+   `scripts/exclude-sandbox-placeholders.sh` lists them in `.git/info/exclude`,
+   so no `git add` stages them. Trade-off: a genuinely new, untracked root
+   `.gitmodules`, `.mcp.json` or shell rc file is hidden from `git add -A` as
+   well; stage it by name with `git add -f`.
 
 ## 1. Minimum stub
 

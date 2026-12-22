@@ -39,7 +39,7 @@ The installer lands the binary in the per-user `$HOME/.opencode/bin` and appends
 | Tool | Source |
 |---|---|
 | `claude` (Claude Code CLI) | Installed by `anthropics/claude-code-base-action` in the `implement` job, and by `scripts/install-claude-cli.sh` (native installer — requires `curl` + `sha256sum`) in the review and self-fix jobs |
-| `bwrap` + `socat` (recommended) | apt: `bubblewrap socat`. Needed for PID-namespace isolation of Claude agent subprocesses (#835). GitHub-hosted runners get them from `scripts/setup-subprocess-isolation.sh`; on a self-hosted runner without them, `Set up subprocess isolation` warns and the token scrub is env-only. Ubuntu 24.04 also needs `kernel.apparmor_restrict_unprivileged_userns=0` or bubblewrap's AppArmor profile — set by the runner provisioning, never by the pipeline |
+| `bwrap` + `socat` (recommended) | apt: `bubblewrap socat`. Needed for PID-namespace isolation of Claude agent subprocesses (#835). GitHub-hosted runners get them from `scripts/setup-subprocess-isolation.sh`; on a self-hosted runner without them, `Set up subprocess isolation` warns and the token scrub is env-only. Ubuntu 24.04 also needs `kernel.apparmor_restrict_unprivileged_userns=0` or bubblewrap's AppArmor profile — set by the runner provisioning, never by the pipeline. Inside that sandbox `.git/config` is read-only to the agent (no `git push -u`, `git config`, `git remote add`); the pipeline does not depend on them, and `scripts/exclude-sandbox-placeholders.sh` keeps bubblewrap's placeholder files out of every `git add` |
 
 ## Provisioning self-hosted runners
 

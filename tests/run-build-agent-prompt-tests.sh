@@ -94,6 +94,14 @@ assert_contains "$p" "The thing is broken"           "prompt carries the body"
 assert_contains "$p" "## Implementation Plan"        "prompt carries the inlined plan"
 assert_contains "$p" "Closes #42"                    "prompt still demands the closing reference"
 
+section "push without writing git config (#835)"
+
+# The Claude sandbox masks .git/config, so `git push -u` pushes and then fails
+# to record the upstream. The prompt names the form that works.
+assert_contains "$p" "git push origin HEAD:<branch>"  "prompt names the plain push form"
+assert_contains "$p" "--head <branch>"                "prompt names gh pr create --head"
+assert_contains "$p" "git config may be read-only"    "prompt says git config may be read-only"
+
 section "the contract now reaches the agent (#393)"
 
 assert_contains "$p" "TDD Required"                         "contract comment is included"
