@@ -4140,10 +4140,16 @@ assert_equals "$(printf '%s' "$wf_exec" | grep -c 'npm install -g' || true)" "0"
 assert_equals "$(printf '%s' "$wf_exec" | grep -c 'npm install' || true)" "0" \
   "no npm install of any shape survives on the AGENT=claude path"
 
-assert_equals "$(printf '%s' "$wf_exec" | grep -c 'install-claude-cli.sh' || true)" "2" \
+# Count call sites, not mentions: a step that runs a shared script always spells
+# it `.claude-pipeline/scripts/…`, while the workflow-level
+# REQUIRED_PIPELINE_SCRIPTS manifest (#323) lists the bare `scripts/…` path. Both
+# names appear there, so matching the bare name would read the declaration as a
+# third install — and bumping the expected count to 3 instead would let a real
+# third install site through.
+assert_equals "$(printf '%s' "$wf_exec" | grep -c '\.claude-pipeline/scripts/install-claude-cli\.sh' || true)" "2" \
   "both CLI installs go through the checksum-pinned native installer"
 
-assert_equals "$(printf '%s' "$wf_exec" | grep -c 'post-runner-block.sh' || true)" "2" \
+assert_equals "$(printf '%s' "$wf_exec" | grep -c '\.claude-pipeline/scripts/post-runner-block\.sh' || true)" "2" \
   "each install has a failure path that surfaces a toolchain block (#384)"
 
 section "check-issue-link — warn when the PR will not auto-close its issue (#303)"
