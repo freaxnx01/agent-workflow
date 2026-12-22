@@ -2479,6 +2479,18 @@ assert_contains "$out" 'iterations-used=2' "stops at iteration 2 (the approving 
 fix_calls="$(cat "$LOG")"; rm -f "$LOG"
 assert_equals "$(printf '%s\n' "$fix_calls" | grep -c .)" "2" "FIX_CMD invoked exactly twice"
 
+# #263: the gate uses the final review's unverifiable list, not the first one's.
+fix_log="$(mktemp)"
+out="$(loop_run "$fix_log" approve)"
+assert_contains "$out" 'unverifiable=[]' "no unverifiable in concerns → unverifiable=[] (#263)"
+OWED_CONCERNS="$(mktemp --suffix=.json)"
+printf '{"verdict":"request_changes","summary":"x","concerns":[],"unverifiable":[{"item":"playtest","reason":"manual gate"}]}' > "$OWED_CONCERNS"
+out="$(loop_run "$fix_log" approve env MAX_ITERATIONS=0 CONCERNS_FILE="$OWED_CONCERNS")"
+assert_contains "$out" 'unverifiable=[{"item":"playtest","reason":"manual gate"}]' "no iteration → first review's array forwarded (#263)"
+out="$(loop_run "$fix_log" approve env CONCERNS_FILE=/nonexistent.json)"
+assert_contains "$out" 'unverifiable=[]' "unreadable concerns file → unverifiable=[] (#263)"
+rm -f "$fix_log" "$OWED_CONCERNS"
+
 # Cap exhausted without approve
 LOG="$(mktemp)"
 out="$(loop_run "$LOG" 'request_changes,request_changes,request_changes')"

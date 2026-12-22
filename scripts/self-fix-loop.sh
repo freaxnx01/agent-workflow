@@ -71,6 +71,8 @@
 #                     iteration completed)
 #   iterations-used   integer, 0 if no iteration completed
 #   head-sha          final PR head SHA (unchanged if no iteration ran)
+#   unverifiable      one-line JSON array from the latest review's concerns
+#                     file (#263); [] when none
 #
 # Exit codes:
 #   0   always — verdict/iterations-used/head-sha carry the outcome
@@ -248,6 +250,14 @@ else
   done
 fi
 
+# #263: forward the latest review's unverifiable list so the gate labels on the
+# review that produced the final verdict, not on one that no longer describes
+# the head being promoted.
+unverifiable='[]'
+if [[ -n "${concerns_file:-}" && -r "$concerns_file" ]]; then
+  unverifiable="$(jq -c '.unverifiable // [] | if type == "array" then . else [] end' "$concerns_file" 2>/dev/null || printf '[]')"
+fi
+
 printf 'verdict=%s\n' "$verdict"
 printf 'iterations-used=%s\n' "$iterations_used"
 printf 'head-sha=%s\n' "$head_sha"
@@ -255,3 +265,4 @@ printf 'head-sha=%s\n' "$head_sha"
 emit_output verdict "$verdict"
 emit_output iterations-used "$iterations_used"
 emit_output head-sha "$head_sha"
+emit_output unverifiable "$unverifiable"
