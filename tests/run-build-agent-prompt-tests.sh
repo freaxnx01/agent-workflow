@@ -150,12 +150,18 @@ JSON
 printf 'issue view\t%s\n' "$tmp/planned.json" > "$tmp/map.tsv"
 assert_contains "$(build_out)" "has-plan=true"   "body with a plan → has-plan=true"
 
-# A plan heading quoted in a COMMENT must not count as enrichment.
+# A plan heading quoted in a COMMENT must not count as enrichment. The comment
+# is OWNER so it actually reaches the prompt: without an association the author
+# filter would drop it first, and has-plan=false would then be true only because
+# the quoted plan never got anywhere near the body -- the same vacuous pass as
+# the bare-issue case above, guarding nothing.
 cat > "$tmp/quoted.json" <<'JSON'
-{"title": "quoted", "body": "no plan here", "comments": [{"body": "## Implementation Plan\n\n### Task 1: nope"}]}
+{"title": "quoted", "body": "no plan here", "comments": [{"authorAssociation": "OWNER", "body": "## Implementation Plan\n\n### Task 1: nope"}]}
 JSON
 printf 'issue view\t%s\n' "$tmp/quoted.json" > "$tmp/map.tsv"
 assert_contains "$(build_out)" "has-plan=false"  "plan heading only in a comment → still false"
+assert_contains "$(cat "$tmp/prompt.md")" "### Task 1: nope" \
+  "the quoted plan does reach the prompt (so has-plan=false is not vacuous)"
 
 section "ISSUE_JSON seam — an injected payload skips the gh call (#253)"
 
@@ -237,7 +243,50 @@ chatter_stdout="$(env ISSUE_JSON='{"title":"T","body":"B","comments":[
   ]}' ISSUE_NUMBER=9 REPO=o/r PROMPT_FILE="$au_dir/chatter.md" bash "$SCRIPT" 2>&1)" || true
 assert_contains "$chatter_stdout" "dropped-untrusted=1" \
   "chatter DROP_RE removes anyway is not counted as a withheld comment"
+
+# Same argument for a bodiless comment: it would never have reached the prompt,
+# so withholding it costs the run nothing and must not read as "a human comment
+# was withheld". Only the second comment here is a real loss.
+empty_stdout="$(env ISSUE_JSON='{"title":"T","body":"B","comments":[
+    {"authorAssociation":"NONE","body":""},
+    {"authorAssociation":"NONE"},
+    {"authorAssociation":"NONE","body":"HUMAN-INJECT"}
+  ]}' ISSUE_NUMBER=9 REPO=o/r PROMPT_FILE="$au_dir/empty.md" bash "$SCRIPT" 2>&1)" || true
+assert_contains "$empty_stdout" "dropped-untrusted=1" \
+  "an untrusted comment with no body is not counted as a withheld comment"
 rm -rf "$au_dir"
+
+
+section "a withheld comment is surfaced where it is actionable (#468)"
+
+# The contract that keeps a run pushing its work IS a comment (#393). On a
+# consumer where the account posting it is trusted but not yet a collaborator,
+# this filter silently drops it — so the count cannot live only in a summary
+# line buried in the step log.
+sig_dir="$(mktemp -d)"
+sig_out="$sig_dir/out"; : > "$sig_out"
+sig_stdout="$(env ISSUE_JSON='{"title":"T","body":"B","comments":[
+    {"authorAssociation":"OWNER","body":"KEPT"},
+    {"authorAssociation":"CONTRIBUTOR","body":"WITHHELD"}
+  ]}' ISSUE_NUMBER=9 REPO=o/r PROMPT_FILE="$sig_dir/p.md" \
+  GITHUB_OUTPUT="$sig_out" bash "$SCRIPT" 2>&1)" || true
+
+assert_contains "$sig_stdout" "::warning::"          "a withheld comment raises a run annotation"
+assert_contains "$sig_stdout" "collaborator access"  "the annotation says how to fix it"
+assert_contains "$(cat "$sig_out")" "dropped-untrusted=1" \
+  "the withheld count is written to GITHUB_OUTPUT"
+
+# Nothing withheld is the normal case; an annotation on every run would train
+# the reader to ignore the one that matters.
+: > "$sig_out"
+quiet_stdout="$(env ISSUE_JSON='{"title":"T","body":"B","comments":[
+    {"authorAssociation":"OWNER","body":"KEPT"}
+  ]}' ISSUE_NUMBER=9 REPO=o/r PROMPT_FILE="$sig_dir/q.md" \
+  GITHUB_OUTPUT="$sig_out" bash "$SCRIPT" 2>&1)" || true
+assert_not_contains "$quiet_stdout" "::warning::"    "nothing withheld → no annotation"
+assert_contains "$(cat "$sig_out")" "dropped-untrusted=0" \
+  "the output is emitted even when nothing was withheld"
+rm -rf "$sig_dir"
 
 
 section "the azdo call sites declare the forge (#468)"

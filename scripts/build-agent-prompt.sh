@@ -40,6 +40,11 @@
 #                           Plan" heading. /ai-stats correlates enrichment with
 #                           whether a run ships, so it is derived here, from the
 #                           same body the prompt is built from.
+#   dropped-untrusted=<n> — how many human comments the author filter withheld
+#                           (#468). Nonzero also raises a ::warning:: on the
+#                           run: the implementation contract is a comment, so a
+#                           trusted commenter who is not yet a collaborator
+#                           costs the run that contract and reproduces #393.
 #
 # Exit codes:
 #   0  prompt written
@@ -116,8 +121,15 @@ filter_authors=true
 # meaningful. Counted the other way round it tallies the pipeline's own chatter,
 # which DROP_RE removes anyway, so a nonzero count becomes the normal case and
 # buries the one thing it exists to report: a human comment was withheld.
+#
+# The empty-body select belongs here, ahead of the counter, for the same reason.
+# A comment with no body carries no instruction and would never have reached the
+# prompt, so withholding it costs the run nothing -- counting it would inflate a
+# number whose whole meaning is "something the agent needed was withheld".
 human_comments="$(printf '%s' "$issue_json" | jq -c --arg re "$DROP_RE" '
-    (.comments // []) | map(select(((.body // "") | test($re)) | not))
+    (.comments // [])
+    | map(select((.body // "") != ""))
+    | map(select((.body | test($re)) | not))
   ')"
 trusted_comments="$(printf '%s' "$human_comments" | jq -c --argjson filter "$filter_authors" '
     if $filter
@@ -126,12 +138,9 @@ trusted_comments="$(printf '%s' "$human_comments" | jq -c --argjson filter "$fil
   ')"
 dropped_untrusted=$(( $(jq 'length' <<<"$human_comments") - $(jq 'length' <<<"$trusted_comments") ))
 
-comments="$(printf '%s' "$trusted_comments" \
-  | jq -r '
-      map(.body // "")
-      | map(select(. != ""))
-      | join("\n\n---\n\n")
-    ')"
+# Every surviving comment already has a non-empty body: the select above is
+# what the counter is measured against, so it cannot be repeated here.
+comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\n\n")')"
 
 {
   printf '# Issue #%s\n\n# %s\n\n%s\n\n' "$ISSUE_NUMBER" "$title" "$body"
@@ -198,7 +207,22 @@ fi
 
 printf 'prompt written to %s (%s bytes, has-plan=%s, dropped-untrusted=%s)\n' \
   "$PROMPT_FILE" "$(wc -c < "$PROMPT_FILE" | tr -d ' ')" "$has_plan" "$dropped_untrusted"
+
+# A withheld comment is #393 coming back: the implementation contract IS a
+# comment, so on a consumer where the account that posts it is trusted but not
+# yet a collaborator (the B1 -> (c) grant, which nothing here can verify), the
+# run loses the contract. Buried in a summary line that is one of hundreds in a
+# step log, that failure is invisible until the budget is gone. An annotation
+# surfaces on the run itself, where it is actionable.
+if (( dropped_untrusted > 0 )); then
+  printf '::warning::%s issue comment(s) withheld from the agent prompt: author is not OWNER, MEMBER or COLLABORATOR (#468). If one was the implementation contract, grant that account collaborator access on this repo.\n' \
+    "$dropped_untrusted"
+fi
+
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  printf 'prompt-file=%s\n' "$PROMPT_FILE" >> "$GITHUB_OUTPUT"
-  printf 'has-plan=%s\n' "$has_plan" >> "$GITHUB_OUTPUT"
+  {
+    printf 'prompt-file=%s\n' "$PROMPT_FILE"
+    printf 'has-plan=%s\n' "$has_plan"
+    printf 'dropped-untrusted=%s\n' "$dropped_untrusted"
+  } >> "$GITHUB_OUTPUT"
 fi

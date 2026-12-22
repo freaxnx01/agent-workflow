@@ -70,7 +70,14 @@ Two hardening gaps in the implement pipeline matter on public consumer repos:
 - The pattern-based chatter drop stays, applied **before** the author filter.
   Either order yields the same prompt — the two are independent selects — but
   only this one lets the dropped-comment counter below mean "a human comment was
-  withheld" rather than "the pipeline posted its usual chatter".
+  withheld" rather than "the pipeline posted its usual chatter". The empty-body
+  drop is applied before the counter for the same reason: a bodiless comment
+  would never have reached the prompt, so withholding it costs nothing.
+- The counter is reported three ways, because the B1 → (c) grant is a manual
+  step this code cannot gate on: the stdout summary line, a `::warning::`
+  annotation when it is nonzero, and a `dropped-untrusted=` step output
+  alongside `prompt-file` and `has-plan`. A count that only reaches the step log
+  is a count nobody reads until the budget is gone.
 - Fixture tests cover:
   - outside contributor (`CONTRIBUTOR`)
   - first-time contributor (`FIRST_TIME_CONTRIBUTOR`)
@@ -78,6 +85,8 @@ Two hardening gaps in the implement pipeline matter on public consumer repos:
   - a missing association
   - the OWNER-posted implementation contract
   - untrusted chatter that `DROP_RE` removes anyway (not counted as withheld)
+  - an untrusted comment with no body (not counted as withheld)
+  - the annotation and the step output, present when nonzero and absent at zero
   - the azdo pass-through
 
   Pipeline chatter in the fixtures carries the `OWNER` association, because that
@@ -85,10 +94,18 @@ Two hardening gaps in the implement pipeline matter on public consumer repos:
   would use (`scripts/autopilot.sh:440`). Marking it untrusted instead would let
   the author filter satisfy the `DROP_RE` assertions and leave those regex
   alternatives uncovered.
-- `PROMPT_FORGE=azdo`, not forge detection, is what exempts a call from the
-  filter. A test asserts every `build-agent-prompt.sh` call site in
-  `implement-azdo.sh` passes it, so a new azdo call path cannot silently fail
-  closed on comments that carry no association.
+- `PROMPT_FORGE=azdo`, not forge detection inside `build-agent-prompt.sh`, is
+  what exempts a call from the filter — but every producer of an
+  association-less payload must set it, or the two signals diverge. There are
+  two producers, and each is pinned by a test:
+  - `implement-azdo.sh`, which passes `PROMPT_FORGE=azdo` explicitly. A test
+    asserts every `build-agent-prompt.sh` call site in it does.
+  - `scripts/lib/forge.sh`'s azdo branch, reached via `export-issue-context.sh`.
+    Its consumer (`agent-implement.yml`) supplies no `PROMPT_FORGE`, so
+    `forge_export_issue` now exports `ISSUE_FORGE` and `export-issue-context.sh`
+    writes it to `$GITHUB_ENV` as `PROMPT_FORGE`. The label therefore comes from
+    the same `detect_forge` call that shaped the comments, and cannot disagree
+    with them. A test asserts it is written and matches the detected forge.
 
 ### C. opencode secret isolation (open: ⛔ C1)
 
@@ -123,7 +140,9 @@ azdo (#591). That is a new runtime boundary on the GitHub path.
 
   **Consequence, and the grant must happen before this ships:** on any repo where
   the second account is not a collaborator, its comments are dropped from the
-  prompt — silently, apart from the `dropped-untrusted=` count in the step log.
+  prompt. Nothing in the code can verify the grant was made, so the drop is
+  reported rather than gated: a `::warning::` annotation on the run and a
+  `dropped-untrusted=` step output, not only the step-log summary line.
 - **⛔ C1 — how opencode authenticates without exposing the key to its shell
   tool.** This touches credential delivery on 72 public consumers, with no
   verified mechanism. Possible directions:
@@ -159,8 +178,10 @@ azdo (#591). That is a new runtime boundary on the GitHub path.
   green.
 - Consumers with collaborators who comment without collaborator access (e.g. the
   owner's second account, until the B1 → (c) grant is made) lose those comments
-  from the prompt silently. The step log prints a count of the dropped comments —
-  which is why that count must not also tally pipeline chatter.
+  from the prompt. A `::warning::` on the run, the step-log summary line and the
+  `dropped-untrusted=` output all carry the count — which is why that count must
+  tally neither pipeline chatter nor bodiless comments: an annotation that fires
+  on every run is an annotation nobody reads.
 - The SDK path's scrub behaviour (whether `ANTHROPIC_API_KEY` is removed from the
   Bash tool env) depends on the SDK version in
   `scripts/sdk-runner/package-lock.json`. It is a sandbox verification item, not a
