@@ -93,10 +93,11 @@ fence() {
 #
 #   1 (none)  2 parked  3 🧊 parked  4 unparked
 #   5 parked-later  6 roadmap  7 🗺️ roadmap  8 not parked  9 -parked
+#   10 !parked  11 ¬parked
 #
 # 3 and 7 are the bug. 4, 5 and 8 are the lookalikes that must stay out of the
 # parked/roadmap buckets — 8 especially, since a `\S+ ` prefix would swallow it.
-# 9 pins the matcher's deliberate breadth: the prefix token is "any run of
+# 9-11 pin the matcher's deliberate breadth: the prefix token is "any run of
 # non-space, non-alphanumeric characters" so that no emoji has to be enumerated,
 # which also means a punctuation-prefixed name counts as parked. See the design
 # doc — it is accepted by design, not an oversight.
@@ -109,7 +110,9 @@ LABELS_JSON='[
   {"number": 6, "labels": ["roadmap"]},
   {"number": 7, "labels": ["🗺️ roadmap"]},
   {"number": 8, "labels": ["not parked"]},
-  {"number": 9, "labels": ["-parked"]}
+  {"number": 9, "labels": ["-parked"]},
+  {"number": 10, "labels": ["!parked"]},
+  {"number": 11, "labels": ["¬parked"]}
 ]'
 
 FIX_ISSUES_GH="$WORK/issues-gh.json"
@@ -122,7 +125,7 @@ printf '%s' "$LABELS_JSON" | jq '[.[] | {
   title: "issue \(.number)",
   labels: [.labels[] | {name: .}],
   milestone: {title: "backlog", dueOn: null},
-  createdAt: "2026-01-0\(.number)T00:00:00Z",
+  createdAt: "2026-01-\(100 + .number | tostring | .[1:])T00:00:00Z",
   body: "body of \(.number)"}]' > "$FIX_ISSUES_GH"
 
 # GraphQL shape: labels are .labels.nodes[].name, and /issues, /queue, /parked
@@ -132,7 +135,7 @@ printf '%s' "$LABELS_JSON" | jq '{data: {repository: {issues: {
   nodes: [.[] | {
     number,
     title: "issue \(.number)",
-    createdAt: "2026-01-0\(.number)T00:00:00Z",
+    createdAt: "2026-01-\(100 + .number | tostring | .[1:])T00:00:00Z",
     author: {login: "alice"},
     body: "body of \(.number)",
     labels: {nodes: [.labels[] | {name: .}]},
@@ -148,11 +151,11 @@ printf '%s' "$LABELS_JSON" | jq '[.[] | {
   title: "issue \(.number)",
   labels: [.labels[] | {name: .}],
   milestone: {title: "backlog", due_on: null},
-  created_at: "2026-01-0\(.number)T00:00:00Z",
+  created_at: "2026-01-\(100 + .number | tostring | .[1:])T00:00:00Z",
   user: {login: "alice"},
   body: "body of \(.number)"}]' > "$FIX_ISSUES_FJ"
 
-printf '%s\n' '[{"number": 1, "title": "backlog", "due_on": null, "open_issues": 9}]' > "$WORK/ms.json"
+printf '%s\n' '[{"number": 1, "title": "backlog", "due_on": null, "open_issues": 11}]' > "$WORK/ms.json"
 printf '%s\n' '[]' > "$WORK/empty.json"
 
 # Single-issue fixtures for the write paths. Each carries a milestone so the
@@ -280,11 +283,11 @@ fj_listing "/milestone triage — Forgejo" 1,4,5,8 \
 
 # --- the two bucket commands include both spellings -------------------------
 #
-# 9 (`-parked`) is in the parked bucket on purpose — see the fixture table.
+# 9-11 (`-parked`, `!parked`, `¬parked`) are in the parked bucket on purpose — see the fixture table.
 
-gh_listing "/parked list — GitHub" 2,3,9 numbers \
+gh_listing "/parked list — GitHub" 2,3,9,10,11 numbers \
   "$(blocks "$CMDS/parked.md" GitHub list)"
-fj_listing "/parked list — Forgejo" 2,3,9 \
+fj_listing "/parked list — Forgejo" 2,3,9,10,11 \
   "$(blocks "$CMDS/parked.md" Forgejo list 1 | wipstate)"
 gh_listing "/roadmap list — GitHub" 6,7 numbers \
   "$(blocks "$CMDS/roadmap.md" GitHub list)"

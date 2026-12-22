@@ -51,7 +51,7 @@ one issue in the parked bucket instead of the backlog; the cost of enumerating
 emoji is a matcher that silently misses the next repo's spelling. No repo is
 known to use a punctuation-prefixed negation label, and `x-parked` (a letter
 first) still correctly does not match. `tests/run-parked-label-spelling-tests.sh`
-pins the boundary with a `-parked` fixture.
+pins the boundary with `-parked`, `!parked` and `¬parked` fixtures.
 
 ## Read paths (filters)
 
@@ -102,7 +102,7 @@ A new Layer-1 test, `tests/run-parked-label-spelling-tests.sh`, modelled on
 fences, runs them against fixtures with `gh`/`tea` stubs that apply the
 command's `--jq` through the real jq, and asserts which issue numbers survive.
 Fixture labels: none, `parked`, `🧊 parked`, `unparked`, `parked-later`,
-`roadmap`, `🗺️ roadmap`, `not parked`, `-parked`. Write paths assert the exact
+`roadmap`, `🗺️ roadmap`, `not parked`, `-parked`, `!parked`, `¬parked`. Write paths assert the exact
 `--remove-label` / `--remove-labels` argument logged by the stub, which logs one
 bracket per argument (`gh [issue] [edit] [42] [--remove-label] [🧊 parked]`) so
 that a word-split emoji label is distinguishable from a correctly quoted one.
@@ -118,7 +118,7 @@ that a word-split emoji label is distinguishable from a correctly quoted one.
       (`🧊 parked` or `parked`), on GitHub and Forgejo; `/roadmap promote` likewise
       for roadmap.
 - [ ] `unparked`, `parked-later` and `not parked` are not treated as parked in any
-      of the above; `-parked` is (any non-alphanumeric prefix is accepted by design).
+      of the above; `-parked`, `!parked` and `¬parked` are (any non-alphanumeric prefix is accepted by design).
 - [ ] Azure DevOps sections are unchanged.
 - [ ] `tests/run-parked-label-spelling-tests.sh` passes, `tests/run-backlog-milestone-tests.sh`
       still passes, and `just lint` is clean.
