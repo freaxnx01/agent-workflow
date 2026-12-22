@@ -16,7 +16,7 @@
 # Output (stdout two lines; the same keys to GITHUB_OUTPUT when set):
 #   class=success | out_of_credits | claude_billing | model_not_found |
 #         permission_rejected | rate_limit | api_auth | transient |
-#         task_failure | agent_timeout | bug
+#         task_failure | agent_timeout | token_expired | bug
 #   pause=true | false   — true exactly for a pause class
 #                          (scripts/lib/pause-reasons.sh), so a caller does not
 #                          hard-code the pause list (#797)
@@ -47,6 +47,9 @@
 #                    a tool-calls step (#558) — retry with exponential backoff
 #   - task_failure → max-turns or similar Claude-side failure — at most one retry
 #   - agent_timeout → no retry: the agent step hit its wall-clock cap (#567)
+#   - token_expired → the pipeline App token expired mid-run and the agent
+#                    stopped at the refused push (#974) — one retry, because
+#                    the redispatch mints a fresh token
 #   - bug          → unclassified is_error=true — no retry, ping operator
 #
 # Exit codes:
@@ -169,6 +172,14 @@ elif [[ "$subtype" == "error_agent_timeout" ]]; then
   # retry is a second full-length run that starts from the issue, while the
   # first run's work already sits on the PR.
   class=agent_timeout
+elif [[ "$subtype" == "error_token_expired" ]]; then
+  # The pipeline App token expired mid-run and the agent stopped at the refused
+  # push instead of hunting for another credential (#974). The run itself ends
+  # cleanly, so the subtype is detect-token-expiry.sh's work — this branch only
+  # has to agree with it. Retried, unlike the operator-intervention classes: the
+  # credential is the pipeline's own and a redispatch mints a fresh one, so one
+  # more run is the whole fix available until #974 Part B keeps the token alive.
+  class=token_expired
 elif provider_refused_payment && ! budget_confirms_refusal; then
   # The provider refused its own call, but the budget does not confirm it.
   # Matched BEFORE rate_limit and api_auth, which would otherwise claim these

@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+#
+# detect-token-expiry.sh — implement_gate's "Detect a pipeline-token expiry"
+# step (#974).
+#
+# The pipeline App token minted at job start lives one hour; an agent step may
+# run longer. Past the expiry `git push` and `gh` fail with 401, and the prompt
+# (build-agent-prompt.sh) tells the agent to STOP there rather than go looking
+# for another credential. Stopping is the right thing to do and it is also the
+# problem: the run then ends cleanly — `is_error:false`, `subtype:"success"` —
+# so classify-failure.sh buckets it as a success, "Plan retry" is skipped, and
+# the gate looks up the half-finished draft PR and hands it to review and
+# auto-merge as finished work.
+#
+# This script is what tells the two apart. The agent announces the stop with a
+# marker as the FIRST line of its closing message; on a match the result is
+# relabelled `error_token_expired` + `is_error:true`, which is the shape every
+# consumer downstream already reads as a failed run.
+#
+# The marker is agent-authored text, so it is deliberately never evidence for
+# anything expensive: this class pauses nothing and escalates nothing, and the
+# worst a forged or echoed marker can do is fail its own run and spend one
+# retry. The first-line anchor is what keeps a run that merely *mentions* the
+# marker — an agent editing this repo's own prompt, say — from tripping it.
+#
+# The literal is duplicated in build-agent-prompt.sh, which has to print it to
+# the agent; tests/run-build-agent-prompt-tests.sh pins the two together.
+#
+# Required environment variables:
+#   RESULT_FILE  Path to result.json from the agent run.
+#
+# Output (stdout, and $GITHUB_OUTPUT when set):
+#   token-expired=true|false
+#
+# Exit codes:
+#   0   decided (RESULT_FILE rewritten when true)
+#   2   RESULT_FILE unset
+#   64  RESULT_FILE unreadable
+#   65  RESULT_FILE not valid JSON
+set -euo pipefail
+IFS=$'\n\t'
+
+MARKER='PIPELINE-TOKEN-EXPIRED'
+
+if [[ -z "${RESULT_FILE:-}" ]]; then
+  printf 'error: RESULT_FILE must be set\n' >&2
+  exit 2
+fi
+[[ -r "$RESULT_FILE" ]] || { printf 'error: RESULT_FILE not readable: %s\n' "$RESULT_FILE" >&2; exit 64; }
+jq -e . "$RESULT_FILE" >/dev/null 2>&1 || { printf 'error: RESULT_FILE not valid JSON\n' >&2; exit 65; }
+
+emit() {
+  printf 'token-expired=%s\n' "$1"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then printf 'token-expired=%s\n' "$1" >> "$GITHUB_OUTPUT"; fi
+}
+
+is_error="$(jq -r '.is_error // false' "$RESULT_FILE")"
+subtype="$(jq -r '.subtype // ""' "$RESULT_FILE")"
+
+# A run that already reports a failure keeps the subtype it came with: that one
+# names the cause the CLI itself saw, and classify-failure.sh has branches that
+# depend on it (error_max_turns, error_agent_timeout, error_permission_rejected).
+if [[ "$is_error" == "true" || "$subtype" == error_* ]]; then
+  emit false
+  exit 0
+fi
+
+# First line only, and no pipe into an early-exiting reader (#660). The optional
+# backticks and asterisks absorb the emphasis an agent tends to add around a
+# literal it was told to print verbatim.
+first_line="$(jq -r '.result // ""' "$RESULT_FILE")"
+first_line="${first_line%%$'\n'*}"
+if [[ ! "$first_line" =~ ^[[:space:]]*[\`*_]*${MARKER}[\`*_]*[[:space:]]*$ ]]; then
+  emit false
+  exit 0
+fi
+
+# Patched in place rather than rewritten from scratch (unlike
+# detect-agent-timeout.sh, whose run left no result at all): this run did real
+# turns and spent real money, and post-run-report.sh and check-attempt-cap.sh
+# both read those numbers. The agent's own text is kept — it names the command
+# that failed, which is what the operator needs.
+tmp="$(mktemp)"
+trap 'rm -f "$tmp"' EXIT
+jq '.is_error = true | .subtype = "error_token_expired"' "$RESULT_FILE" > "$tmp"
+mv "$tmp" "$RESULT_FILE"
+printf '::warning title=Pipeline token expired::the agent stopped at an expired pipeline token; redispatching mints a fresh one\n'
+emit true

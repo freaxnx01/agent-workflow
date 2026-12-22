@@ -3971,6 +3971,13 @@ assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_ti
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
+# #974: the agent stops at an expired pipeline token, so the run ends cleanly
+# and detect-token-expiry.sh relabels it. Its own class, and a retrying one:
+# the redispatch mints a fresh token, which api_auth's operator fix does not.
+out="$(RESULT_FILE="$FIXTURES/result-token-expired.json"      bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=token_expired' "token-expired fixture → token_expired"
+assert_contains "$out" 'pause=false'         "token-expired fixture → not a pause class"
+
 # OpenCode-flavored result fixtures (canonical shape, post-adapter)
 out="$(RESULT_FILE="$FIXTURES/result-opencode-success.json"      bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=success'      "result-opencode-success.json → success"
@@ -5859,6 +5866,26 @@ timeout567="$(first_line "$gate535" 'id: agent_timeout')"
 classify567="$(first_line "$gate535" 'id: classify_failure')"
 assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
   "implement_gate: result, then agent_timeout, then classify_failure"
+
+section "pipeline-token expiry wiring (#974)"
+
+# The agent stops at an expired token, which ends the run CLEANLY — so without
+# this step the classifier reads a success, no retry is planned, and the gate
+# hands a half-finished draft PR to review and auto-merge. The detector only
+# works where it sits: after the import that writes the result, and before the
+# classifier and the outputs step that read it. A reordering keeps every
+# assertion above green and silently restores the bug.
+{
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-token-expiry.sh' \
+  "the gate runs the token-expiry detector"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$gate535" 'RESULT_FILE: ${{ steps.result.outputs.result-file }}' \
+  "the detector gets the imported result through env"
+expiry974="$(first_line "$gate535" 'id: token_expiry')"
+outputs974="$(first_line "$gate535" 'id: outputs$')"
+assert_equals "$(( expiry974 > timeout567 && expiry974 < classify567 && classify567 < outputs974 ? 1 : 0 ))" "1" \
+  "implement_gate: agent_timeout, then token_expiry, then classify_failure, then outputs"
+}
 
 section "azdo enrichment write-back — the command sections match the library"
 

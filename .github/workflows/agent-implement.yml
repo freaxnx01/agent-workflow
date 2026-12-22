@@ -391,7 +391,7 @@ on:
         description: Number of conversation turns the run took.
         value: ${{ jobs.implement_gate.outputs.num-turns }}
       failure-class:
-        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | claude_billing | model_not_found | permission_rejected | rate_limit | api_auth | transient | agent_timeout | task_failure | bug).'
+        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | claude_billing | model_not_found | permission_rejected | rate_limit | api_auth | transient | agent_timeout | token_expired | task_failure | bug).'
         value: ${{ jobs.implement_gate.outputs.failure-class }}
       retry-decision:
         description: '"retry" or "stop" from retry-dispatch.sh. Empty when class=success (retry-dispatch is skipped).'
@@ -1495,6 +1495,21 @@ jobs:
           AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}
           AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}
         run: bash .claude-pipeline/scripts/detect-agent-timeout.sh
+
+      - name: Detect a pipeline-token expiry
+        # #974: the App token lives one hour and the agent step may run longer.
+        # The prompt tells the agent to stop at the first 401 rather than hunt
+        # for another credential, which ends the run CLEANLY — so without this
+        # step the classifier reads a success, no retry is planned, and the PR
+        # lookup below hands a half-finished draft to review and auto-merge.
+        # Keyed on the marker the prompt asks for; on a match the result is
+        # relabelled error_token_expired, the shape everything downstream
+        # already reads as a failed run.
+        id: token_expiry
+        if: always() && steps.result.outputs.result-file != ''
+        env:
+          RESULT_FILE: ${{ steps.result.outputs.result-file }}
+        run: bash .claude-pipeline/scripts/detect-token-expiry.sh
 
       - name: Classify failure
         id: classify_failure
