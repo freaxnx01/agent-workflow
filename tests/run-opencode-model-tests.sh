@@ -87,8 +87,12 @@ run_capture_ec() {
 }
 
 MODEL_CONFIG="$ROOT/scripts/opencode-model-config.sh"
+PERM_CONFIG="$ROOT/scripts/opencode-permission-config.sh"
 OPENCODE_FIX="$ROOT/scripts/lib/agent-cmd-opencode-fix.sh"
-WANT_CONFIG='{"provider":{"openrouter":{"models":{"z-ai/glm-5.3":{}}}}}'
+# #525: the model config now also carries the headless permission block, so
+# every opencode run the pipeline starts resolves opencode's `ask` actions.
+WANT_PERMISSIONS='{"doom_loop":"allow","external_directory":"allow","read":{"*.env":"deny","*.env.*":"deny","*.env.example":"allow"},"question":"deny"}'
+WANT_CONFIG='{"provider":{"openrouter":{"models":{"z-ai/glm-5.3":{}}}},"permission":'"$WANT_PERMISSIONS"'}'
 
 section "opencode-model-config — the injected provider/model entry (#518)"
 
@@ -105,6 +109,123 @@ assert_equals "$(printf '%s' "$out" | jq -r '.provider.openrouter.models | keys[
 
 ec="$(run_capture_ec env MODEL= bash "$MODEL_CONFIG")"
 assert_equals "$ec" "2" "empty MODEL → exit 2"
+
+section "opencode permissions — no ask survives in a headless run (#525)"
+
+# opencode resolves a tool call against the rules from `merge(defaults,
+# agent overrides, userConfig)`, flattened in key order and resolved with
+# `findLast`. An action of `ask` has nobody to answer it in a pipeline run: the
+# ask counts as rejected, PermissionRejectedError sets `blocked`, and the
+# session ends. So the assertion that matters is not "the JSON has the keys we
+# wrote" but "the EFFECTIVE action for every known ask is no longer ask".
+#
+# The evaluator below mirrors opencode 1.15.13's own logic. The defaults it
+# evaluates against are measured from the pinned binary — see the spec for the
+# `strings` commands that re-extract them.
+# shellcheck disable=SC2016  # the `${...}` is the pinned line's own text being
+# matched, not an expansion this test wants — single quotes are the point.
+OPENCODE_VERSION="$(sed -n 's/^OPENCODE_VERSION="${OPENCODE_VERSION:-\([^}"]*\)}"$/\1/p' \
+                    "$ROOT/scripts/ensure-toolchain.sh" | head -1)"
+# Its own directory, not alongside the stream fixtures: this is a config-shape
+# fixture, and run-gate-evidence-tests.sh feeds every tests/fixtures/opencode-*.json
+# to the adapter as an opencode event stream.
+DEFAULTS_FIXTURE="$FIXTURES/opencode-permissions/defaults-$OPENCODE_VERSION.json"
+if [[ -r "$DEFAULTS_FIXTURE" ]]; then
+  pass "defaults fixture matches the pinned opencode ($OPENCODE_VERSION)"
+else
+  fail "defaults fixture matches the pinned opencode ($OPENCODE_VERSION)" \
+    "no $DEFAULTS_FIXTURE — re-extract opencode's defaults for the new pin"
+fi
+
+# resolve <rulesets-json-array> <permission> <pattern> → the effective action.
+#
+#   fromConfig: a string value is one rule with pattern "*"; an object value is
+#               one rule per entry, in key order.
+#   evaluation: findLast over the concatenated rules where the rule's own
+#               permission glob matches the permission AND its pattern glob
+#               matches the pattern. No match → "ask".
+resolve() {
+  printf '%s' "$1" | jq -r --arg perm "$2" --arg pat "$3" '
+    # A glob is matched as an anchored regex: `*` is the only wildcard, every
+    # regex metacharacter is escaped.
+    def glob_re:
+      "^" + (gsub("(?<c>[.+?^${}()|\\[\\]\\\\])"; "\\" + .c) | gsub("\\*"; ".*")) + "$";
+    [ .[]
+      | to_entries[] as $e
+      | if ($e.value | type) == "string"
+        then {permission: $e.key, pattern: "*", action: $e.value}
+        else ($e.value | to_entries[] | {permission: $e.key, pattern: .key, action: .value})
+        end ]
+    | map(select(. as $rule
+                 | ($perm | test($rule.permission | glob_re))
+                 and ($pat | test($rule.pattern | glob_re))))
+    | (last | .action) // "ask"'
+}
+
+if [[ -r "$DEFAULTS_FIXTURE" ]]; then
+  DEFAULTS="$(cat "$DEFAULTS_FIXTURE")"
+  # Baseline: with opencode's own defaults, a repeated read IS an ask. This is
+  # what killed game-rhyflitzer#249, and it keeps the evaluator honest — a test
+  # that cannot report `ask` proves nothing about the fix.
+  assert_equals "$(resolve "$DEFAULTS" doom_loop read)" "ask" \
+    "defaults alone → doom_loop resolves to ask (the #525 failure)"
+  assert_equals "$(resolve "$DEFAULTS" external_directory /tmp/x)" "ask" \
+    "defaults alone → external_directory /tmp resolves to ask (game-rhyflitzer#226)"
+
+  # The injected block merges last, exactly as opencode merges userConfig last.
+  EFFECTIVE="$(printf '%s' "$DEFAULTS" | jq -c --argjson p "$WANT_PERMISSIONS" '. + [$p]')"
+
+  while IFS=' ' read -r perm pat; do
+    [[ -n "$perm" ]] || continue
+    got="$(resolve "$EFFECTIVE" "$perm" "$pat")"
+    if [[ "$got" != "ask" ]]; then
+      pass "injected block → $perm '$pat' is $got, not ask"
+    else
+      fail "injected block → $perm '$pat' is not ask" "still resolves to ask"
+    fi
+  done <<'PROBES'
+doom_loop read
+external_directory /tmp/x
+external_directory /home/runner/work/_temp/x
+read repo/.env
+read repo/.env.local
+read repo/.env.example
+read src/main.sh
+question *
+PROBES
+
+  # The exact actions, not just "not ask": `.env` must stay unreadable and
+  # `.env.example` readable, which only holds because `*.env.example` is the
+  # last key in the `read` object.
+  assert_equals "$(resolve "$EFFECTIVE" read repo/.env)" "deny" \
+    "injected block → reading .env is denied, not sent to the provider"
+  assert_equals "$(resolve "$EFFECTIVE" read repo/.env.local)" "deny" \
+    "injected block → reading .env.local is denied"
+  assert_equals "$(resolve "$EFFECTIVE" read repo/.env.example)" "allow" \
+    "injected block → .env.example stays readable despite matching *.env.*"
+  assert_equals "$(resolve "$EFFECTIVE" read src/main.sh)" "allow" \
+    "injected block → an ordinary file stays readable"
+  assert_equals "$(resolve "$EFFECTIVE" question '*')" "deny" \
+    "injected block → a question is denied (nobody can answer it headless)"
+  assert_equals "$(resolve "$EFFECTIVE" doom_loop read)" "allow" \
+    "injected block → a repeated read is allowed"
+  assert_equals "$(resolve "$EFFECTIVE" external_directory /tmp/x)" "allow" \
+    "injected block → reading back a /tmp helper is allowed"
+fi
+
+perm_out="$(bash "$PERM_CONFIG")"
+assert_equals "$perm_out" "{\"permission\":$WANT_PERMISSIONS}" \
+  "opencode-permission-config → the permission block alone"
+assert_equals "$(run_capture_ec bash "$PERM_CONFIG")" "0" \
+  "opencode-permission-config → exit 0 with no environment"
+
+# The issue's own acceptance check: no `ask` string anywhere in the generated
+# configs, whatever the key order.
+for label_and_json in "model config:$(MODEL=z-ai/glm-5.3 bash "$MODEL_CONFIG")" \
+                      "permission config:$perm_out"; do
+  assert_equals "$(printf '%s' "${label_and_json#*:}" | jq -c '[.. | strings] | index("ask")')" "null" \
+    "${label_and_json%%:*} contains no \"ask\" action"
+done
 
 section "agent-cmd-opencode-fix — injects the model entry (#518)"
 
@@ -123,8 +244,11 @@ assert_equals "$(opencode_fix_env 'z-ai/glm-5.3')" "$WANT_CONFIG" \
   "self-fix with a model → opencode started with the injected entry"
 assert_equals "$(opencode_fix_env 'openrouter/z-ai/glm-5.3')" "$WANT_CONFIG" \
   "self-fix with a prefixed model → same entry"
-assert_equals "$(opencode_fix_env '')" "" \
-  "self-fix without a model → nothing injected"
+# #525: a self-fix run with no MODEL used to get no config at all, which left
+# opencode on its own defaults — and an `ask` there ends the run. Intended
+# behaviour change: the permissions are injected either way.
+assert_equals "$(opencode_fix_env '')" "$(bash "$PERM_CONFIG")" \
+  "self-fix without a model → permissions still injected (#525)"
 
 section "check-opencode-model — OpenRouter model-list preflight (#518)"
 
@@ -312,6 +436,71 @@ cap="$(ISSUE_COMMENTS_JSON="$(jq -nc --arg b "$comment" '[{body:$b}]')" \
 assert_contains "$cap" 'attempt=1' "a model_not_found report does not consume an attempt"
 assert_contains "$cap" 'non-starts=1' "it is counted as a non-start"
 assert_contains "$cap" 'proceed=true' "and the next dispatch proceeds"
+
+section "permission_rejected is not an attempt (#525)"
+
+# The run DID turns and DID spend money (2 turns, $0.006 in the issue's own
+# case), so #518's "0 turns AND $0.00" non-start rule does not cover it. It is
+# still not evidence about the plan: the agent was stopped by a pipeline config
+# gap, not by the work. check-attempt-cap.sh therefore keys on the Outcome line.
+perm_report="$(RENDER_ONLY=1 RESULT_FILE="$FIXTURES/result-opencode-permission-rejected.json" \
+               ISSUE_NUMBER=42 WORKFLOW_RUN_URL=https://example/run/test \
+               FAILURE_CLASS=permission_rejected MODEL=z-ai/glm-5.3 AGENT=opencode \
+               bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$perm_report" ':x: failed: permission_rejected' "report names the class as the outcome"
+assert_contains "$perm_report" 'LABELS: ai:failed' "report stamps ai:failed"
+assert_contains "$perm_report" 'opencode-output.log' "report points at the raw log that holds the asking line"
+assert_contains "$perm_report" 'scripts/lib/opencode-permissions.sh' "report names the config to extend"
+assert_contains "$perm_report" 'The run does not count as an attempt.' "report says it costs no attempt"
+
+perm_comment="${perm_report%%$'\n---\nLABELS:'*}"
+# cap_for <n copies of the report> → check-attempt-cap.sh's stdout
+cap_for() {
+  local bodies
+  bodies="$(jq -nc --arg b "$perm_comment" --argjson n "$1" '[range($n) | {body: $b}]')"
+  ISSUE_COMMENTS_JSON="$bodies" ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+    bash "$ROOT/scripts/check-attempt-cap.sh"
+}
+
+cap="$(cap_for 1)"
+assert_contains "$cap" 'attempt=1'    "one permission_rejected report → still attempt 1"
+assert_contains "$cap" 'non-starts=1' "  → counted as a non-start"
+assert_contains "$cap" 'proceed=true' "  → the next dispatch proceeds"
+
+# Bounded, not free: MAX_NON_STARTS (default 5) still parks the issue, so a
+# permission the config never gains cannot redispatch forever.
+cap="$(cap_for 5)"
+assert_contains "$cap" 'non-starts=5'  "five of them → five non-starts"
+assert_contains "$cap" 'proceed=false' "  → the issue is parked at MAX_NON_STARTS"
+
+# And the park comment has to send the operator at the permission config: these
+# runs did turns and spent money, so "ended with 0 turns and $0.00" and a
+# credential checklist would be factually wrong for this class.
+park_dir="$(mktemp -d)"
+PATH="$MOCKS:$PATH" \
+  GITHUB_OUTPUT="$park_dir/out" GH_MOCK_LOG="$park_dir/argv" \
+  GH_MOCK_BODY_LOG="$park_dir/body" \
+  ISSUE_COMMENTS_JSON="$(jq -nc --arg b "$perm_comment" '[range(5) | {body: $b}]')" \
+  ISSUE_NUMBER=42 REPO=o/r bash "$ROOT/scripts/check-attempt-cap.sh" >/dev/null 2>&1 || true
+park_body="$(cat "$park_dir/body" 2>/dev/null || true)"
+rm -rf "$park_dir"
+assert_contains "$park_body" 'scripts/lib/opencode-permissions.sh' \
+  "the park comment names the permission config to extend"
+assert_contains "$park_body" 'failed: permission_rejected' \
+  "  → and the outcome line that points at it"
+assert_not_contains "$park_body" 'ended with 0 turns' \
+  "  → and does not claim every parked dispatch spent nothing"
+
+# A report from a real run still counts, so the non-start rule cannot be read
+# off any failing report.
+# shellcheck disable=SC2016  # `$0.10` is the report's own cost text, not an
+# expansion — the whole point is that the body is byte-for-byte a report.
+real_comment="$(printf '## ai-implement run\n\n**Outcome:** :x: failed: bug\n**Turns:** 3\n**Cost:** $0.10\n')"
+cap="$(ISSUE_COMMENTS_JSON="$(jq -nc --arg p "$perm_comment" --arg r "$real_comment" \
+                             '[{body: $p}, {body: $r}]')" \
+       ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$ROOT/scripts/check-attempt-cap.sh")"
+assert_contains "$cap" 'attempt=2'    "a real failed run next to it → attempt 2"
+assert_contains "$cap" 'non-starts=1' "  → and still one non-start"
 
 section "agent-implement.yml — model preflight, injection and alert are wired (#518)"
 

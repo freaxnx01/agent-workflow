@@ -65,8 +65,11 @@ sort it into one of three groups:
 - **needs decisions**: a real design choice the repo cannot settle on its own.
 - **bugs that need cause-finding**: the cause is not known yet.
 
-Pick each issue's model per [Cost rules](enrich.md#cost-rules); graphics and
-design work for new things goes to Fable. Show one table and state which model
+Pick each issue's model per [Cost rules](enrich.md#cost-rules): Sonnet by
+default (this includes "needs decisions", since Step 3 settles them), Opus only
+for cause-finding bugs and clearly architectural issues (at most 2 at once).
+Graphics and design work for new things goes to Fable, but only after asking the
+user. Show one table and state which model
 you picked for each issue and why:
 
 | Issue | Group | Model | Why |

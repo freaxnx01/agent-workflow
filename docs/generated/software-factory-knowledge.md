@@ -742,7 +742,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@c4befb3)
+# FILE: agent-workflow/docs/DECISIONS.md (@5a6ce84)
 
 # Architecture Decisions
 
@@ -2666,7 +2666,8 @@ retry model, which takes the pipeline as the single source of truth
    and carry different names so neither can be mistaken for the other.
    `counts` answers the cap's own question, so consumers need not re-implement
    it: `false` for a pause class, `false` for a non-start (`turns == 0` **and**
-   `cost_usd == 0`), `true` otherwise. `attempt` is omitted when `counts` is
+   `cost_usd == 0`, or the rejected headless ask of #525, which does turns and
+   spends money but is still not an attempt at the work), `true` otherwise. `attempt` is omitted when `counts` is
    `false`, because the cap computes its number before the agent runs and a
    non-start or pause would otherwise carry the same number as the next real
    run — this way every attempt number appears on exactly one marker. It is

@@ -3705,7 +3705,10 @@ assert_contains "$out" 'not parseable'                         "unparseable → 
 
 # Cut off after a tool-calls step (#558): the last step_finish asked for tool
 # calls and the model never answered. Structure from game-rhyflitzer run
-# 39326381307. Not a success: is_error, its own subtype, usage still summed.
+# 39326381307 — except the first tool part's `state.error`, a hand-written
+# "File not found" stand-in since #525 moved that run's rejected-permission
+# error to opencode-permission-rejected-tool.json, which now owns the
+# provenance. Not a success: is_error, its own subtype, usage still summed.
 out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-cut-after-tool-calls.json" bash "$ADAPT_OC")"
 assert_equals "$(printf '%s' "$out" | jq -r '.is_error')" "true" "cut after tool-calls → is_error true"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_agent_cut_off" "cut after tool-calls → subtype error_agent_cut_off"
@@ -3730,6 +3733,98 @@ out="$(EXECUTION_FILE="$TMP_ERR_CUT" bash "$ADAPT_OC")"
 rm -f "$TMP_ERR_CUT"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "error event + last tool-calls → error_during_execution"
 assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "error event + last tool-calls → result keeps the error"
+
+# A rejected headless ask is its own outcome (#525). opencode asks when a
+# permission resolves to `ask`; nobody answers in a pipeline run, so the ask
+# counts as rejected and the session ends. Classifying that as a cut-off made it
+# `transient` and bought three more runs that died the same way.
+#
+# Matched on opencode-written channels only — `tool_use.state.error` and error
+# events — and by EXACT equality with opencode's own strings, never on `.result`
+# or `text`, which an issue body or a tool's output can put words into (#521).
+PERM_REJECT_RESULT='OpenCode asked for a permission in a headless run and the ask was rejected; the run ended. Tool: read. Model: z-ai/glm-5.3'
+
+# The real 1.15.x shape, from game-rhyflitzer run 39326381307: the rejection is
+# the tool part's own error and there is no error event at all.
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-permission-rejected-tool.json" bash "$ADAPT_OC")"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" "rejected tool call → subtype error_permission_rejected"
+assert_equals "$(printf '%s' "$out" | jq -r '.is_error')" "true" "rejected tool call → is_error true"
+assert_equals "$(printf '%s' "$out" | jq -r '.num_turns')" "1" "rejected tool call → num_turns still counted"
+assert_equals "$(printf '%s' "$out" | jq -r '.usage.input_tokens')" "7133" "rejected tool call → tokens still summed"
+assert_equals "$(printf '%s' "$out" | jq -r '.result')" "$PERM_REJECT_RESULT" \
+  "rejected tool call → result names the rejection, the tool and the model"
+
+# The canonical post-adapter fixture the classifier and report tests use.
+assert_equals "$(printf '%s' "$out" | jq -S .)" \
+  "$(jq -S . "$FIXTURES/result-opencode-permission-rejected.json")" \
+  "rejected tool call → adapter output matches result-opencode-permission-rejected.json"
+
+# The error-event shape. Reconstructed from the #525 log (opencode 1.15.13,
+# game-rhyflitzer#249 run 38288743497) — that run's artifacts have expired, so
+# the stream is rebuilt from the logged `service=session.processor … error=`
+# line rather than copied from a raw file.
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-permission-rejected-error.json" bash "$ADAPT_OC")"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" "rejection as an error event → error_permission_rejected"
+assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Tool: unknown' "rejection as an error event → no tool to name"
+
+# A rejected question raises QuestionRejectedError, which ends the run exactly
+# as a rejected permission does — same class.
+TMP_QUESTION="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":3000,"sessionID":"ses_q","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":3100,"sessionID":"ses_q","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+  printf '%s\n' '{"type":"error","timestamp":3200,"sessionID":"ses_q","error":{"name":"QuestionRejectedError","data":{"message":"The user dismissed this question"}}}'
+} > "$TMP_QUESTION"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_QUESTION" bash "$ADAPT_OC")"
+rm -f "$TMP_QUESTION"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" "QuestionRejectedError → error_permission_rejected"
+
+# Errors win, as in #558: a rejection next to a real provider error must keep
+# error_during_execution, or the classifier never sees the rate-limit evidence.
+TMP_REJ_PLUS_ERR="$(mktemp)"
+{ cat "$FIXTURES/opencode-permission-rejected-tool.json"
+  printf '%s\n' '{"type":"error","timestamp":1900,"sessionID":"ses_cut","error":{"name":"APIError","data":{"message":"Rate limit exceeded"}}}'
+} > "$TMP_REJ_PLUS_ERR"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_REJ_PLUS_ERR" bash "$ADAPT_OC")"
+rm -f "$TMP_REJ_PLUS_ERR"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "rejection + another error event → error_during_execution"
+assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "rejection + another error event → result keeps the provider error"
+
+# Only a terminal rejection ends the run: a rejected call in an earlier step that
+# the model recovered from (the run went on and finished with reason "stop") is
+# a normal success, not error_permission_rejected.
+TMP_RECOVERED="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":5000,"sessionID":"ses_rec","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"tool_use","timestamp":5100,"sessionID":"ses_rec","part":{"type":"tool","tool":"bash","state":{"status":"error","error":"The user rejected permission to use this specific tool call."}}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5200,"sessionID":"ses_rec","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+  printf '%s\n' '{"type":"step_start","timestamp":5300,"sessionID":"ses_rec","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"text","timestamp":5400,"sessionID":"ses_rec","part":{"type":"text","text":"done"}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5500,"sessionID":"ses_rec","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_RECOVERED"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_RECOVERED" bash "$ADAPT_OC")"
+rm -f "$TMP_RECOVERED"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "success" "rejection in an earlier step, run finished → success"
+
+# Exact equality, not `contains`: a tool whose output merely quotes the string
+# has not been rejected. This one is a plain cut-off.
+TMP_ECHOED="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":4000,"sessionID":"ses_echo","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"tool_use","timestamp":4100,"sessionID":"ses_echo","part":{"type":"tool","tool":"bash","state":{"status":"error","error":"bash: The user rejected permission to use this specific tool call. (echoed)"}}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":4200,"sessionID":"ses_echo","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_ECHOED"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_ECHOED" bash "$ADAPT_OC")"
+rm -f "$TMP_ECHOED"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_agent_cut_off" "the string inside longer tool output → still a cut-off, not a rejection"
+
+# And agent text is never an input: a model that writes the sentence out must
+# not be able to classify its own run (#521).
+TMP_TEXT_REJ="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":5000,"sessionID":"ses_text","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"text","timestamp":5100,"sessionID":"ses_text","part":{"type":"text","text":"The user rejected permission to use this specific tool call."}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5200,"sessionID":"ses_text","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_TEXT_REJ"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_TEXT_REJ" bash "$ADAPT_OC")"
+rm -f "$TMP_TEXT_REJ"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "success" "the string in a text event → success, never a rejection"
 
 # End-to-end: adapter output piped into classify-failure.sh produces the
 # expected bucket. Verifies the new classify-failure regex (`403`,
@@ -3763,6 +3858,11 @@ assert_contains "$out" 'class=model_not_found' "opencode 0-turn model-not-found 
 # Cut off after a tool-calls step is a hiccup, not a verdict: retry (#558).
 out="$(adapter_to_classifier opencode-cut-after-tool-calls.json)"
 assert_contains "$out" 'class=transient' "opencode cut after tool-calls → class=transient"
+
+# A rejected headless ask is not (#525): the same permission is still missing
+# from the injected config, so a retry dies the same way.
+out="$(adapter_to_classifier opencode-permission-rejected-tool.json)"
+assert_contains "$out" 'class=permission_rejected' "opencode rejected ask → class=permission_rejected"
 
 # Error paths
 ec="$(run_capture_ec env bash "$ADAPT_OC")"
@@ -3810,6 +3910,12 @@ assert_contains "$out" 'class=task_failure' "result-opencode-task-failure.json �
 
 out="$(RESULT_FILE="$FIXTURES/result-opencode-cut-after-tool-calls.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=transient' "result-opencode-cut-after-tool-calls.json → transient"
+
+# #525: a rejected headless ask is a pipeline config gap, not a hiccup. No
+# retry (the next run hits the same missing permission) and no pause.
+out="$(RESULT_FILE="$FIXTURES/result-opencode-permission-rejected.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=permission_rejected' "result-opencode-permission-rejected.json → permission_rejected"
+assert_contains "$out" 'pause=false' "result-opencode-permission-rejected.json → not a pause class"
 
 # post-run-report.sh renders the OpenCode-flavored success fixture without
 # error. RENDER_ONLY skips the gh comment/label side effects.
