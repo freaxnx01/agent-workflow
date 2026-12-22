@@ -34,7 +34,9 @@ install_isolation_deps() {
       return 0
     fi
     printf 'apt-get attempt %s failed\n' "$attempt"
-    sleep "${RETRY_SLEEP:-5}"
+    if [[ "$attempt" -lt 3 ]]; then
+      sleep "${RETRY_SLEEP:-5}"
+    fi
   done
   return 1
 }

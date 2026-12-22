@@ -83,6 +83,7 @@ out="$(MOCK_APT_RC=100 USERNS_SYSCTL="$T/sysctl-present" run_case hosted-fail gi
 assert_contains     "$out" "rc=0"                       "failed install still exits 0"
 assert_contains     "$out" "::warning::"                "failed install warns"
 assert_not_contains "$out" "sysctl -w"                  "failed install skips the sysctl"
+assert_contains     "$(grep -c '^sleep ' <<< "$out")" "2" "3 failed tries sleep twice, not after the last"
 
 printf 'hosted, no sudo\n'
 out="$(run_case hosted-nosudo github-hosted apt-get)"
