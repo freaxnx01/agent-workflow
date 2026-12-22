@@ -3189,7 +3189,7 @@ agent's.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@0721117)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@39d8b5b)
 
 # The unattended enrich lane
 
@@ -3432,6 +3432,10 @@ that reason.
    leaves the issue with `enrichment-ongoing` set and no `needs-human` — the
    same silent drop described under "When something is wedged" below. Raise
    `TimeoutStartSec` to match if you raise either config value.
+   The unit also sets `Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin`:
+   a `--user` unit gets systemd's minimal PATH, which lacks `~/.local/bin`
+   where the native `claude` installer puts the binary. If `command -v claude`
+   points elsewhere on your host, add that directory (#825).
 6. **Only then** add a real repo to the allowlist.
 
 ## What the lane records for `/ai-stats`
@@ -3492,10 +3496,11 @@ script:
 | `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` could not be run against it before the first dispatch of this run (#380) — the repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent |
 | `failed (clone sync)` | The managed clone could not be updated; the issue was never touched |
 | `failed (enrich timed out after <n>s)` | The nested enrich session hit `enrich_timeout`; escalated to `needs-human` |
-| `failed (enrich exited <rc>)` | The nested enrich session crashed; escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
+| `failed (enrich exited <rc>)` | The nested enrich session crashed (any status but `124`, `126` and `127`); escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
 | `skipped (API unavailable — spend limit or credit; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=sdk` only — the Agent SDK refused for billing (org spend limit or empty credit); not the issue's fault, so no `needs-human`, and the run stops before the next issue. See "Enriching on the API credit (SDK runtime)". The `; enrichment-ongoing still set` suffix appears when this session had already taken the lock before the refusal arrived, `; enrichment-ongoing state unknown` when the labels could not be read — check the issue by hand; see "When something is wedged" |
 | `failed (…); ESCALATION FAILED: needs-human not applied, enrichment-ongoing may still be set` | Any escalation above (timeout, crash, incomplete enrich), AND the escalation call itself failed — the issue may be stuck; fix by hand |
 | `skipped (usage limit — subscription window spent; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=cli` only — `claude --print` failed and its output says the Max subscription's usage limit (the 5-hour window) is spent; the CLI wrapper exits `76`. Not the issue's fault, so no `needs-human`, and the run stops before the next issue; the next timer firing tries again. The suffixes mean the same as for the SDK refusal above |
+| `skipped (host setup error — enrich exited <126\|127>, command not executable\|not found; not escalated[; enrichment-ongoing still set \| state unknown])` | Any runtime — the host could not run the enrich command at all, usually `claude` missing from the unit's PATH. Not the issue's fault, so no `needs-human`, and the run stops before the next issue with `stopping: host setup error …`. See "When something is wedged" (#825) |
 | `needs-human` | The enrich session hit a one-way door, a ⛔ Blocked item, or a `[low]` assumption (the last only on a repo without `accept_low=`) and handed it over |
 | `skipped (could not read labels — not dispatching)` | A post-enrich label re-read (`needs-human`, `needs-enrichment`, or `parked`) failed, or returned a state the driver did not expect; refuses to dispatch rather than guess |
 | `failed (enrich did not complete)` | The nested session exited 0 but neither enriched nor escalated the issue (prose-only reply, a denied tool, a stop on an error, or its own `needs-human` write failing) — `needs-enrichment` is still there and `needs-human` is not. Escalated to `needs-human` and the lock released, so the issue cannot silently drop out of the lane (#458) |
@@ -3521,7 +3526,7 @@ The process's own exit code, distinct from the per-line outcomes above:
 | `0` | Ran (this includes "disabled" and "already running" — neither is an error) |
 | `1` | A SIGPIPE landed after the run had already written something — a truncated run that already mutated state. A clean, no-write SIGPIPE still exits `0` |
 | `2` | Usage error |
-| `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; with `enrich_runtime=sdk` also `node` or the runner's `node_modules`) |
+| `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; `claude` with `enrich_runtime=cli`; with `enrich_runtime=sdk` also `node` or the runner's `node_modules`) |
 | `4` | The config is invalid or unreadable — the message names the offending file and line — `enrich_runtime=sdk` is set without `AUTOPILOT_ANTHROPIC_API_KEY`, or `host.conf` holds an invalid `billing` value (#824) |
 | `5` | `GH_TOKEN` is not set or empty — launched without `direnv exec`, the `.envrc` is not `direnv allow`ed, or Passbolt was unreachable (the `.envrc` discards passbolt's errors, so an outage arrives as an empty token). Nothing was read or written |
 
@@ -3562,6 +3567,15 @@ The process's own exit code, distinct from the per-line outcomes above:
   it) or Passbolt did not answer (`passbolt get resource --id …` by hand shows
   the real error). Do not work around it by copying the PAT into
   `autopilot.env`.
+- **Every run stops with `skipped (host setup error — enrich exited 127 …)`
+  or exits `3` (`missing dependency: claude`).** The unit cannot see
+  `claude`. Check `systemctl --user show agent-autopilot.service -p Environment`
+  for the `PATH=` line from the shipped unit, and that `command -v claude`
+  (as the lane's user) lies on it; then `systemctl --user daemon-reload`.
+  A run from before #825 escalated each issue it touched instead: for
+  every issue it logged `failed (enrich exited 127)` on, remove
+  `needs-human` and put `needs-enrichment` back:
+  `gh issue edit <n> --repo <owner/repo> --remove-label needs-human --add-label needs-enrichment`.
 
 ## Prerequisite for the game repos
 
@@ -3821,7 +3835,7 @@ An alarm raised before this change lists its issues only in its body. The
 resume no longer reads that list: add `ai:paused` to those issues by hand
 before running `pipeline-resume.sh`, or re-dispatch them by hand.
 
-# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@49f97f1)
+# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@d2c2336)
 
 # Azure DevOps Pipeline Agent Setup
 
@@ -3940,6 +3954,22 @@ Do **not** grant it *Queue builds* on any pipeline. That is the default:
 verified live, a queue attempt with the job token was refused with `TF215106`.
 With that permission the agent could run any pipeline's YAML from a branch it
 pushed itself, which bypasses the CI-trigger override in sections 7 and 9.2.
+
+### 5.1 Workflow tags
+
+Create the tags agent-workflow writes before the first run, from a checkout of
+the consumer repository:
+
+```bash
+AZURE_DEVOPS_EXT_PAT=<pat> bash <agent-workflow>/scripts/ensure-azdo-tags.sh
+```
+
+It defines `ai-implement` (or `TRIGGER_TAG`), `enrichment-ongoing`, `parked`
+and `roadmap` through the Tagging API and is safe to re-run. A human tags work
+items by hand, so `ai-implement` has to exist before anyone can pick it. A tag
+write by the commands also creates a missing definition and retries once when
+Azure DevOps answers `TagDefinitionNotFoundException`
+([live notes](ai-notes/2026-12-22-azdo-tag-definition-missing.md)).
 
 ## 6. Branch policy
 
@@ -5572,7 +5602,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@c03c2be)
+# FILE: bridge/README.md (@5e9ad0e)
 
 # bridge
 
@@ -5652,7 +5682,7 @@ All under `~/.cache/bridge/` (override with `XDG_CACHE_HOME`):
 | `slots.json` | `open`, `slots prune` | slot registry (`{slots: [...]}`) — id, repo, worktree, agent, created |
 | `presence.json` | `presence` writes | `{mode: away|back|auto}` |
 | `sync.json` | `sync now`, `sync --auto` | last sync run + unpushed list + queue |
-| `repo-meta.json` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`) | per-repo topics/description/default-branch/remote URL, plus `fetched_at` |
+| `repo-meta.json` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`), clone/create | per-repo topics/description/default-branch/remote URL, plus `fetched_at` per entry and `refreshed_at` from the last full refresh |
 | `remote.list` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`) | cached union of all forge listings |
 | `issues.json` | `issues` | open-issue cache (TTL) |
 | `bridge.log` | long-running daemons | structured JSON lines (slog), rotated by `lumberjack` |
