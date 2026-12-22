@@ -1327,6 +1327,12 @@ done
 # The prompt tells the reviewer elided lines are out of scope.
 assert_contains "$(cat "$ROOT/scripts/lib/review-prompt.md")" 'elided by review-pr.sh' "review prompt explains elided lines (#490)"
 
+# The prompt tells the reviewer to recount summary claims against the
+# items it verified one by one (#348).
+review_prompt_text="$(cat "$ROOT/scripts/lib/review-prompt.md")"
+assert_contains "$review_prompt_text" 'Aggregate claims — check the rollup' "review prompt has the rollup-check section (#348)"
+assert_contains "$review_prompt_text" 'Four recipes, four fixtures' "rollup section carries the #348 worked example"
+
 # Malformed agent JSON → retried once, then review_failed (#490)
 out="$(review_run review-malformed.json)"
 assert_contains "$out" 'verdict=review_failed'   "malformed agent output → verdict=review_failed"
