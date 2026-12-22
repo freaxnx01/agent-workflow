@@ -359,7 +359,14 @@ for name, script in (("push_work", "push-agent-work.sh"),):
 
 **Interfaces:** none.
 
-- [ ] **Step 1: Add an ADR** at the end of `docs/DECISIONS.md` with the next free number, in the format of the last one: context (R4), decision (the job table and the three constraints of the spec), rejected (approaches B and C; a push step in the agent's own job; a read-only App token in the agent's job, because the key would sit in that runner), consequences (a lost runner now loses all work; one refused workflow file refuses the whole push; two or three more jobs per run; the agent no longer meets the one-hour token expiry, #1026). Leave older ADRs as written.
+- [ ] **Step 1: Add an ADR** at the end of `docs/DECISIONS.md` with the next free number, in the format of the last one, title "The agent push separation is implemented". #469 records the decision itself in its own ADR. If that one is on `main`, cite it by number and do not repeat its context or its rejected options; if not, summarise them from the spec in one paragraph. Either way record what only this change settles:
+  - the job table of the spec;
+  - `preflight` exists because the pause gate and the attempt cap write to the issue;
+  - no App token in an agent job, not even a read-only one, because the key would sit in that runner;
+  - `publish_review` pushes once after the self-fix loop instead of once per iteration;
+  - consequences: a lost runner now loses all work, one refused workflow file refuses the whole push, two or three more jobs per run, and the agent no longer meets the one-hour token expiry (#1026).
+
+  Existing ADRs are immutable: do not edit them.
 - [ ] **Step 2: Update the setup docs.**
   - `PIPELINE-APP-SETUP.md`: the permission table and the section "Each job asks for less than the App holds" name `push_work` and `publish_review` as the only jobs that write to the repo with the App token, and say that no agent job sees the App key.
   - `CONSUMER-SETUP.md`: gotchas 6 and 8, the `app-token-workflows-write` row, the "Allow GitHub Actions to create and approve pull requests" row and "Enabling the GitHub App" say that the pipeline, not the agent, pushes and opens the PR, on `ai/issue-<n>`. State that consumers change nothing.
