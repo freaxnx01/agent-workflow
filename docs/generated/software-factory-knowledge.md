@@ -5602,7 +5602,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@5e9ad0e)
+# FILE: bridge/README.md (@9af4b3e)
 
 # bridge
 
@@ -5621,7 +5621,7 @@ A repo picker and agent-session launcher. Walks `~/repos/`, presents an fzf pick
 └── git-forgejo/<repo>/
 ```
 
-Each forge directory has an `.envrc` (loaded by direnv) that exports the appropriate token: `GH_TOKEN`, `GITLAB_TOKEN`, `FORGEJO_TOKEN`. Discovery is purely path-pattern based — no sidecar config.
+Each forge directory has an `.envrc` (loaded by direnv) that exports the appropriate token: `GH_TOKEN`, `GITLAB_TOKEN`, `FORGEJO_TOKEN`. The Forgejo scope must also export `BRIDGE_FORGEJO_API` (the instance's base URL) — it has no default, and bridge refuses the call rather than send the token to a host you did not configure. Discovery is purely path-pattern based — no sidecar config.
 
 | Path pattern | Forge | Owner | Visibility |
 |---|---|---|---|
@@ -5876,7 +5876,7 @@ Tab completion: run `bridge.exe init --shell powershell` and paste the printed l
 - GitHub API `per_page=100`: owners with 100+ repos in a single visibility will be truncated.
 - Forgejo owner is hardcoded to `freax` in path-inference.
 
-# FILE: bridge/docs/cockpit.md (@abde21f)
+# FILE: bridge/docs/cockpit.md (@93bc45a)
 
 # Cockpit (WebUI), the Inbox and the Pipeline board
 
@@ -6482,6 +6482,7 @@ rejected for any other agent.
 
 - Writes need `BRIDGE_API_TOKEN` as `Authorization: Bearer <token>`. If it is unset, the write endpoints answer `503` and do nothing.
 - `GET /api/inbox/diff` needs the same token (but no `Origin`): it is the one read that serves source code. See its section above.
+- `GET /api/overview` needs the same token too: it resolves per-owner forge tokens, so it can carry issue titles and URLs from private repos. A missing `Origin` passes (a browser sends none on a same-origin `GET`); one that is present must be on the allowlist below, otherwise `403`. It answers `503` when `BRIDGE_API_TOKEN` is unset. The page reads it only once a token is stored and never prompts for one on its own.
 - `GET /api/usage/weekly` is open, like `GET /api/dispatch/history`. It serves no source code and no secrets, but it does name this host, its projects (home-relative; absolute for work outside `$HOME`), its worktrees and its session IDs — metadata about what you work on. That is fine on the loopback default and on the trusted LAN the service binds to. Reach the cockpit from a phone over a tunnel (or a VPN), not by binding it to a network you do not own.
 - The `Origin` header must be `localhost:<port>`, `127.0.0.1:<port>`, or an entry in `BRIDGE_COCKPIT_ORIGINS` (comma-separated `host[:port]`). The allowlist is explicit and never derived from the request's `Host`, which defends against DNS rebinding.
 - `bridge-serve.service` binds `0.0.0.0:7777` because FlowHub needs `/api/capture` over the LAN. Reads are therefore LAN-open, as they were before; writes still need token and origin.
@@ -7124,7 +7125,7 @@ journalctl --user -u bridge-dispatch -n 20
 
 Dry-run changes nothing in the forge, so there is no risk. The first real dispatch run is a deliberate choice after validation.
 
-# FILE: bridge/docs/mcp-cheatsheet.md (@67f9f09)
+# FILE: bridge/docs/mcp-cheatsheet.md (@9af4b3e)
 
 # Bridge MCP — cheat sheet
 
@@ -7233,7 +7234,8 @@ and listens until `SIGINT`/`SIGTERM` (graceful shutdown, 10s drain).
 | `BRIDGE_MCP_PUT_FILE_ALLOWLIST` | no | Overrides `--put-file-allowlist` when set |
 | `BRIDGE_AUDIT_LOG_PATH` | no | Where confirmed writes are logged (default `~/.local/state/bridge/audit.jsonl`, or under `$XDG_STATE_HOME`) |
 | `BRIDGE_MCP_ISSUER`, `BRIDGE_OIDC_*`, … | with `--auth=oauth` | See the README's `--auth=oauth` section for the full list |
-| `BRIDGE_GITHUB_API` / `BRIDGE_FORGEJO_API` | no | Override the default API base URLs (self-hosted Forgejo, GitHub Enterprise, etc.) |
+| `BRIDGE_GITHUB_API` | no | Override the GitHub API base URL (GitHub Enterprise); defaults to `api.github.com` |
+| `BRIDGE_FORGEJO_API` | for any Forgejo access | The Forgejo instance's base URL, e.g. `https://git.example.com`. There is **no default**: without it every Forgejo call fails rather than send your token to a host you did not choose. Set it next to `FORGEJO_TOKEN` in the `git-forgejo` `.envrc`, or in the service's `EnvironmentFile` |
 
 Per-owner **GitHub** tokens and the single **Forgejo** token are resolved the
 same way the rest of `bridge` resolves them — via `direnv` in each repo's
