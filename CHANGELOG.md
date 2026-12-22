@@ -5,7 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
+
+### Security
+
+- **pipeline:** Claude agent steps keep the Claude OAuth token out of their Bash and
+  hook subprocesses via `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (#835, #1015). The scrub
+  is only switched on when `bwrap` and `socat` are usable on the runner; otherwise it
+  stays off with a `::warning::` (see Fixed, #1024). GitHub-hosted runners get both
+  installed automatically; self-hosted runners must install `bubblewrap` and `socat`
+  to get the protection. Inside the sandbox `.git/config` is read-only to the agent,
+  and bubblewrap's placeholder files are kept out of every `git add` via
+  `.git/info/exclude`.
 
 ### Fixed
 
@@ -16,13 +27,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before #835) with a `::warning::` that the Claude token is exposed to agent
   subprocesses and how to fix the runner. The CLI has no env-only fallback: with
   the scrub on it exits at startup without `bwrap` and fails every agent Bash
-  call without `socat`, which the docs wrongly denied.
+  call without `socat`, which the docs wrongly denied (#1024).
 
 - **pipeline:** an issue whose `## Implementation Plan` holds no countable
   `## Task N` / `### Task N` headings now gets `UNPLANNED_MAX_TURNS` (120) instead of
   the `max-turns` floor (50), with a reason that says the plan could not be measured.
   `/gh:implement` refuses to dispatch such a plan, and `/ai-funnel` reports the
-  budget `classify-turns.sh` really picks (#297).
+  budget `classify-turns.sh` really picks (#297, #1018).
+
+- **prompt:** on an auth failure (expired App token) the agent stops instead of
+  hunting for credentials outside the work dir (#974, #1016).
+
+- **report:** detect the plan heading without a SIGPIPE race (#1009).
+
+- **commands:** the parked filter also matches the "🧊 parked" label spelling (#1008).
 
 ## [2.13.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.0) - 2026-12-22
 
