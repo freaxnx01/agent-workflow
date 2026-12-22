@@ -22,8 +22,9 @@
 # Not every comment belongs in the prompt. Pipeline-generated chatter — run
 # reports, enrichment locks, review-held notices — costs context and, in the
 # case of a prior run's failure report, invites the agent to re-litigate a past
-# run instead of doing this one. Those are dropped by pattern; everything a
-# human wrote is kept.
+# run instead of doing this one. Those are dropped by pattern. On GitHub,
+# comments by anyone who is not an OWNER, MEMBER or COLLABORATOR are dropped
+# too (#468): the repo is public, and a comment here is read as an instruction.
 #
 # Required environment variables:
 #   ISSUE_NUMBER  GitHub issue number.
@@ -39,6 +40,11 @@
 #                           Plan" heading. /ai-stats correlates enrichment with
 #                           whether a run ships, so it is derived here, from the
 #                           same body the prompt is built from.
+#   dropped-untrusted=<n> — how many human comments the author filter withheld
+#                           (#468). Nonzero also raises a ::warning:: on the
+#                           run: the implementation contract is a comment, so a
+#                           trusted commenter who is not yet a collaborator
+#                           costs the run that contract and reproduces #393.
 #
 # Exit codes:
 #   0  prompt written
@@ -92,14 +98,49 @@ body="$(printf '%s' "$issue_json" | jq -r '.body // ""')"
 #   **Review did not run**  — post-runner-block.sh toolchain blocks
 DROP_RE='^(## ai-implement (run|parked|paused)|🔒|🔓|Review held|Auto-merge held|Auto-review held|\*\*Review did not run\*\*)'
 
-comments="$(printf '%s' "$issue_json" \
-  | jq -r --arg re "$DROP_RE" '
-      (.comments // [])
-      | map(.body // "")
-      | map(select((. | test($re)) | not))
-      | map(select(. != ""))
-      | join("\n\n---\n\n")
-    ')"
+# Who may put instructions into the prompt (#468). agent-workflow is public, so
+# anyone can comment on an ai-implement issue, and the heading below tells the
+# agent a comment "governs". On GitHub only OWNER / MEMBER / COLLABORATOR
+# comments pass. CONTRIBUTOR merely means "has a merged commit". A comment with
+# no authorAssociation fails closed: a gh schema change must cost comments, not
+# security. Azure DevOps comments carry no association (forge.sh normalises
+# them to {body}) and need project membership to post, so they are not filtered.
+#
+# The check is association-only, by decision B1 in
+# docs/ai-notes/specs/2026-12-19-agent-secret-and-comment-hardening-design.md:
+# an account that must be trusted gets collaborator access on the consumer repo.
+# There is deliberately no trusted-logins allowlist -- that would be a new
+# public workflow_call input on v2, and the CI overlay forbids hardcoding the
+# names. The cost is that a trusted account commenting as CONTRIBUTOR is
+# dropped, which the counter below is there to make visible.
+filter_authors=true
+[[ "${PROMPT_FORGE:-github}" == "azdo" ]] && filter_authors=false
+
+# Pattern first, author second. The order does not change which comments
+# survive -- the two are independent selects -- but it is what makes the counter
+# meaningful. Counted the other way round it tallies the pipeline's own chatter,
+# which DROP_RE removes anyway, so a nonzero count becomes the normal case and
+# buries the one thing it exists to report: a human comment was withheld.
+#
+# The empty-body select belongs here, ahead of the counter, for the same reason.
+# A comment with no body carries no instruction and would never have reached the
+# prompt, so withholding it costs the run nothing -- counting it would inflate a
+# number whose whole meaning is "something the agent needed was withheld".
+human_comments="$(printf '%s' "$issue_json" | jq -c --arg re "$DROP_RE" '
+    (.comments // [])
+    | map(select((.body // "") != ""))
+    | map(select((.body | test($re)) | not))
+  ')"
+trusted_comments="$(printf '%s' "$human_comments" | jq -c --argjson filter "$filter_authors" '
+    if $filter
+    then map(select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")))
+    else . end
+  ')"
+dropped_untrusted=$(( $(jq 'length' <<<"$human_comments") - $(jq 'length' <<<"$trusted_comments") ))
+
+# Every surviving comment already has a non-empty body: the select above is
+# what the counter is measured against, so it cannot be repeated here.
+comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\n\n")')"
 
 {
   printf '# Issue #%s\n\n# %s\n\n%s\n\n' "$ISSUE_NUMBER" "$title" "$body"
@@ -164,9 +205,24 @@ if printf '%s' "$body" | grep -qi '^## Implementation Plan'; then
   has_plan=true
 fi
 
-printf 'prompt written to %s (%s bytes, has-plan=%s)\n' \
-  "$PROMPT_FILE" "$(wc -c < "$PROMPT_FILE" | tr -d ' ')" "$has_plan"
+printf 'prompt written to %s (%s bytes, has-plan=%s, dropped-untrusted=%s)\n' \
+  "$PROMPT_FILE" "$(wc -c < "$PROMPT_FILE" | tr -d ' ')" "$has_plan" "$dropped_untrusted"
+
+# A withheld comment is #393 coming back: the implementation contract IS a
+# comment, so on a consumer where the account that posts it is trusted but not
+# yet a collaborator (the B1 -> (c) grant, which nothing here can verify), the
+# run loses the contract. Buried in a summary line that is one of hundreds in a
+# step log, that failure is invisible until the budget is gone. An annotation
+# surfaces on the run itself, where it is actionable.
+if (( dropped_untrusted > 0 )); then
+  printf '::warning::%s issue comment(s) withheld from the agent prompt: author is not OWNER, MEMBER or COLLABORATOR (#468). If one was the implementation contract, grant that account collaborator access on this repo.\n' \
+    "$dropped_untrusted"
+fi
+
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  printf 'prompt-file=%s\n' "$PROMPT_FILE" >> "$GITHUB_OUTPUT"
-  printf 'has-plan=%s\n' "$has_plan" >> "$GITHUB_OUTPUT"
+  {
+    printf 'prompt-file=%s\n' "$PROMPT_FILE"
+    printf 'has-plan=%s\n' "$has_plan"
+    printf 'dropped-untrusted=%s\n' "$dropped_untrusted"
+  } >> "$GITHUB_OUTPUT"
 fi

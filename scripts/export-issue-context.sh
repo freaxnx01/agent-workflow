@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 #
-# export-issue-context.sh — read the issue once, per forge, and write the four
+# export-issue-context.sh — read the issue once, per forge, and write the
 # variables the implement job's read paths already prefer into $GITHUB_ENV.
 #
 #   ISSUE_LABELS         classify-agent, classify-task, classify-turns
 #   ISSUE_BODY           classify-turns
 #   ISSUE_JSON           build-agent-prompt
 #   ISSUE_COMMENTS_JSON  check-attempt-cap
+#   PROMPT_FORGE         build-agent-prompt
 #
 # Each of those scripts checks its own variable first and falls back to `gh`
 # only when unset, so filling them here makes the read path forge-agnostic
@@ -51,4 +52,12 @@ delim="PIPELINE_EOF_$(openssl rand -hex 16 2>/dev/null || date +%s%N)"
   printf 'ISSUE_BODY<<%s\n%s\n%s\n'          "$delim" "$ISSUE_BODY"          "$delim"
   printf 'ISSUE_JSON<<%s\n%s\n%s\n'          "$delim" "$ISSUE_JSON"          "$delim"
   printf 'ISSUE_COMMENTS_JSON<<%s\n%s\n%s\n' "$delim" "$ISSUE_COMMENTS_JSON" "$delim"
+  # The forge travels with the payload it describes (#468). build-agent-prompt
+  # exempts azdo from the comment-author filter because forge.sh's azdo branch
+  # normalises comments to bare {body} with no authorAssociation -- and it is
+  # THIS read that produced them. Letting the workflow pass PROMPT_FORGE
+  # separately, or leaving it unset, lets the shape and the label disagree; the
+  # filter would then fail closed on every azdo comment and bring back #393.
+  # ISSUE_FORGE is a forge name, not issue text, so a plain assignment is safe.
+  printf 'PROMPT_FORGE=%s\n' "$ISSUE_FORGE"
 } >> "$GITHUB_ENV"
