@@ -436,6 +436,20 @@ process_issue() {
     billing_args=(--remove-label "$BILLING_OTHER_LABEL")
   fi
   AUTOPILOT_WROTE=1
+
+  # Source marker for /ai-stats (#843): the label event's actor is the same PAT
+  # a person would use, so the dispatcher has to say so itself. Posted BEFORE
+  # the label, which is how the collector pairs it with this dispatch.
+  # Best-effort — a missing statistic is cheaper than a stalled lane, so a
+  # failure is logged and the dispatch goes ahead. The escalation semantics
+  # belong to the dispatch-label call below, not to this one.
+  local marker_body
+  marker_body=$'🚀 Dispatched to `ai-implement` by autopilot.\n\n<!-- dispatched-by: autopilot -->'
+  if ! with_backoff gh issue comment "$n" --repo "$repo" --body "$marker_body" >/dev/null 2>&1; then
+    log_issue "$repo" "$n" \
+      "marker comment failed (dispatching anyway; /ai-stats will read source: unknown)"
+  fi
+
   if ! with_backoff gh issue edit "$n" --repo "$repo" \
         --add-label "$dispatch_labels" "${billing_args[@]}" >/dev/null 2>&1; then
     local dispatch_escalate_rc=0

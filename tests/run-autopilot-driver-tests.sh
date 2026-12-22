@@ -359,6 +359,45 @@ else
   pass "the driver never touches enrichment-ongoing on success"
 fi
 
+# --- #843: the dispatch source marker. /ai-stats cannot tell an autopilot
+#     dispatch from a manual one — the label event's actor is the same PAT —
+#     so the dispatcher says so itself, in a comment posted BEFORE the label
+#     that the collector pairs with the dispatch it precedes. ---
+# -A2: the mock logs argv space-joined on one line, but the marker body carries
+# its own newlines, so the hidden comment lands two lines below the invocation.
+comments="$(grep -A2 'issue comment' "$GH_MOCK_LOG" || true)"
+case "$comments" in
+  *"dispatched-by: autopilot"*) pass "the dispatch posts an autopilot source marker (#843)" ;;
+  *) fail "the dispatch posts an autopilot source marker (#843)" "comments were: $comments" ;;
+esac
+marker_line="$(grep -n 'dispatched-by: autopilot' "$GH_MOCK_LOG" | head -1 | cut -d: -f1 || true)"
+label_line="$(grep -n -- '--add-label ai-implement' "$GH_MOCK_LOG" | head -1 | cut -d: -f1 || true)"
+if [[ -n "$marker_line" && -n "$label_line" ]] && (( marker_line < label_line )); then
+  pass "the marker comment precedes the dispatch labels"
+else
+  fail "the marker comment precedes the dispatch labels" "marker@$marker_line label@$label_line"
+fi
+
+# --- #843: the marker is best-effort. A missing statistic is cheaper than a
+#     stalled lane, so a failed comment is logged and the dispatch goes ahead
+#     — unlike the dispatch-label call, which escalates to needs-human. ---
+printf 'issue comment\n' > "$TMPDIR_T/gh-marker-fail.map"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" GH_MOCK_FAIL_MAP="$TMPDIR_T/gh-marker-fail.map" run_driver)"
+case "$out" in
+  *"o/r#41 enriched"*) pass "a failed marker comment still dispatches (#843)" ;;
+  *) fail "a failed marker comment still dispatches (#843)" "output was: $out" ;;
+esac
+if grep -q -- '--add-label ai-implement,ai-review-ai-merge' "$GH_MOCK_LOG"; then
+  pass "a failed marker comment still writes the dispatch labels (#843)"
+else
+  fail "a failed marker comment still writes the dispatch labels (#843)" \
+    "$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+fi
+case "$out" in
+  *"marker comment failed"*) pass "a failed marker comment is logged (#843)" ;;
+  *) fail "a failed marker comment is logged (#843)" "output was: $out" ;;
+esac
+
 # --- Fix 1: rc==0 from the nested session is NOT evidence of enrichment. A
 #     session that answered as prose, hit a tool denial, or no-op'd still
 #     exits 0 — but never removed needs-enrichment. The driver must refuse to

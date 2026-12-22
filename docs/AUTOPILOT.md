@@ -241,6 +241,20 @@ that reason.
    `TimeoutStartSec` to match if you raise either config value.
 6. **Only then** add a real repo to the allowlist.
 
+## What the lane records for `/ai-stats`
+
+Two provenance markers, so `/ai-stats` can tell an autopilot dispatch from a
+manual one — the label event cannot, since autopilot runs with the same PAT as
+the user (#843). Both are best-effort: a failure is logged and the lane carries
+on, because a missing statistic is cheaper than a stalled lane.
+
+- Immediately **before** the dispatch labels, autopilot posts a comment carrying
+  `<!-- dispatched-by: autopilot -->`. A dry run posts nothing. An enrich-only
+  repo posts nothing either — it never dispatches.
+- The nested `/enrich` is run with `--autopilot`, so the plan section records
+  `<!-- enriched-by: autopilot; mode: quick -->` and the report can ask whether
+  auto-enriched plans ship as reliably as hand-written ones.
+
 ## Billing
 
 Each dispatcher host can pin which Claude subscription its `ai-implement` runs

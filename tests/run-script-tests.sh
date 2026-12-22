@@ -3987,6 +3987,31 @@ assert_equals "$(printf '%s' "$implement_bash" | grep -c 'add-label ai-implement
 
 assert_equals "$(grep -c 'assume it already exists' "$IMPLEMENT_MD" || true)" "0" \
   "gh:implement does not tell the operator to assume a label exists"
+
+section "gh:implement — the dispatch source marker (#843)"
+
+# /gh:implement is the only producer of `source: manual`, which is the value the
+# /ai-stats `## By source` table exists to distinguish — and it is a prompt, not a
+# script, so nothing else can assert it. Drop or reorder the marker instruction and
+# every manual dispatch silently reclassifies as `unknown` with the suite green.
+# Exactly twice: once in the wired-review sequence, once in the bare-trigger
+# alternative. A third occurrence means a dispatch posts the marker twice.
+assert_equals "$(grep -c -- '<!-- dispatched-by: manual -->' "$IMPLEMENT_MD" || true)" "2" \
+  "gh:implement writes the manual source marker once per dispatch path"
+
+# /ai-stats pairs the marker with the label event it PRECEDES, so a marker posted
+# after the trigger pairs with nothing and the dispatch reads `unknown`. Anchored on
+# the runnable trigger line, not any mention: the ```text fence above demonstrates the
+# combined --add-label form as a failure and must not count as the trigger.
+marker_line="$(grep -n -- '<!-- dispatched-by: manual -->' "$IMPLEMENT_MD" | head -1 | cut -d: -f1 || true)"
+trigger_line="$(grep -n -- '^gh issue edit <N> --add-label ai-implement$' "$IMPLEMENT_MD" | head -1 | cut -d: -f1 || true)"
+if [[ -n "$marker_line" && -n "$trigger_line" ]] && (( marker_line < trigger_line )); then
+  pass "the marker command precedes --add-label ai-implement"
+else
+  fail "the marker command precedes --add-label ai-implement" \
+    "marker@$marker_line trigger@$trigger_line"
+fi
+
 section "agent-implement.yml — no install into a shared npm prefix (#302)"
 
 # `npm install -g` resolves to `npm config get prefix`, which on a typical runner is

@@ -106,6 +106,191 @@ assert_eq "$(grade_of "$SHAPED_GRADED" 201)" "A" \
 assert_eq "$(grade_of "$SHAPED_GRADED" 203)" "F" \
   "a genuinely unshipped issue still grades F — the guard is not weakened"
 
+# --- shaping: the raw provenance inputs (#843) -------------------------------
+#
+# shape_program only COLLECTS these; grade_program derives lane/source from
+# them in the next section. Splitting it that way is what lets a --from dump
+# and these fixtures exercise the derivation with no network.
+
+section "shaping — provenance inputs (#843)"
+
+PROV_FIXTURE="$ROOT/tests/fixtures/ai-stats-graphql-provenance.json"
+PROV="$(jq -rs --arg repo "acme/alpha" "$(shape_program)" "$PROV_FIXTURE" | jq -s '.')"
+
+field_of() {
+  jq -c --argjson n "$1" ".[] | select(.issue == \$n) | $2" <<< "$PROV"
+}
+
+assert_eq "$(field_of 301 '.enrichment')" '{"source":"interactive","mode":"full"}' \
+  "the enriched-by line under ## Implementation Plan is read"
+assert_eq "$(field_of 303 '.enrichment')" '{"source":"unknown","mode":"unknown"}' \
+  "no marker reads unknown"
+assert_eq "$(field_of 305 '.enrichment')" '{"source":"unknown","mode":"unknown"}' \
+  "a marker above the plan heading does not count"
+assert_eq "$(field_of 302 '[.dispatch_markers[].source]')" '["autopilot","autopilot"]' \
+  "dispatched-by markers are collected from comments"
+assert_eq "$(field_of 305 '[.dispatch_markers[].source]')" '["unknown"]' \
+  "a marker value outside the set reads unknown"
+assert_eq "$(field_of 305 '[.review_events[] | "\(.label):\(.added)"]')" \
+  '["ai-review-ai-merge:true","ai-review-ai-merge:false"]' \
+  "review label adds and removes are merged in time order"
+assert_eq "$(field_of 301 '[.review_events[].label]')" '["ai-review-human-merge"]' \
+  "ai-implement is not a review event"
+assert_eq "$(field_of 301 '.label_events_capped')" 'false' \
+  "a label-event page below the cap is not flagged as capped"
+
+# A full label-event page means newer events were dropped, so "no review label
+# seen" stops meaning "no review lane". Synthesised rather than committed as a
+# fixture: the only thing under test is the node count at the cap.
+CAPPED_PAGE="$(jq -n '{data:{repository:{issues:{nodes:[{
+  number: 306, title: "capped", state: "OPEN", body: "",
+  timelineItems: {nodes: [range(0;100) | {createdAt: "2026-11-01T10:00:00Z", label: {name: "ai-implement"}}]},
+  unlabeledEvents: {nodes: []}, closedEvents: {nodes: []},
+  closedByPullRequestsReferences: {nodes: []}, comments: {nodes: []}}]}}}}')"
+assert_eq "$(jq -rs --arg repo "acme/alpha" "$(shape_program)" <<< "$CAPPED_PAGE" \
+            | jq -c '.label_events_capped')" 'true' \
+  "a full label-event page is flagged as capped"
+
+# --- derivation: lane, source, enrichment (#843) -----------------------------
+
+section "derivation — lane, source, enrichment (#843)"
+
+PROV_FILE="$(mktemp)"
+printf '%s' "$PROV" > "$PROV_FILE"
+PROV_GRADED="$(bash "$SCRIPT" --from "$PROV_FILE" --json)"
+rm -f "$PROV_FILE"
+
+g() { jq -c --argjson n "$1" ".[] | select(.issue == \$n) | $2" <<< "$PROV_GRADED"; }
+
+assert_eq "$(g 301 '[.lane,.source,.enrichment_source,.enrichment_mode]')" \
+  '["human-merge","manual","interactive","full"]' \
+  "a /gh:implement dispatch: review label added 5s later still counts"
+assert_eq "$(g 302 '[.dispatch_events[] | "\(.lane)/\(.source)"]')" \
+  '["ai-merge/autopilot","ai-merge/autopilot"]' \
+  "a redispatch with the review label already on keeps its lane"
+assert_eq "$(g 303 '[.lane,.source,.enrichment_source]')" '["none","unknown","unknown"]' \
+  "no review label is none; no marker is unknown"
+
+# `none` is a claim ("deliberately no review lane"), so it may only be made from
+# a complete page. On a capped page an unseen review label may simply have been
+# dropped, and the closed value set says that reads unknown, never a guess.
+capped_lane() {
+  local file; file="$(mktemp)"
+  jq -n --argjson capped "$1" '[{repo:"acme/alpha", issue:306, title:"t", state:"OPEN",
+    dispatches:["2026-11-01T10:00:00Z"], shipped_prs:[], runs:[],
+    review_events:[], label_events_capped:$capped, dispatch_markers:[],
+    enrichment:{source:"unknown",mode:"unknown"}}]' > "$file"
+  bash "$SCRIPT" --from "$file" --json | jq -r '.[0].lane'
+  rm -f "$file"
+}
+assert_eq "$(capped_lane true)" "unknown" \
+  "no review label on a capped page reads unknown, not none"
+assert_eq "$(capped_lane false)" "none" \
+  "no review label on a complete page still reads none"
+assert_eq "$(g 304 '[.lane,.source]')" '["human-merge","unknown"]' \
+  "human-merge wins over ai-merge; a marker 2h before the dispatch is an orphan"
+assert_eq "$(g 305 '[.dispatch_events[].lane]')" '["ai-merge","none"]' \
+  "an unlabel between dispatches changes the second dispatch's lane"
+assert_eq "$(g 302 '[.dispatched_at,.last_dispatched_at]')" \
+  '["2026-11-01T10:00:02Z","2026-11-01T12:00:00Z"]' \
+  "records carry first and last dispatch timestamps"
+assert_eq "$(g 302 '.dispatches | length')" "2" "dispatches stays a timestamp array"
+
+# A hand-edited or third-party dump may list dispatches out of order. first/last
+# and lane/source must still describe the same (chronologically last) dispatch.
+UNSORTED_FILE="$(mktemp)"
+jq -n '[{repo:"acme/alpha", issue:307, title:"t", state:"OPEN",
+  dispatches:["2026-11-01T12:00:00Z","2026-11-01T10:00:00Z"], shipped_prs:[], runs:[],
+  review_events:[{at:"2026-11-01T11:00:00Z", label:"ai-review-ai-merge", added:true}],
+  label_events_capped:false, dispatch_markers:[], enrichment:{source:"unknown",mode:"unknown"}}]' > "$UNSORTED_FILE"
+assert_eq "$(bash "$SCRIPT" --from "$UNSORTED_FILE" --json \
+              | jq -c '.[0] | [.dispatched_at, .last_dispatched_at, .lane]')" \
+  '["2026-11-01T10:00:00Z","2026-11-01T12:00:00Z","ai-merge"]' \
+  "out-of-order dispatches still yield first/last and a lane from the last one"
+rm -f "$UNSORTED_FILE"
+
+# A dump taken before #843 has none of the raw inputs. It must still grade
+# exactly as it did, with every new field reading unknown — never guessed.
+OLD="$(bash "$SCRIPT" --from "$FIXTURE" --json)"
+assert_eq "$(jq -c '.[] | select(.issue == 1) | [.lane,.source,.enrichment_source,.enrichment_mode,(.dispatch_events|length)]' <<< "$OLD")" \
+  '["unknown","unknown","unknown","unknown",1]' \
+  "a dump from before #843 grades with every new field unknown"
+assert_eq "$(grade_of "$OLD" 1)" "A" "old dumps still grade as before"
+
+# --- report rendering: the provenance tables (#843) --------------------------
+#
+# The main report fixture predates #843, so every provenance field reads unknown
+# and each table renders one row at most. These render from records that carry
+# real values, and compare whole rows: the section headings are emitted
+# unconditionally, so asserting on them proves nothing about group_rows.
+
+section "report rendering — provenance tables (#843)"
+
+# The data rows of one "## <heading>" table: lines starting "| " after the
+# header + separator, up to the next heading.
+table_rows() {
+  awk -v h="## $2" '
+    $0 == h { on = 1; next }
+    on && /^## / { exit }
+    on && /^\| / && !/^\| (Lane|Source|Enrichment source) \|/ { print }
+  ' <<< "$1"
+}
+
+# 1) the derivation fixture above: five issues, none shipped, all cost 0.
+PROV_FILE="$(mktemp)"
+printf '%s' "$PROV" > "$PROV_FILE"
+PROV_REPORT="$(bash "$SCRIPT" --from "$PROV_FILE" --limit all)"
+rm -f "$PROV_FILE"
+
+assert_eq "$(table_rows "$PROV_REPORT" "By lane")" \
+"| ai-merge | 1 | 0 | 0% | 2 | \$0.00 |
+| human-merge | 2 | 0 | 0% | 1 | \$0.00 |
+| none | 2 | 0 | 0% | 1.5 | \$0.00 |" \
+  "By lane: one row per populated lane, in set order, with correct counts"
+assert_eq "$(table_rows "$PROV_REPORT" "By source")" \
+"| manual | 1 | 0 | 0% | 1 | \$0.00 |
+| autopilot | 1 | 0 | 0% | 2 | \$0.00 |
+| unknown | 3 | 0 | 0% | 1.3 | \$0.00 |" \
+  "By source: populated buckets only — bridge is empty and skipped"
+assert_eq "$(table_rows "$PROV_REPORT" "By enrichment source")" \
+"| autopilot | 1 | 0 | 0% | 2 | \$0.00 |
+| interactive | 1 | 0 | 0% | 1 | \$0.00 |
+| unknown | 3 | 0 | 0% | 1.3 | \$0.00 |" \
+  "By enrichment source: populated buckets only — headless is empty and skipped"
+assert_not_contains "$(table_rows "$PROV_REPORT" "By lane")" "| unknown |" \
+  "By lane: an empty unknown bucket is skipped"
+
+# 2) shipped issues and real costs, to pin the Shipped, Rate and Cost columns.
+MONEY_FILE="$(mktemp)"
+jq -n '
+  def rec($n; $label; $src; $enr; $ships; $disp; $cost): {
+    repo: "acme/alpha", issue: $n, title: "t\($n)", state: "OPEN",
+    dispatches: $disp, shipped_prs: (if $ships then [$n] else [] end),
+    runs: [{at: "2026-11-02T10:05:00Z", ok: $ships, reason: "x", agent: "claude",
+            model: "m", turns: 1, cost: $cost, plan: "enriched"}],
+    review_events: [{at: "2026-11-02T09:00:00Z", label: $label, added: true}],
+    label_events_capped: false,
+    dispatch_markers: [ $disp[] | {at: ., source: $src} ],
+    enrichment: {source: $enr, mode: "full"}};
+  [ rec(401; "ai-review-human-merge"; "manual";    "interactive"; true;  ["2026-11-02T10:00:00Z"]; 1.25),
+    rec(402; "ai-review-human-merge"; "manual";    "interactive"; false; ["2026-11-02T10:00:00Z","2026-11-02T11:00:00Z"]; 2.5),
+    rec(403; "ai-review-ai-merge";    "autopilot"; "autopilot";   true;  ["2026-11-02T10:00:00Z"]; 0.5) ]' > "$MONEY_FILE"
+MONEY_REPORT="$(bash "$SCRIPT" --from "$MONEY_FILE" --limit all)"
+rm -f "$MONEY_FILE"
+
+assert_eq "$(table_rows "$MONEY_REPORT" "By lane")" \
+"| ai-merge | 1 | 1 | 100% | 1 | \$0.50 |
+| human-merge | 2 | 1 | 50% | 1.5 | \$3.75 |" \
+  "By lane: shipped count, rate, mean attempts and summed cost are right"
+assert_eq "$(table_rows "$MONEY_REPORT" "By source")" \
+"| manual | 2 | 1 | 50% | 1.5 | \$3.75 |
+| autopilot | 1 | 1 | 100% | 1 | \$0.50 |" \
+  "By source: manual vs autopilot split with correct sums"
+assert_eq "$(table_rows "$MONEY_REPORT" "By enrichment source")" \
+"| autopilot | 1 | 1 | 100% | 1 | \$0.50 |
+| interactive | 2 | 1 | 50% | 1.5 | \$3.75 |" \
+  "By enrichment source: autopilot vs interactive split with correct sums"
+
 # --- grading ----------------------------------------------------------------
 
 section "grading"
@@ -163,6 +348,11 @@ assert_not_contains "$REPORT" '$0.4 '           "money never renders a single de
 # --- enrichment correlation -------------------------------------------------
 
 section "enrichment correlation"
+
+assert_contains "$REPORT" "## By lane"              "report has a lane table"
+assert_contains "$REPORT" "## By source"            "report has a source table"
+assert_contains "$REPORT" "## By enrichment source" "report has an enrichment-source table"
+assert_contains "$REPORT" "| unknown |"             "old records land in the unknown rows"
 
 assert_contains "$REPORT" "## By enrichment"  "report has an enrichment section"
 assert_contains "$REPORT" "| enriched |"      "enrichment table lists enriched issues"
@@ -227,6 +417,16 @@ bash "$SCRIPT" --from /nonexistent.json >/dev/null 2>&1; rc_missing=$?
 set -e
 assert_eq "$rc_unknown" "2" "unknown option exits 2"
 assert_eq "$rc_missing" "2" "unreadable --from file exits 2"
+
+# --help prints this file's own header. A hardcoded line range silently
+# truncates the moment the header grows, which is exactly what adding the
+# provenance notes did (#843) — pin both edges of the documented set instead.
+HELP="$(bash "$SCRIPT" --help)"
+assert_contains "$HELP" "--since <spec>"   "--help documents the options"
+assert_contains "$HELP" "4  no repo could be determined" \
+  "--help reaches the last exit code (range not truncated)"
+assert_not_contains "$HELP" "set -euo pipefail" \
+  "--help stops at the header (no code leaked)"
 
 # --- summary ----------------------------------------------------------------
 

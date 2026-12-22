@@ -203,7 +203,11 @@ Then dispatch to the matching phase below.
    - an `## Acceptance Criteria` section as a `- [ ]` checklist,
    - an `## Implementation Plan` section with the **full plan content inlined
      verbatim** (not a link) — read `plan=` and paste its contents in, so the
-     implementing agent can work from the issue body alone with no extra file reads,
+     implementing agent can work from the issue body alone with no extra file reads.
+     Its first line, directly under the heading, is the hidden provenance marker
+     `<!-- enriched-by: interactive; mode: full -->` — a phased run is always
+     interactive and always full mode, and `/ai-stats` reads the line to split
+     ship rate by enrichment source (#843),
    - a `## Spec` section with just the relative path to `spec=` (linked as
      markdown) — human/reviewer reference only, not needed by the implementing agent.
 2. Clear the readiness labels — `needs-enrichment` and `❓ to-be-defined` mean
