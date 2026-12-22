@@ -3570,7 +3570,7 @@ Before any `game-*` repo is allowlisted it needs re-onboarding with
 pinned at `@v2` with a deprecated `pre-preview: true` and a stub still named
 `name: Claude` / `jobs: claude`. Tracked under freaxnx01/bridge#218.
 
-# FILE: agent-workflow/docs/ALARMS.md (@b7edf55)
+# FILE: agent-workflow/docs/ALARMS.md (@8292000)
 
 # Pipeline alarms — what pauses the pipeline, and how to resume it
 
@@ -3605,6 +3605,24 @@ pauses nothing: a 402 is a `rate_limit` and retries after the delay; a 403 is
 run refused for billing pauses as `claude_billing` instead — Anthropic exposes
 no spend endpoint to confirm against, so that class is confirmed by the CLI's
 own `terminal_reason` rather than by a budget read.
+
+A 402 with **no** request host never pauses either — it is a `rate_limit`. That
+covers an older opencode `APIError` without `metadata.url`, and the 402 opencode
+writes only to its stderr log, which `adapt-opencode-result.sh` now surfaces so
+the run stops reading as "no PR was opened" (#168). The host is deliberately
+left empty for log evidence: the log records agent-authored bash commands raw,
+so a run could otherwise forge the one field a pause depends on. One carve-out:
+a host-less 402 whose result text reads as a billing exhaustion ("credit balance
+is too low", "spend limit") stays `bug` — no retry, operator ping. A pause needs
+`claude_billing`'s structural gate (a terminal `api_error`); without it the
+account still needs a human, so the run must not retry quietly to the
+`rate_limit` cap.
+
+A log-derived 402 is reported like a timeout, not like a plain failure: the
+adapter marks it `subtype: error_provider_payment_required`, the gate runs its
+PR lookup on it, and `post-run-report.sh` grades an existing PR `ai:partial`.
+An agent opens its draft PR early and keeps working, so a mid-run refusal
+usually lands on a run whose work is already pushed (#168).
 
 A plain Claude 429 carries the same structural fields as the subscription
 billing shape, so the billing text is what separates them: without it the run
