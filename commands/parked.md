@@ -53,7 +53,7 @@ query($owner:String!,$name:String!){
   }
 }' \
   --jq '.data.repository.issues.nodes
-    | map(select([.labels.nodes[].name] | index("parked")))
+    | map(select([.labels.nodes[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?parked$"))))
     | .[] | [ .number, .title,
               ([.labels.nodes[].name] | join(",")),
               .createdAt, .author.login,
@@ -66,17 +66,28 @@ No preamble. If there are none, just say so.
 
 ### unpark
 
-Remove only the `parked` label, then confirm from a read-back that also says
-where the issue sits now:
+Remove every parked label the issue carries — `parked` or an emoji form such as
+`🧊 parked` (#579) — and nothing else, then confirm from a read-back that also
+says where the issue sits now:
 
 ```bash
-gh issue edit <n> --remove-label "parked"
+mapfile -t names < <(gh issue view <n> --json labels \
+  --jq '.labels[].name | select(test("^([^\\sA-Za-z0-9]+\\s*)?parked$"))')
+for name in "${names[@]}"; do gh issue edit <n> --remove-label "$name"; done
+
 gh issue view <n> --json number,labels,milestone \
   --jq '[.number, ([.labels[].name] | join(",")), (.milestone.title // "no milestone")] | @tsv'
 ```
 
-Report from the read-back. If `parked` is still present, say the removal
-failed and stop — do not continue to routing.
+Reading the names first is what makes this work on a repo that spells the label
+`🧊 parked`: the removal is whatever the issue actually carries, so a repo
+carrying both spellings loses both and one carrying only `unparked` loses
+nothing. Quote `"$name"` — an unquoted emoji label word-splits into two
+arguments and the removal silently misses.
+
+Report from the read-back. If any parked label is still present, say the removal
+failed and stop — do not continue to routing. If `names` was empty, say the
+issue carries no parked label and still report the read-back.
 
 **Then offer the recorded milestone back.** `repark` writes a `milestone-was:` line
 into its reason comment. Read it and **ask** before assigning — never restore
@@ -253,11 +264,11 @@ open("/tmp/fj_wip.txt","w").write(" ".join(map(str,sorted(wip))))'
 # on a label name containing a space + emoji; it isn't URL-encoded by tea api)
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=created&order=desc" \
   | python3 -c '
-import sys,json
+import sys,json,re
 wip=set(int(x) for x in open("/tmp/fj_wip.txt").read().split())
 for i in json.load(sys.stdin):
     labels=[l["name"] for l in i.get("labels") or []]
-    if "parked" not in labels: continue
+    if not any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?parked", n) for n in labels): continue
     print(i["number"],"|",i["title"],"|",",".join(labels),"|",i["created_at"],"|",(i.get("user") or {}).get("login","?"),"|","WIP" if i["number"] in wip else "")'
 
 # then, per parked issue number, its most recent reason
@@ -276,10 +287,17 @@ note, reason. No preamble. If there are none, just say so.
 
 ### unpark
 
-Remove only the `parked` label, then confirm from a read-back:
+Remove every parked label the issue carries — `parked` or an emoji form such as
+`🧊 parked` (#579) — and nothing else, then confirm from a read-back:
 
 ```bash
-tea issues edit <n> --login git-home --remove-labels "parked"
+mapfile -t names < <(tea api --login git-home "repos/$repo/issues/<n>" | python3 -c '
+import sys,json,re
+for l in json.load(sys.stdin).get("labels") or []:
+    if re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?parked", l["name"]): print(l["name"])')
+for name in "${names[@]}"; do
+  tea issues edit <n> --login git-home --remove-labels "$name"
+done
 
 tea api --login git-home "repos/$repo/issues/<n>" | python3 -c '
 import sys,json
@@ -288,9 +306,13 @@ print(i["number"], ",".join([l["name"] for l in i.get("labels") or []]),
       (i.get("milestone") or {}).get("title") or "no milestone", sep="\t")'
 ```
 
-Report from the read-back, which also says where the issue sits now. If
-`parked` is still present, say removal failed and stop — do not continue to
-routing.
+Same rule as the GitHub section: read the names first, remove what the issue
+actually carries, and quote `"$name"` so an emoji label stays one argument.
+
+Report from the read-back, which also says where the issue sits now. If any
+parked label is still present, say removal failed and stop — do not continue to
+routing. If `names` was empty, say the issue carries no parked label and still
+report the read-back.
 
 **Then offer the recorded milestone back** — same rules as the GitHub section: ask
 first, open milestones only, never recreate a closed one.
