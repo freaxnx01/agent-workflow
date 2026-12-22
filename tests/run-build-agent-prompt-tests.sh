@@ -94,6 +94,20 @@ assert_contains "$p" "The thing is broken"           "prompt carries the body"
 assert_contains "$p" "## Implementation Plan"        "prompt carries the inlined plan"
 assert_contains "$p" "Closes #42"                    "prompt still demands the closing reference"
 
+section "auth failure — stop, do not hunt for credentials (#974)"
+
+# The pipeline App token is valid for one hour; an agent step may run longer
+# (claude-timeout-minutes allows up to 100 min). Past the expiry, `git push` and
+# `gh` fail with 401 / "could not read Username", and the agent goes looking for
+# a credential elsewhere — ~/.git-credentials, ~/.config/gh, the environment.
+# That reaches outside the work dir, the external_directory ask is rejected
+# (#525), and the run ends as error_agent_cut_off, which classify-failure.sh
+# then retries into the same wall. The rule makes it stop and say why instead.
+p="$(build)"
+assert_contains "$p" "authentication error" "github prompt names the auth-failure case"
+assert_contains "$p" "do NOT look for other credentials" "github prompt forbids the credential hunt"
+assert_contains "$p" "name the failed command and its error" "github prompt asks for the error in the closing message"
+
 section "the contract now reaches the agent (#393)"
 
 assert_contains "$p" "TDD Required"                         "contract comment is included"
@@ -374,6 +388,11 @@ assert_contains "$az_tail" 'PR description'  "azdo says the closing message beco
 assert_contains "$az_tail" '3500 characters' "azdo states the length budget"
 # On GitHub the agent writes the PR body itself, so there is no budget to state.
 assert_not_contains "$gh_tail" '3500 characters' "github states no closing-message budget"
+
+# The auth-failure rule (#974) is GitHub-only: on Azure DevOps the agent either
+# has no remote at all (pipeline mode) or pushes with a credential the driver
+# owns, so there is no App-token expiry for it to recognise.
+assert_not_contains "$az_tail" "do NOT look for other credentials" "azdo prompt has no GitHub auth-failure rule"
 
 # PROMPT_PUSH=0: in a pipeline run the agent works in its own workspace behind
 # the user boundary (#591), seeded from a bundle. There is no remote there, so

@@ -183,6 +183,24 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
     printf 'The PR body MUST include "Closes #%s" on its own line so the\n' "$ISSUE_NUMBER"
     printf 'pipeline can link the PR back to this issue (find-pipeline-pr.sh\n'
     printf 'searches for that exact phrase).\n'
+
+    # #974. The App token minted at job start lives one hour; an agent step may
+    # run longer (claude-timeout-minutes allows 100 min). Past the expiry push
+    # and gh fail, and the agent goes hunting for a credential elsewhere --
+    # ~/.git-credentials, ~/.config/gh, the environment. That reaches outside
+    # the work dir, the external_directory ask is rejected (#525), and the run
+    # ends as error_agent_cut_off, which classify-failure.sh retries into the
+    # same wall. This does not keep the token alive (that is #974 Part B); it
+    # makes the run stop at the real cause and say so.
+    printf '\n'
+    printf 'If git push or gh fails with an authentication error (HTTP 401,\n'
+    printf '"Bad credentials", "could not read Username"), the pipeline token has\n'
+    printf 'expired. Stop working: do NOT look for other credentials (no reading of\n'
+    # shellcheck disable=SC2088  # prose for the agent, not a path to expand:
+    # the literal "~/.git-credentials" is what it must not go reading.
+    printf '~/.git-credentials, ~/.config/gh, or the environment for tokens). Your\n'
+    printf 'commits are kept. End the run with a closing message, and in it\n'
+    printf 'name the failed command and its error.\n'
   fi
 
   # Azure DevOps only, and both branches of it: the driver builds the PR
