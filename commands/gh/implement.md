@@ -51,12 +51,28 @@ Claude Code implements the issue on a new branch and opens a draft PR.
    If it prints `NO PLAN`, **stop** — do not label. Tell the user the issue was never
    enriched and to run `/enrich <N>` first.
 
+   Then count the plan's task headings, with the same regex `classify-turns.sh` uses:
+
+   ```bash
+   gh issue view <N> --repo <owner/repo> --json body --jq .body \
+     | grep -cE '^#{2,3} Task [0-9]+' || true
+   ```
+
+   If it prints `0`, **stop** — do not label. The plan section exists but holds no
+   `## Task N` / `### Task N` headings (usually a heading-level slip, e.g. `# Task N`
+   or `#### Task N`). Tell the user to fix the heading levels or re-run
+   `/enrich <N>`. Dispatching anyway buys a run sized blind at
+   `UNPLANNED_MAX_TURNS`, and — since there is no task to carry a `**Files:**` line —
+   a plan `check-plan-coverage.sh` calls `unverifiable`, so the AI-merge job never
+   runs and the PR sits unmerged.
+
    This is a hard stop even when precondition 4 passed, because a readable proposal
    plus acceptance criteria is *not* the same thing as a plan, and the pipeline reads
    that exact heading twice:
-   - `classify-turns.sh` sizes the turn budget from the `### Task N` headings under it.
-     No section means no size estimate, and the run falls back to
-     `UNPLANNED_MAX_TURNS` — a blind guess, not a measurement.
+   - `classify-turns.sh` sizes the turn budget from the `## Task N` / `### Task N`
+     headings under it. No section — or a section with no countable headings — means
+     no size estimate, and the run falls back to `UNPLANNED_MAX_TURNS`: a blind
+     guess, not a measurement.
    - The agent gets no task decomposition, so it spends its budget rediscovering the
      decomposition `/enrich` would have written down.
 
