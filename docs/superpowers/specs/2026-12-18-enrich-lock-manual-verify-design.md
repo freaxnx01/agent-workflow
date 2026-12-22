@@ -1,59 +1,70 @@
-# Enrich lock: manual verification campaign (#245) — design (blocked)
+# Enrich lock: manual verification runbook (#245) — design
 
-Status: **blocked — handed to a human** by `/enrich 245 --quick --headless`.
-No implementation plan was written; see *Why this is blocked*.
+Status: **approved.** The first headless run (2026-12-18) stopped here because
+running the scenarios needs a person. The operator chose option A2 on #245
+(2026-12-22): the pipeline writes a runbook, the operator executes it.
 
 ## Intent
 
-#245 asks for the manual dry-run scenarios in two lock specs to be run against
-real scratch issues:
+The `enrichment-ongoing` lock in `/enrich` and `/enrich-phased` has never been
+exercised against real issues. #245 lists 12 scenarios from
+`2026-08-04-enrich-lock-design.md` (5) and
+`2026-08-04-enrich-phased-lock-design.md` (7). The runbook turns each into
+copy-paste steps with an expected result, so the operator can run the campaign
+in one sitting with little quota.
 
-- `docs/superpowers/specs/2026-08-04-enrich-lock-design.md:212-231` (`/enrich`, 5 scenarios)
-- `docs/superpowers/specs/2026-08-04-enrich-phased-lock-design.md:236` onwards
-  (`/enrich-phased`, 7 scenarios)
+## Goals
 
-A scenario that does not behave as documented gets a bug report, not a silent
-workaround.
-
-## Why this is blocked
-
-The issue is a **manual QA campaign**, not a code change. The `ai-implement`
-pipeline runs one unattended agent session, and that session cannot carry out
-most of the scenarios:
-
-- **Stale-lock takeover** needs someone to answer a yes/no prompt
-  (`commands/enrich.md:251`, `commands/enrich-phased.md:73`).
-- **Abort at the approval gate** needs someone to decline the spec
-  (`commands/enrich.md:348`).
-- **Every `/enrich-phased` scenario** needs a real `/clear` between phases. Only
-  the user can type `/clear` (`commands/enrich-phased.md:20-22`).
-- **Lost race** needs two sessions running at once, or a hand-edited comment
-  added inside a window of a few seconds.
-- **Forgejo** needs the homelab `git-home` login, which the pipeline runner
-  doesn't have.
-
-Every full-run scenario also runs a complete brainstorm. Those runs use the
-same subscription as pipeline dispatches (the `/enrich` *Cost rules*), so the
-campaign costs real quota. Each scenario also creates scratch issues and
-comments on GitHub, which is visible outside the repo.
-
-## Options for the human
-
-1. **Run the campaign by hand, as the issue says (recommended).** An operator
-   follows the scenario lists in the two lock specs in an interactive Claude
-   Code session, against scratch issues in a private sandbox repo. Any bug that
-   turns up is filed with `/new`. The pipeline is not involved.
-2. **Reframe it as automated Layer-1 doc tests.** Assert the lock wording and
-   step order in `commands/enrich.md` and `commands/enrich-phased.md`, following
-   the `tests/run-enrich-*-doc-tests.sh` pattern. The pipeline could do this,
-   but it checks the text, not the behaviour, and it drops the issue's
-   "real scratch issues" requirement.
-3. **Split it.** The pipeline writes a runbook (scratch-repo setup, the exact
-   `gh` commands that fake each lock state, the expected label and comment
-   after each step). A human then runs it. The AC "all scenarios run" stays
-   with the human.
+- One file, `docs/ai-notes/enrich-lock-verification-runbook.md`, covers all 12
+  scenarios: setup, seed commands, action, expected state, cleanup.
+- Lock states are seeded with `gh`, so no scenario waits 24 hours and the lost
+  race does not depend on hitting a window of a few seconds.
+- About two full brainstorm runs in total. Other scenarios reuse those runs, or
+  stop as soon as the behaviour is visible.
+- Deviations end in a bug report, not a workaround.
 
 ## Non-goals
 
-- No change to the lock mechanics in either command.
-- No scratch issues created by this enrichment run.
+- Running any scenario, creating scratch issues or invoking `/enrich` from the
+  pipeline. That stays with the operator.
+- Changing `commands/enrich.md` or `commands/enrich-phased.md`.
+- Automated tests of the lock. The commands are instructions to a model; a text
+  assertion would not show that the behaviour works.
+
+## Approaches
+
+1. Operator runs the campaign straight from the two specs. No pipeline work, but
+   every seed command has to be improvised.
+2. Layer-1 doc tests. Automatable, but they check wording, not behaviour.
+3. **Runbook written by the pipeline, run by the operator (chosen, A2).**
+
+## Design decisions
+
+- **Age comes from the comment text.** Both commands parse the timestamp in the
+  lock comment's body (`commands/enrich.md` Step 1.5), so a stale lock is a new
+  comment carrying an old timestamp. No comment editing.
+- **Lost race through the takeover prompt.** The commands stand down when they
+  see a lock comment that was absent at detection and is older than their own.
+  With a stale lock seeded, the command pauses at the takeover question, after
+  detection and before acquisition. A competitor comment posted during that pause
+  is new and older by construction. A plain fresh run would need a comment
+  inserted between two back-to-back calls.
+- **Early exits release only in Phase `spec`.** The abandoned-resume scenario
+  therefore needs `phase=spec` in the state file. Seeding the state file, label
+  and comment by hand avoids a brainstorm.
+- **Scratch issues are deliberately incomplete.** A complete issue stops at the
+  readiness check, before the lock is acquired. The one exception is the
+  "already complete" half of P7.
+- **Sandbox without a pipeline.** A private throwaway repo, not
+  `agent-action-sandbox`, which is wired up and could dispatch a real run.
+- **Two clones.** `/enrich-phased` keeps its state file per checkout, so a second
+  session needs its own clone.
+
+## Known discrepancies the runbook must state
+
+- #245 says label and comment are "both cleared" at Step 6. The spec and the
+  command clear the label only; the comment stays as an audit trail. The runbook
+  expects the latter.
+- In `commands/enrich-phased.md`, Phase `spec` step 1 releases the lock on a
+  resume whose issue was closed, but does not say to delete the state file (step 3
+  does). The runbook asks the operator to record whether the file is left behind.
