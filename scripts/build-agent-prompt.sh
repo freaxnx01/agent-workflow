@@ -22,8 +22,9 @@
 # Not every comment belongs in the prompt. Pipeline-generated chatter — run
 # reports, enrichment locks, review-held notices — costs context and, in the
 # case of a prior run's failure report, invites the agent to re-litigate a past
-# run instead of doing this one. Those are dropped by pattern; everything a
-# human wrote is kept.
+# run instead of doing this one. Those are dropped by pattern. On GitHub,
+# comments by anyone who is not an OWNER, MEMBER or COLLABORATOR are dropped
+# too (#468): the repo is public, and a comment here is read as an instruction.
 #
 # Required environment variables:
 #   ISSUE_NUMBER  GitHub issue number.
@@ -92,10 +93,27 @@ body="$(printf '%s' "$issue_json" | jq -r '.body // ""')"
 #   **Review did not run**  — post-runner-block.sh toolchain blocks
 DROP_RE='^(## ai-implement (run|parked|paused)|🔒|🔓|Review held|Auto-merge held|Auto-review held|\*\*Review did not run\*\*)'
 
-comments="$(printf '%s' "$issue_json" \
+# Who may put instructions into the prompt (#468). agent-workflow is public, so
+# anyone can comment on an ai-implement issue, and the heading below tells the
+# agent a comment "governs". On GitHub only OWNER / MEMBER / COLLABORATOR
+# comments pass. CONTRIBUTOR merely means "has a merged commit". A comment with
+# no authorAssociation fails closed: a gh schema change must cost comments, not
+# security. Azure DevOps comments carry no association (forge.sh normalises
+# them to {body}) and need project membership to post, so they are not filtered.
+filter_authors=true
+[[ "${PROMPT_FORGE:-github}" == "azdo" ]] && filter_authors=false
+
+all_comments="$(printf '%s' "$issue_json" | jq -c '.comments // []')"
+trusted_comments="$(printf '%s' "$all_comments" | jq -c --argjson filter "$filter_authors" '
+    if $filter
+    then map(select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")))
+    else . end
+  ')"
+dropped_untrusted=$(( $(jq 'length' <<<"$all_comments") - $(jq 'length' <<<"$trusted_comments") ))
+
+comments="$(printf '%s' "$trusted_comments" \
   | jq -r --arg re "$DROP_RE" '
-      (.comments // [])
-      | map(.body // "")
+      map(.body // "")
       | map(select((. | test($re)) | not))
       | map(select(. != ""))
       | join("\n\n---\n\n")
@@ -164,8 +182,8 @@ if printf '%s' "$body" | grep -qi '^## Implementation Plan'; then
   has_plan=true
 fi
 
-printf 'prompt written to %s (%s bytes, has-plan=%s)\n' \
-  "$PROMPT_FILE" "$(wc -c < "$PROMPT_FILE" | tr -d ' ')" "$has_plan"
+printf 'prompt written to %s (%s bytes, has-plan=%s, dropped-untrusted=%s)\n' \
+  "$PROMPT_FILE" "$(wc -c < "$PROMPT_FILE" | tr -d ' ')" "$has_plan" "$dropped_untrusted"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'prompt-file=%s\n' "$PROMPT_FILE" >> "$GITHUB_OUTPUT"
   printf 'has-plan=%s\n' "$has_plan" >> "$GITHUB_OUTPUT"
