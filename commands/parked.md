@@ -86,8 +86,12 @@ nothing. Quote `"$name"` — an unquoted emoji label word-splits into two
 arguments and the removal silently misses.
 
 Report from the read-back. If any parked label is still present, say the removal
-failed and stop — do not continue to routing. If `names` was empty, say the
-issue carries no parked label and still report the read-back.
+failed and stop — do not continue to routing. An empty `names` is not proof that
+the issue carried no parked label: the name read runs in a process substitution,
+so its exit status is lost and a failed `gh issue view` (expired token, network,
+rate limit) also yields zero names. The read-back is what tells the two apart —
+no parked label in it means the issue carried none, one still in it means the
+read failed.
 
 **Then offer the recorded milestone back.** `repark` writes a `milestone-was:` line
 into its reason comment. Read it and **ask** before assigning — never restore
@@ -311,8 +315,9 @@ actually carries, and quote `"$name"` so an emoji label stays one argument.
 
 Report from the read-back, which also says where the issue sits now. If any
 parked label is still present, say removal failed and stop — do not continue to
-routing. If `names` was empty, say the issue carries no parked label and still
-report the read-back.
+routing. An empty `names` can equally be a failed `tea api` read — the process
+substitution hides its exit status — so let the read-back decide: no parked
+label in it means the issue carried none, one still in it means the read failed.
 
 **Then offer the recorded milestone back** — same rules as the GitHub section: ask
 first, open milestones only, never recreate a closed one.

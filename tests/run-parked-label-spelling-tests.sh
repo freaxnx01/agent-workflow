@@ -92,10 +92,14 @@ fence() {
 # that /milestone triage filters the same set the other four commands do.
 #
 #   1 (none)  2 parked  3 🧊 parked  4 unparked
-#   5 parked-later  6 roadmap  7 🗺️ roadmap  8 not parked
+#   5 parked-later  6 roadmap  7 🗺️ roadmap  8 not parked  9 -parked
 #
 # 3 and 7 are the bug. 4, 5 and 8 are the lookalikes that must stay out of the
 # parked/roadmap buckets — 8 especially, since a `\S+ ` prefix would swallow it.
+# 9 pins the matcher's deliberate breadth: the prefix token is "any run of
+# non-space, non-alphanumeric characters" so that no emoji has to be enumerated,
+# which also means a punctuation-prefixed name counts as parked. See the design
+# doc — it is accepted by design, not an oversight.
 LABELS_JSON='[
   {"number": 1, "labels": []},
   {"number": 2, "labels": ["parked"]},
@@ -104,7 +108,8 @@ LABELS_JSON='[
   {"number": 5, "labels": ["parked-later"]},
   {"number": 6, "labels": ["roadmap"]},
   {"number": 7, "labels": ["🗺️ roadmap"]},
-  {"number": 8, "labels": ["not parked"]}
+  {"number": 8, "labels": ["not parked"]},
+  {"number": 9, "labels": ["-parked"]}
 ]'
 
 FIX_ISSUES_GH="$WORK/issues-gh.json"
@@ -147,7 +152,7 @@ printf '%s' "$LABELS_JSON" | jq '[.[] | {
   user: {login: "alice"},
   body: "body of \(.number)"}]' > "$FIX_ISSUES_FJ"
 
-printf '%s\n' '[{"number": 1, "title": "backlog", "due_on": null, "open_issues": 8}]' > "$WORK/ms.json"
+printf '%s\n' '[{"number": 1, "title": "backlog", "due_on": null, "open_issues": 9}]' > "$WORK/ms.json"
 printf '%s\n' '[]' > "$WORK/empty.json"
 
 # Single-issue fixtures for the write paths. Each carries a milestone so the
@@ -165,16 +170,21 @@ issue_fixture "$WORK/issue-plain-roadmap.json" '[{"name": "roadmap"}]'
 
 # --- stubs ------------------------------------------------------------------
 #
-# Every call is logged with IFS=' ', so a correctly quoted "$name" shows up as
-# one `--remove-label 🧊 parked` tail and a word-split one does not. Reads are
-# served from fixtures through the real jq, so the command's own --jq filter is
-# what is under test.
+# Every call is logged one bracket per argument — `gh [issue] [edit] [42]
+# [--remove-label] [🧊 parked]` — because that is the only way the log can tell
+# a correctly quoted "$name" from a word-split one: joining the arguments with a
+# space (`"gh $*"`) renders `--remove-label "🧊 parked"` and the broken
+# `--remove-label $name` identically, and word-splitting an emoji label is
+# exactly the silent failure the commands warn about. Reads are served from
+# fixtures through the real jq, so the command's own --jq filter is what is
+# under test.
 # shellcheck disable=SC2016  # STUBS is code for a child bash; it must not expand here
 STUBS='
 IFS=$'"'"' \t\n'"'"'
 repo=owner/repo
+log_call() { printf "%s" "$1"; shift; printf " [%s]" "$@"; printf "\n"; }
 gh() {
-  printf "%s\n" "gh $*" >> "$LOG"
+  log_call gh "$@" >> "$LOG"
   local jqf="." i args=("$@")
   for ((i = 0; i < ${#args[@]}; i++)); do
     case "${args[i]}" in --jq|-q) jqf="${args[i+1]}" ;; esac
@@ -191,7 +201,7 @@ gh() {
   esac
 }
 tea() {
-  printf "%s\n" "tea $*" >> "$LOG"
+  log_call tea "$@" >> "$LOG"
   case "$*" in
     *"/pulls?"*) printf "[]\n" ;;
     *"/milestones?"*) cat "$FIX_MS" ;;
@@ -269,10 +279,12 @@ fj_listing "/milestone triage — Forgejo" 1,4,5,8 \
   "$(blocks "$CMDS/milestone.md" Forgejo triage 1)"
 
 # --- the two bucket commands include both spellings -------------------------
+#
+# 9 (`-parked`) is in the parked bucket on purpose — see the fixture table.
 
-gh_listing "/parked list — GitHub" 2,3 numbers \
+gh_listing "/parked list — GitHub" 2,3,9 numbers \
   "$(blocks "$CMDS/parked.md" GitHub list)"
-fj_listing "/parked list — Forgejo" 2,3 \
+fj_listing "/parked list — Forgejo" 2,3,9 \
   "$(blocks "$CMDS/parked.md" Forgejo list 1 | wipstate)"
 gh_listing "/roadmap list — GitHub" 6,7 numbers \
   "$(blocks "$CMDS/roadmap.md" GitHub list)"
@@ -289,66 +301,66 @@ fj_promote="$(blocks "$CMDS/roadmap.md" Forgejo promote 1 | subst)"
 section "/parked unpark — GitHub, emoji spelling"
 ISSUE="$WORK/issue-emoji-parked.json" run "$gh_unpark"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
-ok "removes the label the issue carries" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label 🧊 parked' "$LOG"
+ok "removes the label the issue carries, as one argument" "$(cat "$LOG")" \
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [🧊 parked]' "$LOG"
 no "does not remove a label the issue does not carry" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label parked' "$LOG"
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [parked]' "$LOG"
 no "leaves the unrelated label alone" "$(cat "$LOG")" \
-  grep -qF -- '--remove-label bug' "$LOG"
+  grep -qF -- '[--remove-label] [bug]' "$LOG"
 
 section "/parked unpark — GitHub, plain spelling"
 ISSUE="$WORK/issue-plain-parked.json" run "$gh_unpark"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
 ok "removes the label the issue carries" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label parked' "$LOG"
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [parked]' "$LOG"
 
 section "/parked unpark — GitHub, both spellings"
 ISSUE="$WORK/issue-both-parked.json" run "$gh_unpark"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
 ok "removes the plain spelling" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label parked' "$LOG"
-ok "removes the emoji spelling too" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label 🧊 parked' "$LOG"
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [parked]' "$LOG"
+ok "removes the emoji spelling too, as one argument" "$(cat "$LOG")" \
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [🧊 parked]' "$LOG"
 
 section "/parked unpark — GitHub, lookalike only"
 ISSUE="$WORK/issue-unparked.json" run "$gh_unpark"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
 no "writes nothing when only unparked is present" "$(cat "$LOG")" \
-  grep -qE '^gh issue edit' "$LOG"
+  grep -qE '^gh \[issue\] \[edit\]' "$LOG"
 
 section "/parked unpark — Forgejo, emoji spelling"
 ISSUE="$WORK/issue-emoji-parked.json" run "$fj_unpark"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
-ok "removes the label the issue carries" "$(cat "$LOG")" \
-  grep -qFx 'tea issues edit 42 --login git-home --remove-labels 🧊 parked' "$LOG"
+ok "removes the label the issue carries, as one argument" "$(cat "$LOG")" \
+  grep -qFx 'tea [issues] [edit] [42] [--login] [git-home] [--remove-labels] [🧊 parked]' "$LOG"
 no "does not remove a label the issue does not carry" "$(cat "$LOG")" \
-  grep -qFx 'tea issues edit 42 --login git-home --remove-labels parked' "$LOG"
+  grep -qFx 'tea [issues] [edit] [42] [--login] [git-home] [--remove-labels] [parked]' "$LOG"
 
 section "/parked unpark — Forgejo, lookalike only"
 ISSUE="$WORK/issue-unparked.json" run "$fj_unpark"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
 no "writes nothing when only unparked is present" "$(cat "$LOG")" \
-  grep -qE '^tea issues edit' "$LOG"
+  grep -qE '^tea \[issues\] \[edit\]' "$LOG"
 
 section "/roadmap promote — GitHub, emoji spelling"
 ISSUE="$WORK/issue-emoji-roadmap.json" run "$gh_promote"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
-ok "removes the label the issue carries" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label 🗺️ roadmap' "$LOG"
+ok "removes the label the issue carries, as one argument" "$(cat "$LOG")" \
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [🗺️ roadmap]' "$LOG"
 ok "still schedules the milestone first" "$(cat "$LOG")" \
-  grep -qF -- '--milestone v1.2 · goal' "$LOG"
+  grep -qF -- '[--milestone] [v1.2 · goal]' "$LOG"
 
 section "/roadmap promote — GitHub, plain spelling"
 ISSUE="$WORK/issue-plain-roadmap.json" run "$gh_promote"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
 ok "removes the label the issue carries" "$(cat "$LOG")" \
-  grep -qFx 'gh issue edit 42 --remove-label roadmap' "$LOG"
+  grep -qFx 'gh [issue] [edit] [42] [--remove-label] [roadmap]' "$LOG"
 
 section "/roadmap promote — Forgejo, emoji spelling"
 ISSUE="$WORK/issue-emoji-roadmap.json" run "$fj_promote"
 ok "runs cleanly" "$OUT" test "$RC" -eq 0
-ok "removes the label the issue carries" "$(cat "$LOG")" \
-  grep -qFx 'tea issues edit 42 --login git-home --remove-labels 🗺️ roadmap' "$LOG"
+ok "removes the label the issue carries, as one argument" "$(cat "$LOG")" \
+  grep -qFx 'tea [issues] [edit] [42] [--login] [git-home] [--remove-labels] [🗺️ roadmap]' "$LOG"
 
 # --- summary ----------------------------------------------------------------
 
