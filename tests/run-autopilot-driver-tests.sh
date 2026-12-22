@@ -1042,6 +1042,11 @@ if grep -q 'issue edit' "$GH_MOCK_LOG"; then
 else
   pass "a cli usage limit writes no label"
 fi
+case "$out" in
+  *"stopping: usage limit — subscription window spent"*)
+    pass "a cli usage limit names its reason in the stop line" ;;
+  *) fail "a cli usage limit names its reason in the stop line" "output was: $out" ;;
+esac
 
 # 76 from anything but the resolved CLI wrapper is not a usage-limit signal.
 rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
@@ -1050,6 +1055,36 @@ case "$out" in
   *"o/r#41 failed (enrich exited 76)"*) pass "an override's exit 76 is a generic crash" ;;
   *) fail "an override's exit 76 is a generic crash" "output was: $out" ;;
 esac
+
+# 126/127 (#825): the host cannot run the enrich command — `claude` not on
+# the unit's PATH, or not executable. Not the issue's fault: logged, never
+# escalated, and the run stops before the next issue. Any ENRICH_CMD, not just
+# the resolved CLI wrapper — these are shell/timeout conventions.
+for host_rc in 127 126; do
+  case "$host_rc" in
+    127) host_what='command not found' ;;
+    126) host_what='command not executable' ;;
+  esac
+  rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+  out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC="$host_rc" \
+    "$DRIVER" --config "$TMPDIR_T/ap.conf" --max 2 2>&1)"
+  case "$out" in
+    *"o/r#41 skipped (host setup error — enrich exited $host_rc, $host_what; not escalated)"*)
+      pass "exit $host_rc logs a host setup error" ;;
+    *) fail "exit $host_rc logs a host setup error" "output was: $out" ;;
+  esac
+  case "$out" in
+    *"stopping: host setup error — enrich exited $host_rc, $host_what"*)
+      pass "exit $host_rc names its reason in the stop line" ;;
+    *) fail "exit $host_rc names its reason in the stop line" "output was: $out" ;;
+  esac
+  assert_eq "exit $host_rc stops before the next issue" "41" "$(cat "$ENRICH_STUB_LOG")"
+  if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+    fail "exit $host_rc writes no label" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+  else
+    pass "exit $host_rc writes no label"
+  fi
+done
 
 # resolve_enrich_cmd, called on the sourced driver.
 resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"

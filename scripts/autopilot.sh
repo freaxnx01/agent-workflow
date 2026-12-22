@@ -101,6 +101,7 @@ SDK_RUNNER_DIR="${AUTOPILOT_SDK_RUNNER_DIR:-$ROOT/scripts/sdk-runner}"
 SDK_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh"
 CLI_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich.sh"
 AUTOPILOT_STOP=0
+AUTOPILOT_STOP_REASON=''
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -148,7 +149,8 @@ resolve_enrich_cmd() {
   fi
 }
 
-# A refusal that is not the issue's fault (billing, usage limit): log it, do
+# A refusal that is not the issue's fault (billing, usage limit, a host that
+# cannot run the enrich command): log it, do
 # not escalate, and stop the run — every further issue would hit the same
 # wall. /enrich takes the enrichment-ongoing lock at Step 2.5, before this
 # process ever sees a result — a refusal arriving after that leaves the lock on
@@ -165,6 +167,14 @@ stop_run_on_refusal() {
     *) log_issue "$repo" "$n" "skipped ($reason; not escalated; enrichment-ongoing state unknown)" ;;
   esac
   AUTOPILOT_STOP=1
+  AUTOPILOT_STOP_REASON="$reason"
+}
+
+# The skip/stop reason for an enrich exit of 126 or 127 (#825).
+host_setup_reason() {
+  local what='command not found'
+  [[ "$1" == 126 ]] && what='command not executable'
+  printf 'host setup error — enrich exited %s, %s' "$1" "$what"
 }
 
 # With the SDK wrapper, a missing key or runner would fail every issue and
@@ -339,6 +349,14 @@ process_issue() {
   # Same reasoning as 75 above, and likewise only from the resolved wrapper.
   if (( rc == 76 )) && [[ "$ENRICH_CMD" == "$CLI_ENRICH_CMD" ]]; then
     stop_run_on_refusal "$repo" "$n" "usage limit — subscription window spent"
+    return 0
+  fi
+  # 126/127: the host could not run the enrich command at all — `claude` not
+  # on the unit's PATH, or not executable (#825). Shell and `timeout`
+  # conventions, so they mean this from any ENRICH_CMD. Escalating would
+  # mark every issue of every run needs-human for a host problem.
+  if (( rc == 126 || rc == 127 )); then
+    stop_run_on_refusal "$repo" "$n" "$(host_setup_reason "$rc")"
     return 0
   fi
 
@@ -546,7 +564,7 @@ main() {
       # what keeps that deterministic, whether or not a session ever spawned.
       remaining=$((remaining - 1))
       if (( AUTOPILOT_STOP )); then
-        log "stopping: API unavailable"
+        log "stopping: $AUTOPILOT_STOP_REASON"
         break 2
       fi
     done
