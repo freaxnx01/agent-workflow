@@ -21,6 +21,10 @@ creates it. The code does not wait for that; activation does: no `azdo=` line in
 a real config until the identity exists, is in `azdo_trusted` and is on
 `TAGGER_ALLOWLIST`. The bridge half is a separate issue.
 
+**Implemented under #1046.** Checked against `main` on 2026-12-23: no code has
+changed since the plan was approved. Tasks 3, 4, 5 and 7 gained notes on traps in
+the existing code; the design is unchanged.
+
 ## Global Constraints
 
 - Public repo: placeholders only (`work-org`, `work-project`, `work-uploader`,
@@ -174,6 +178,8 @@ a real config until the identity exists, is in `azdo_trusted` and is on
   - `a project name with a space reaches WIQL decoded`, asserted on
     `AZ_MOCK_STDIN_LOG`.
   - `a missing area path returns 2`.
+  - `more than 200 matches are read in chunks`: 201 ids give two
+    `workitemsbatch` calls, and an item in the second chunk can be selected.
 
 - [ ] **Step 2: Run** `bash tests/run-autopilot-azdo-candidates-tests.sh`.
   Expected: FAIL, the libraries do not exist.
@@ -182,12 +188,17 @@ a real config until the identity exists, is in `azdo_trusted` and is on
   `CONTAINS 'needs-enrichment'`; exact tag checks run on `azdo_fields` output.
   Double any single quote in the project or repo name. Read revisions and
   descriptions lazily, in order, until the limit is reached.
+  - `azdo_fields` sends all its ids in one `workitemsbatch` request, and that API
+    accepts at most 200. Call it with at most 200 ids at a time.
+  - `azdo_item_trusted` reads the later editors first and the adder second, as
+    `scripts/azdo-tag-guard.sh` does. Its header explains the race that the
+    other order opens.
 - [ ] **Step 4: Run** the same command. Expected: all PASS.
 - [ ] **Step 5: Commit** `feat(autopilot): select trusted azdo work items`
 
 ### Task 4: Headless `/enrich` on Azure DevOps
 
-**Files:** `commands/enrich.md`, `tests/run-enrich-headless-azdo-doc-tests.sh`, `tests/run-enrich-reenrich-doc-tests.sh`
+**Files:** `commands/enrich.md`, `commands/enrich-batch.md`, `tests/run-enrich-headless-azdo-doc-tests.sh`, `tests/run-enrich-reenrich-doc-tests.sh`
 
 **Interfaces:**
 
@@ -220,8 +231,16 @@ a real config until the identity exists, is in `azdo_trusted` and is on
 - [ ] **Step 3: Write the subsection**, change the intro of "Headless mode" to
   cover GitHub and Azure DevOps with Forgejo still excluded, and fix the
   Markdown branch. Interactive ADO behaviour stays as it is.
-- [ ] **Step 4: Run** both files and `bash tests/run-enrich-headless-doc-tests.sh`.
-  Expected: all PASS.
+  - Put the subsection at the end of `## Azure DevOps`, after the "Release the
+    lock" and "Do not apply `ai-implement`" text. Existing doc tests slice the
+    section by its first `azdo_description_format` and by `**HTML item` up to
+    `**Release the lock`.
+  - `commands/enrich-batch.md` says `--headless` is GitHub-only and gives that as
+    the reason for Azure DevOps too. `/enrich-batch` stays unsupported on both
+    forges; correct only the reason, and keep the words "Not supported".
+- [ ] **Step 4: Run** both files, `bash tests/run-enrich-headless-doc-tests.sh`,
+  `bash tests/run-azdo-markdown-doc-tests.sh` and
+  `bash tests/run-enrich-batch-doc-tests.sh`. Expected: all PASS.
 - [ ] **Step 5: Commit** `feat(enrich): support headless mode on Azure DevOps`
 
 ### Task 5: The enrich lane in the driver
@@ -255,6 +274,8 @@ a real config until the identity exists, is in `azdo_trusted` and is on
 
   - The ADO session sees `AZURE_DEVOPS_EXT_PAT` and neither `GH_TOKEN` nor
     `AZDO_LANE_PAT`. A GitHub session sees neither ADO variable.
+  - An `AZURE_DEVOPS_EXT_PAT` already in the driver's environment reaches
+    neither session: the ADO one gets the lane's token, the GitHub one none.
   - After a clone, `.git/config` does not contain the token, and
     `git remote get-url --push origin` prints `disabled://autopilot`.
 
@@ -275,18 +296,34 @@ a real config until the identity exists, is in `azdo_trusted` and is on
   | CLI exit 76, SDK exit 75 | same wording as the GitHub lane | none; run stops |
 
   Also: `--dry-run` prints `would: enrich headless (azdo)` and makes no PATCH
-  or POST request and no clone (reads still use curl); `max_per_run` is shared with a GitHub repo listed first.
+  or POST request through curl and no clone (reads still use curl, and WIQL is a
+  POST through `az`); `max_per_run` is shared with a GitHub repo listed first,
+  and with one listed after the `azdo=` line; a refusal on an ADO item also stops
+  the repos after it.
 
 - [ ] **Step 2: Run** `bash tests/run-autopilot-azdo-driver-tests.sh`. Expected:
   FAIL.
 - [ ] **Step 3: Implement.**
-  - Set `AZDO_ORG`, `AZDO_PROJECT` and `AZDO_REPO` from the URL in a subshell or
-    reset them per repo, so one repo's context never reaches the next.
+  - Set `AZDO_ORG`, `AZDO_PROJECT` and `AZDO_REPO` from the URL and reset them
+    per repo, so one repo's context never reaches the next. Do not run
+    `process_azdo_repo` in a subshell: `AZDO_ATTEMPTS`, `AUTOPILOT_STOP`,
+    `AUTOPILOT_STOP_REASON` and `AUTOPILOT_WROTE` would never reach `main`. Only
+    the `ENRICH_CMD` call runs in one, as in the GitHub lane.
   - Move the fetch, checkout, reset and clean steps of `sync_autopilot_clone`
     into a helper that both sync functions call.
   - Pass git credentials through `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`
     (`http.https://dev.azure.com/.extraheader`) and `GIT_CONFIG_VALUE_0`
-    (Basic auth, empty user), for the clone and fetch only.
+    (Basic auth, empty user), for the git calls that contact the remote only:
+    clone, fetch and `remote set-head origin --auto`. The last one hides its
+    failure behind `|| true`. Set `GIT_TERMINAL_PROMPT=0` on all three, so a
+    refused token fails instead of prompting.
+  - `AUTOPILOT_AZDO_CLONE_URL_BASE` (default `https://dev.azure.com`) replaces
+    the URL prefix for the clone, as `AUTOPILOT_CLONE_URL_BASE` does for GitHub,
+    so the tests can use a local `file://` origin. Document both in the header
+    of `scripts/lib/autopilot-clone.sh`.
+  - The driver's header gains `AZDO_LANE_PAT` and the new exit 3 and 5 cases.
+    `usage()` prints a fixed line range (`sed -n '3,55p'`): move its end with the
+    header, and keep the existing exit 5 text, which a test pins.
   - Load the config before the token checks. Unset `AZDO_LANE_PAT` from the
     exported environment once it is read into a shell variable.
   - `stop_run_on_refusal` reads the lock through the GitHub label helpers. Give
@@ -362,7 +399,8 @@ a real config until the identity exists, is in `azdo_trusted` and is on
   - `docs/AZDO-PIPELINE-SETUP.md` §7: every `azdo_trusted` identity, the lane's
     included, must be on `TAGGER_ALLOWLIST`. Where that file lists the tags
     `ensure-azdo-tags.sh` defines, add the three new ones.
-  - `CHANGELOG.md`: an entry under `[Unreleased]`, `Added`.
+  - `CHANGELOG.md`: an entry under `[Unreleased]`, `Added`. Create the
+    `[Unreleased]` heading above the latest release if it is absent.
   - A sandbox checklist in `docs/AUTOPILOT.md` that an operator runs before
     listing a real project: a dry run; every lane read and tag write succeeds
     with the narrow token (tag definitions already created); one item from tag to draft PR; a push
