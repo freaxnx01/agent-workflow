@@ -26,6 +26,13 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 
+# A --user unit gets systemd's minimal PATH, without ~/.local/bin — where the
+# native `claude` installer puts the binary. Without this line every enrich
+# exits 127 (`claude: command not found`), while a dry run or a manual shell
+# run still passes (#825). Add the directory if your `claude` lives elsewhere
+# (`command -v claude`). %h is expanded here like in the lines below.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
 # A --user unit inherits NOTHING from an interactive shell.
 #
 # CLAUDE_CODE_OAUTH_TOKEN comes from this file. Keep it 0600:

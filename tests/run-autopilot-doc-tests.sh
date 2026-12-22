@@ -35,6 +35,7 @@ has "AUTOPILOT.md documents billing:personal" "$DOC" 'billing:personal'
 has "AUTOPILOT.md marks the .envrc directory as an edit point" "$DOC" 'EDIT POINT'
 has "AUTOPILOT.md notes link-commands.sh for /gh:implement" "$DOC" 'link-commands.sh'
 has "agent-autopilot.service marks EDIT POINT" "$UNIT" 'EDIT POINT'
+has "agent-autopilot.service puts ~/.local/bin on PATH (#825)" "$UNIT" 'Environment=PATH=%h/.local/bin:'
 
 printf '\npassed: %d   failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
