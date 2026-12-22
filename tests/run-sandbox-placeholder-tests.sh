@@ -66,6 +66,8 @@ for p in "${PLACEHOLDERS[@]}"; do
 done
 mkdir -p "$R/.claude"; placeholder "$R/.claude/commands"; placeholder "$R/.claude/agents"
 placeholder "$R/.some-future-protected-name"
+placeholder "$R/.claude/settings.json"; placeholder "$R/.claude/settings.local.json"
+: > "$R/.umask-077-placeholder"; chmod 0400 "$R/.umask-077-placeholder"
 printf 'changed\n' > "$R/.mcp.json"
 printf '{"x":1}\n' > "$R/.vscode/settings.json"
 mkdir -p "$R/src"; printf 'code\n' > "$R/src/new.sh"
@@ -81,6 +83,9 @@ done
 assert_no_line "$s" ".claude/commands"             "placeholder .claude/commands is not staged"
 assert_no_line "$s" ".claude/agents"               "placeholder .claude/agents is not staged"
 assert_no_line "$s" ".some-future-protected-name"  "an unlisted empty 0444 file is not staged"
+assert_no_line "$s" ".umask-077-placeholder"       "an unlisted empty 0400 file is not staged"
+assert_no_line "$s" ".claude/settings.json"        "placeholder .claude/settings.json is not staged"
+assert_no_line "$s" ".claude/settings.local.json"  "placeholder .claude/settings.local.json is not staged"
 assert_line    "$s" ".mcp.json"                    "an edit to a tracked protected file is staged"
 assert_line    "$s" ".vscode/settings.json"        "a new file under a tracked .vscode/ is staged"
 assert_line    "$s" "src/new.sh"                   "a new source file is staged"

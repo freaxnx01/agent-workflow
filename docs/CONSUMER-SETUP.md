@@ -200,10 +200,10 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
    usage counts against subscription limits. Read it as "equivalent API cost".
 8. **The Claude agent runs in a sandbox: git config is read-only.** With the
    subprocess scrub (#835) the CLI runs the agent's shell inside bubblewrap and
-   masks `.git/config`, so `git push -u`, `git branch --set-upstream-to`,
-   `git remote add` and `git config` fail inside the agent session; plain
-   `git push origin HEAD:<branch>` and `gh pr create --head <branch>` work, and
-   the prompt says so. bubblewrap also leaves empty read-only placeholder files
+   masks `.git/config`: inside the agent session `git push -u` pushes but then
+   errors on the upstream write, and `git branch --set-upstream-to`,
+   `git remote add` and `git config` fail. Plain `git push origin HEAD:<branch>`
+   and `gh pr create --head <branch>` work, and the prompt says so. bubblewrap also leaves empty read-only placeholder files
    (`.bashrc`, `.mcp.json`, `.vscode`, …) in the checkout.
    `scripts/exclude-sandbox-placeholders.sh` lists them in `.git/info/exclude`,
    so no `git add` stages them. Trade-off: a genuinely new, untracked root

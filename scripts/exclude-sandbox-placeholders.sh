@@ -6,7 +6,7 @@
 # With CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1 the Claude CLI runs the agent's Bash
 # inside bubblewrap and masks protected paths with /dev/null. For each one that
 # does not exist, bwrap creates a mount point on the host: an EMPTY regular file
-# with mode 0444. Those files outlive the agent, so the pipeline's `git add -A`
+# with mode 0444 (less under a tighter umask). Those files outlive the agent, so the pipeline's `git add -A`
 # (self-fix, salvage) would commit them into the PR; inside the session they
 # are character devices that make the agent's own `git add -A` fail.
 #
@@ -16,7 +16,7 @@
 #      dangerous directories, plus names seen in a sandbox run. Directory names
 #      are excluded as files only (`/x` then `!/x/`), so a real new directory
 #      of that name is still staged.
-#   2. A sweep: every untracked, empty, mode-0444 regular file present now —
+#   2. A sweep: every untracked, empty regular file with no write bit —
 #      for names a newer CLI adds to the list. Run it before each `git add`.
 #
 # Usage: exclude-sandbox-placeholders.sh [repo-dir]   (default: cwd)
@@ -24,9 +24,11 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-# Files: sandbox-runtime DANGEROUS_FILES.
+# Files: sandbox-runtime DANGEROUS_FILES, plus the Claude settings files the
+# CLI protects on top of them.
 PLACEHOLDER_FILES=(.bash_profile .bashrc .gitconfig .gitmodules .mcp.json .profile
-                   .ripgreprc .zprofile .zshrc)
+                   .ripgreprc .zprofile .zshrc
+                   .claude/settings.json .claude/settings.local.json)
 # Normally directories: sandbox-runtime's dangerous directories, and `scripts`,
 # which the sandbox run of #835 left as a placeholder file.
 PLACEHOLDER_DIRS=(.claude .claude/agents .claude/commands .idea .vscode scripts)
@@ -40,12 +42,14 @@ wanted_patterns() {
   for name in "${PLACEHOLDER_DIRS[@]}"; do printf '/%s\n!/%s/\n' "$name" "$name"; done
 }
 
-# Untracked, empty, read-only regular files: what bwrap leaves behind.
+# Untracked, empty regular files with no write bit: what bwrap leaves behind
+# (created 0444, then narrowed by the umask).
 swept_patterns() {
-  local path
+  local path mode
   while IFS= read -r -d '' path; do
     [[ -f "$path" && ! -L "$path" && ! -s "$path" ]] || continue
-    [[ "$(stat -c '%a' -- "$path")" == "444" ]] || continue
+    mode="$(stat -c '%a' -- "$path")"
+    (( (8#$mode & 8#222) == 0 )) || continue
     printf '/%s\n' "$path"
   done < <(git ls-files --others --exclude-standard -z)
 }
