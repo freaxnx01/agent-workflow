@@ -90,18 +90,13 @@ out="$(run_case hosted-nosudo github-hosted apt-get)"
 assert_contains     "$out" "rc=0"                       "no sudo exits 0"
 assert_contains     "$out" "::warning::"                "no sudo warns"
 
-printf 'self-hosted, bwrap missing\n'
+printf 'self-hosted\n'
 out="$(USERNS_SYSCTL="$T/sysctl-present" run_case self-nobwrap self-hosted sudo apt-get sysctl)"
 assert_contains     "$out" "rc=0"                       "self-hosted exits 0"
 assert_not_contains "$out" "apt-get"                    "self-hosted installs nothing"
 assert_not_contains "$out" "sysctl"                     "self-hosted changes no kernel setting"
-assert_contains     "$out" "::warning::"                "self-hosted without bwrap warns"
-assert_contains     "$out" "RUNNER-REQUIREMENTS.md"     "warning points at the runner contract"
-
-printf 'self-hosted, bwrap present\n'
-out="$(run_case self-bwrap self-hosted bwrap)"
-assert_contains     "$out" "rc=0"                       "self-hosted with bwrap exits 0"
-assert_not_contains "$out" "::warning::"                "self-hosted with bwrap does not warn"
+assert_contains     "$out" "RUNNER-REQUIREMENTS.md"     "notice points at the runner contract"
+assert_not_contains "$out" "::warning::"                "self-hosted leaves the warning to the probe step"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]]
