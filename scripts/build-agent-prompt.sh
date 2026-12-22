@@ -100,21 +100,35 @@ DROP_RE='^(## ai-implement (run|parked|paused)|🔒|🔓|Review held|Auto-merge 
 # no authorAssociation fails closed: a gh schema change must cost comments, not
 # security. Azure DevOps comments carry no association (forge.sh normalises
 # them to {body}) and need project membership to post, so they are not filtered.
+#
+# The check is association-only, by decision B1 in
+# docs/ai-notes/specs/2026-12-19-agent-secret-and-comment-hardening-design.md:
+# an account that must be trusted gets collaborator access on the consumer repo.
+# There is deliberately no trusted-logins allowlist -- that would be a new
+# public workflow_call input on v2, and the CI overlay forbids hardcoding the
+# names. The cost is that a trusted account commenting as CONTRIBUTOR is
+# dropped, which the counter below is there to make visible.
 filter_authors=true
 [[ "${PROMPT_FORGE:-github}" == "azdo" ]] && filter_authors=false
 
-all_comments="$(printf '%s' "$issue_json" | jq -c '.comments // []')"
-trusted_comments="$(printf '%s' "$all_comments" | jq -c --argjson filter "$filter_authors" '
+# Pattern first, author second. The order does not change which comments
+# survive -- the two are independent selects -- but it is what makes the counter
+# meaningful. Counted the other way round it tallies the pipeline's own chatter,
+# which DROP_RE removes anyway, so a nonzero count becomes the normal case and
+# buries the one thing it exists to report: a human comment was withheld.
+human_comments="$(printf '%s' "$issue_json" | jq -c --arg re "$DROP_RE" '
+    (.comments // []) | map(select(((.body // "") | test($re)) | not))
+  ')"
+trusted_comments="$(printf '%s' "$human_comments" | jq -c --argjson filter "$filter_authors" '
     if $filter
     then map(select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR")))
     else . end
   ')"
-dropped_untrusted=$(( $(jq 'length' <<<"$all_comments") - $(jq 'length' <<<"$trusted_comments") ))
+dropped_untrusted=$(( $(jq 'length' <<<"$human_comments") - $(jq 'length' <<<"$trusted_comments") ))
 
 comments="$(printf '%s' "$trusted_comments" \
-  | jq -r --arg re "$DROP_RE" '
+  | jq -r '
       map(.body // "")
-      | map(select((. | test($re)) | not))
       | map(select(. != ""))
       | join("\n\n---\n\n")
     ')"

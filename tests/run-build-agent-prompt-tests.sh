@@ -49,6 +49,12 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
 # The four comment shapes that actually occur on a dispatched issue (observed
 # on #302): a human correction, the enrichment lock, the contract, a run report.
+#
+# Every one of them is OWNER, which is what actually happens: the pipeline posts
+# its chatter with the same PAT a person would use (scripts/autopilot.sh:440).
+# It also matters for coverage -- this is the only fixture exercising DROP_RE,
+# so an author association that drops these comments first would leave every
+# DROP_RE alternative untested and deletable with the suite still green.
 cat > "$tmp/issue.json" <<'JSON'
 {
   "title": "fix(runners): something broke",
@@ -57,10 +63,10 @@ cat > "$tmp/issue.json" <<'JSON'
     {"authorAssociation": "OWNER", "body": "## Correction — my root-cause analysis above was wrong\n\nIt is actually the other thing."},
     {"authorAssociation": "OWNER", "body": "🔒 Enrichment lock acquired at 2026-09-22T16:41:10Z"},
     {"authorAssociation": "OWNER", "body": "## TDD Required — Non-Negotiable\n\nCommit and push after every task.\nOpen the draft PR after the first task passes."},
-    {"authorAssociation": "CONTRIBUTOR", "body": "## ai-implement run\n\n**Outcome:** :x: failed: error_during_execution\n**Cost:** $7.28"},
+    {"authorAssociation": "OWNER", "body": "## ai-implement run\n\n**Outcome:** :x: failed: error_during_execution\n**Cost:** $7.28"},
     {"authorAssociation": "OWNER", "body": "🔓 Enrichment lock released at 2026-09-22T17:00:00Z"},
-    {"authorAssociation": "CONTRIBUTOR", "body": "## ai-implement paused\n\nPipeline paused: out_of_credits."},
-    {"authorAssociation": "CONTRIBUTOR", "body": "Review held: the review job could not find a pipeline-opened draft PR."}
+    {"authorAssociation": "OWNER", "body": "## ai-implement paused\n\nPipeline paused: out_of_credits."},
+    {"authorAssociation": "OWNER", "body": "Review held: the review job could not find a pipeline-opened draft PR."}
   ]
 }
 JSON
@@ -220,7 +226,41 @@ env ISSUE_JSON="$au_json" ISSUE_NUMBER=9 REPO=o/r PROMPT_FILE="$au_dir/az.md" \
 au_az="$(cat "$au_dir/az.md" 2>/dev/null || true)"
 assert_contains "$au_az" "NOFIELD-NOTE"   "azdo keeps comments without authorAssociation"
 assert_contains "$au_az" "OWNER-CONTRACT" "azdo keeps the contract"
+
+# The counter is the only signal that a human comment was withheld, so it must
+# not tally chatter DROP_RE removes regardless of who posted it. Here one bot
+# run report and one outsider comment are both untrusted; only the second is a
+# comment the prompt would otherwise have carried.
+chatter_stdout="$(env ISSUE_JSON='{"title":"T","body":"B","comments":[
+    {"authorAssociation":"NONE","body":"## ai-implement run\n\n**Outcome:** failed"},
+    {"authorAssociation":"NONE","body":"HUMAN-INJECT"}
+  ]}' ISSUE_NUMBER=9 REPO=o/r PROMPT_FILE="$au_dir/chatter.md" bash "$SCRIPT" 2>&1)" || true
+assert_contains "$chatter_stdout" "dropped-untrusted=1" \
+  "chatter DROP_RE removes anyway is not counted as a withheld comment"
 rm -rf "$au_dir"
+
+
+section "the azdo call sites declare the forge (#468)"
+
+# The author filter is exempted by PROMPT_FORGE=azdo, not by forge detection: an
+# azdo call path that forgot the variable would fail closed on comments that
+# carry no association and reintroduce #393 on that forge. Every call site in
+# the driver is pinned here. Line continuations are folded first so a wrapped
+# invocation is matched as one line.
+azdo_driver="$HERE/../scripts/implement-azdo.sh"
+azdo_calls="$(sed -e ':a' -e '/\\$/{N;s/\\\n//;ba' -e '}' "$azdo_driver" \
+  | grep -F 'build-agent-prompt.sh' || true)"
+if [[ -z "$azdo_calls" ]]; then
+  fail "implement-azdo.sh calls build-agent-prompt.sh" "no invocation found"
+else
+  pass "implement-azdo.sh calls build-agent-prompt.sh"
+  unpinned="$(printf '%s\n' "$azdo_calls" | grep -Fv 'PROMPT_FORGE=azdo' || true)"
+  if [[ -z "$unpinned" ]]; then
+    pass "every build-agent-prompt.sh call site passes PROMPT_FORGE=azdo"
+  else
+    fail "every build-agent-prompt.sh call site passes PROMPT_FORGE=azdo" "$unpinned"
+  fi
+fi
 
 
 section "PROMPT_FORGE=azdo — the closing instructions are forge-specific"
