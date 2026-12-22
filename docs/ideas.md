@@ -57,6 +57,8 @@ Delta worth acting on:
 Explicitly rejected from the sketch (recorded so it does not resurface): a parallel `.factory/` directory tree, a PowerShell gate runner, ten specialised agent roles, and a new control-plane component — `bridge` already occupies that slot.
 
 ## Self-build agent-workflow from @v2
+
 - id: 2026-12-22-self-build-agent-workflow-from-v2 · captured: 2026-12-22 · status: raw
 - value: A bad merge to main would no longer break the pipeline that has to repair it.
+
 agent-workflow calls its own pipeline via `uses: ./.github/workflows/agent-implement.yml` (agent.yml, review.yml), while every other factory repo pins `@v2`. Idea: self-build from the released `@v2` too (compiler-bootstrap style) and keep `./` only for the *-test workflows. Trade-off: `./` dogfoods new pipeline features immediately.
