@@ -1,0 +1,5 @@
+INFO  2026-12-16T19:15:02 +0ms service=default version=1.15.13 args=["run","--format","json","--print-logs"] starting
+INFO  2026-12-16T19:15:09 +812ms service=llm providerID=openrouter modelID=z-ai/glm-5.2 session.id=ses_log402 small=false agent=build mode=primary stream
+INFO  2026-12-16T19:15:18 +93ms service=llm providerID=openrouter modelID=anthropic/claude-haiku-4.5 session.id=ses_log402 small=true agent=title mode=subagent stream
+ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=anthropic/claude-haiku-4.5 session.id=ses_log402 small=true agent=title mode=subagent error={"error":{"name":"AI_APICallError","url":"https://openrouter.ai/api/v1/chat/completions","statusCode":402,"isRetryable":false}} stack=AI_APICallError: This request requires more credits
+INFO  2026-12-16T19:15:25 +11ms service=default shutdown

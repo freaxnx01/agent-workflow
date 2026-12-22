@@ -36,8 +36,10 @@
 #                    cannot grant and the rejected ask ended the session (#525)
 #                    — the injected permission config misses a key, so no retry
 #                    can succeed; not an attempt, no pause, no alert
-#   - rate_limit   → 429 / quota exceeded, or a provider 402 the budget check
-#                    did not confirm — retry after delay
+#   - rate_limit   → 429 / quota exceeded, a provider 402 the budget check
+#                    did not confirm, or a 402 with no provider host whose text
+#                    does not read as a billing exhaustion (#168) — retry
+#                    after delay
 #   - api_auth     → 401 / invalid token, or a provider 403 the budget check
 #                    did not confirm (a low budget does not) — operator
 #                    intervention, no retry
@@ -125,6 +127,14 @@ claude_refused_billing() {
   [[ "$terminal_reason" == "api_error" ]] || return 1
   [[ "$api_host" != "$PROVIDER_HOST" ]] || return 1
   [[ "$api_status" == "400" || "$api_status" == "402" || "$api_status" == "429" ]] || return 1
+  reads_as_billing_exhaustion
+}
+
+# reads_as_billing_exhaustion — the result text names an account out of budget.
+# TEXT, so never evidence on its own: it is claude_refused_billing's second gate
+# above, and it is also what keeps the host-less 402 branch below from quietly
+# retrying a billing refusal whose structural gate did not fire (#168).
+reads_as_billing_exhaustion() {
   printf '%s' "$result_text" \
     | grep -qiE 'usage limits?|spend limit|credit balance is too low|hit your .{0,40}limit|usage limit reached'
 }
@@ -187,6 +197,18 @@ elif claude_refused_billing; then
   # is raised or resets, so it pauses the pipeline rather than failing one
   # issue — and, as a pause class, never counts as an attempt.
   class=claude_billing
+elif [[ "$api_status" == "402" && -z "$api_host" ]] && ! reads_as_billing_exhaustion; then
+  # A 402 whose request host is unknown (#168): from opencode's log, or a
+  # stdout APIError without metadata.url. Not evidence enough to pause (only
+  # an openrouter.ai host is), but a payment refusal, not a bug — retry.
+  #
+  # Text that reads as a billing exhaustion is deliberately NOT claimed here:
+  # claude_refused_billing above needs a terminal `api_error` to make that a
+  # pause, and a 402 that carries "credit balance is too low" without one is an
+  # account an operator has to top up. It keeps its pre-#168 bucket (`bug`) —
+  # no retry, operator ping — rather than retrying to the rate_limit cap with
+  # nobody told.
+  class=rate_limit
 elif [[ "$num_turns" == "0" ]] && printf '%s' "$result_text" | grep -qiE 'model not found|ProviderModelNotFoundError'; then
   # The model id is not one OpenRouter lists (check-opencode-model.sh's
   # preflight event), or opencode itself could not resolve it. A configuration

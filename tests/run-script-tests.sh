@@ -3734,6 +3734,69 @@ rm -f "$TMP_ERR_CUT"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "error event + last tool-calls → error_during_execution"
 assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "error event + last tool-calls → result keeps the error"
 
+# #168: a main-model 402 seen only in opencode's log (sibling .log default).
+# The fixture's ERROR line is the measured opencode-ai@1.15.13 shape (three runs
+# 2026-12-16, the 402 one being game-rhyflitzer run 49879910549 — quoted in
+# docs/superpowers/specs/2026-12-18-opencode-log-402-design.md §Log format); the
+# INFO lines around it, including the forgeable `service=permission` heredoc,
+# are built on top of it.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .is_error <<<"$out")" true "log 402 → is_error true"
+assert_equals "$(jq -r .subtype <<<"$out")" error_provider_payment_required \
+  "log 402 → its own subtype, so the report grades the PR it left behind"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "log 402 → api_error_status 402"
+assert_equals "$(jq -r .api_error_host <<<"$out")" "" "log 402 → host never taken from the log"
+assert_equals "$(jq -r .result <<<"$out")" \
+  "OpenRouter refused the main model call with HTTP 402 (insufficient credits or key limit) — found in opencode's log, not on its event stream. Top up credits or raise the key limit. Model: z-ai/glm-5.2" \
+  "log 402 → fixed result naming the credit problem"
+assert_equals "$(jq -r .num_turns <<<"$out")" 1 "log 402 → turns still from the stream"
+out2="$(MODEL=openrouter/z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .api_error_status <<<"$out2")" 402 "log 402 → openrouter/ prefix on MODEL still matches"
+# `modelID=` is the one token the measured shape puts no guaranteed text after,
+# so it must match at end-of-line too — and still be the WHOLE id, not a prefix
+# of a longer one.
+TMP_EOL="$(mktemp -d)"
+cp "$FIXTURES/opencode-log-402.json" "$TMP_EOL/x.json"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter session.id=ses_x small=false agent=build error={"error":{"name":"AI_APICallError","statusCode":402}} modelID=z-ai/glm-5.2\n' \
+  > "$TMP_EOL/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_EOL/x.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "a modelID at end-of-line still matches"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=z-ai/glm-5.2-pro session.id=ses_x small=false agent=build error={"error":{"name":"AI_APICallError","statusCode":402}} stack=x\n' \
+  > "$TMP_EOL/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_EOL/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_EOL"
+assert_equals "$(jq -r .subtype <<<"$out")" success "a longer modelID sharing the prefix is another model → success"
+# Sidecar title-agent 402 only → genuine success stays success.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" LOG_FILE="$FIXTURES/opencode-log-402-title.log" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "sidecar-only 402 → success"
+# A 402 for another model id is not this run's main model.
+out="$(MODEL=mistralai/mistral-large EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "402 for another modelID → success"
+# No log at all → unchanged behaviour.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" LOG_FILE=/no/such.log bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "missing log → success"
+# Stdout evidence wins over the log.
+TMP_BOTH="$(mktemp -d)"
+{ cat "$FIXTURES/opencode-log-402.json"
+  printf '%s\n' '{"type":"error","timestamp":9000,"sessionID":"s","error":{"name":"APIError","data":{"message":"Rate limit exceeded","statusCode":429,"metadata":{"url":"https://openrouter.ai/api/v1/chat/completions"}}}}'
+} > "$TMP_BOTH/x.json"
+cp "$FIXTURES/opencode-log-402.log" "$TMP_BOTH/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BOTH/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_BOTH"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 429 "stdout error wins over log 402"
+# A real ERROR line embeds the whole prompt (~700 KB) and carries plain text
+# after the JSON, so only the FIRST JSON value on the line may be parsed.
+# Generated here rather than committed: the fixture would be a 1 MB blob.
+TMP_BIG="$(mktemp -d)"
+cp "$FIXTURES/opencode-log-402.json" "$TMP_BIG/x.json"
+BIG_TEXT="$(head -c 700000 /dev/zero | tr '\0' 'a')"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=z-ai/glm-5.2 session.id=ses_x small=false agent=build mode=primary error={"error":{"name":"AI_APICallError","statusCode":402,"requestBodyValues":{"prompt":"%s"}}} stack=AI_APICallError: %s\n' \
+  "$BIG_TEXT" "$BIG_TEXT" > "$TMP_BIG/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BIG/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_BIG"
+unset BIG_TEXT
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "a 1 MB ERROR line with trailing stack text still parses"
+
 # A rejected headless ask is its own outcome (#525). opencode asks when a
 # permission resolves to `ask`; nobody answers in a pipeline run, so the ask
 # counts as rejected and the session ends. Classifying that as a cut-off made it
@@ -3858,6 +3921,16 @@ assert_contains "$out" 'class=model_not_found' "opencode 0-turn model-not-found 
 # Cut off after a tool-calls step is a hiccup, not a verdict: retry (#558).
 out="$(adapter_to_classifier opencode-cut-after-tool-calls.json)"
 assert_contains "$out" 'class=transient' "opencode cut after tool-calls → class=transient"
+
+# A log-only main-model 402 retries and never pauses (#168). The helper pins
+# MODEL=mistralai/codestral-2508, which would not match the log's modelID, so
+# the adapter is driven directly here.
+tmp="$(mktemp --suffix=.json)"
+MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC" > "$tmp"
+out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$tmp" bash "$ROOT/scripts/classify-failure.sh")"
+rm -f "$tmp"
+assert_contains "$out" 'class=rate_limit' "log-only 402 → class=rate_limit"
+assert_contains "$out" 'pause=false'      "log-only 402 → never pauses"
 
 # A rejected headless ask is not (#525): the same permission is still missing
 # from the injected config, so a retry dies the same way.
@@ -4824,6 +4897,51 @@ cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
 assert_contains "$cap_out" 'attempt=2' "a timed-out run counts as one attempt for the cap"
 assert_contains "$cap_out" 'non-starts=0' "a timed-out run is not a non-start"
 
+section "a main-model 402 in opencode's log (#168)"
+
+# A 402 lands mid-run, and an agent opens its draft PR early, so the refusal
+# commonly hits a run whose work is already pushed. Graded against that PR, as a
+# timeout is — never reported as "no PR was opened" over an existing PR. The
+# report reads the ADAPTER's own output, so the subtype cannot drift apart.
+log402_result="$(mktemp --suffix=.json)"
+MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" \
+  bash "$ADAPT_OC" > "$log402_result"
+assert_equals "$(jq -r .subtype "$log402_result")" error_provider_payment_required \
+  "the report test reads the adapter's own result"
+
+out="$(RESULT_FILE="$log402_result" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=3,4 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':warning: stopped: the provider refused the model call (HTTP 402): plan task(s) 3, 4 have no file in the PR' \
+  "402 with a partial PR names the refusal and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "402 with a PR labels ai:partial"
+assert_not_contains "$out" 'no PR was opened' "402 with a PR never claims no PR exists"
+assert_not_contains "$out" 'failed: error_' "402 with a PR is not reported as a plain failure"
+
+out="$(RESULT_FILE="$log402_result" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "402 with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "402 with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$log402_result" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':x: failed: the provider refused the model call (HTTP 402) before a PR was opened' \
+  "402 without a PR is a failure"
+assert_contains "$out" 'LABELS: ai:failed' "402 without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "402 without a PR is never ai:partial"
+
+# The retry policy is unchanged by the new subtype: a 402 is still a temporary
+# refusal with no provider host, so it retries within the rate_limit cap.
+assert_contains "$(RESULT_FILE="$log402_result" bash "$CLASSIFY_FAIL")" 'class=rate_limit' \
+  "the log-402 subtype still classifies as rate_limit"
+rm -f "$log402_result"
+
 section "check-attempt-cap — stop redispatching an issue forever"
 
 CAP="$ROOT/scripts/check-attempt-cap.sh"
@@ -5710,6 +5828,19 @@ assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-min
   "the detector gets the cap through env"
 assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
   "the PR lookup also runs on a timeout"
+}
+
+section "main-model 402 wiring (#168)"
+# The gate's PR lookup must run on a 402 too: it lands mid-run, so without it
+# the PR the agent already pushed is reported as absent and plan coverage is
+# never graded.
+{
+assert_contains "$gate535" '"provider-payment-refused="' \
+  "the outputs step publishes whether the provider refused payment"
+assert_contains "$gate535" 'if .subtype == "error_provider_payment_required" then "true" else "false" end' \
+  "it is a boolean, not the agent-reachable subtype string"
+assert_contains "$gate535" "steps.outputs.outputs.provider-payment-refused == 'true'" \
+  "the PR lookup also runs on a main-model 402"
 }
 
 # Order, not just presence: the start marker must precede every agent step, and
