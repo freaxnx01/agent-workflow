@@ -742,7 +742,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@5a6ce84)
+# FILE: agent-workflow/docs/DECISIONS.md (@e94c1a6)
 
 # Architecture Decisions
 
@@ -808,7 +808,7 @@ Every agent step normalizes its output to the existing
 | `duration_ms`                        | number  | wall time of the agent run. Read by `post-run-report.sh`.                                            |
 | `num_turns`                          | number  | conversation turns. Read by `post-run-report.sh`.                                                    |
 | `total_cost_usd`                     | number  | best-effort; `0` if the agent doesn't surface cost (document per-agent). Read by `post-run-report.sh`. |
-| `result`                             | string  | **Load-bearing on failure**: `classify-failure.sh` pattern-matches this to bucket the failure (`rate_limit` / `api_auth` / `transient` / `task_failure` / `bug`). An empty / missing `result` on `is_error: true` falls through to `bug`. On success, surfaced in the run-report comment. New-agent adapters MUST populate this on errors so the regex hits its OpenRouter-flavored cases (added in #10) or its existing Claude-flavored ones. |
+| `result`                             | string  | **Load-bearing on failure**: `classify-failure.sh` pattern-matches this to bucket the failure (`rate_limit` / `api_auth` / `transient` / `task_failure` / `bug`). An empty / missing `result` on `is_error: true` falls through to `bug`. On success, surfaced in the run-report comment. New-agent adapters MUST populate this on errors so the regex hits its OpenRouter-flavored cases (added in #10) or its existing Claude-flavored ones. Load-bearing on success too, but only its FIRST line: `detect-token-expiry.sh` (#974) reads the `PIPELINE-TOKEN-EXPIRED` marker there, so an adapter must carry the agent's closing message through verbatim rather than summarizing or re-wrapping it. |
 | `usage.input_tokens`                 | number  | totals across the run. Read by `post-run-report.sh`.                                                 |
 | `usage.output_tokens`                | number  | totals across the run.                                                                               |
 | `usage.cache_creation_input_tokens`  | number  | `0` for agents without prompt caching.                                                               |
@@ -2667,7 +2667,9 @@ retry model, which takes the pipeline as the single source of truth
    `counts` answers the cap's own question, so consumers need not re-implement
    it: `false` for a pause class, `false` for a non-start (`turns == 0` **and**
    `cost_usd == 0`, or the rejected headless ask of #525, which does turns and
-   spends money but is still not an attempt at the work), `true` otherwise. `attempt` is omitted when `counts` is
+   spends money but is still not an attempt at the work, or a pipeline-token
+   expiry of #974, `class` `token_expired`, which ends on the pipeline's own
+   credential), `true` otherwise. `attempt` is omitted when `counts` is
    `false`, because the cap computes its number before the agent runs and a
    non-start or pause would otherwise carry the same number as the next real
    run — this way every attempt number appears on exactly one marker. It is
