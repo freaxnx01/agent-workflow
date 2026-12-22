@@ -3189,7 +3189,7 @@ agent's.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@0721117)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@39d8b5b)
 
 # The unattended enrich lane
 
@@ -3432,6 +3432,10 @@ that reason.
    leaves the issue with `enrichment-ongoing` set and no `needs-human` — the
    same silent drop described under "When something is wedged" below. Raise
    `TimeoutStartSec` to match if you raise either config value.
+   The unit also sets `Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin`:
+   a `--user` unit gets systemd's minimal PATH, which lacks `~/.local/bin`
+   where the native `claude` installer puts the binary. If `command -v claude`
+   points elsewhere on your host, add that directory (#825).
 6. **Only then** add a real repo to the allowlist.
 
 ## What the lane records for `/ai-stats`
@@ -3492,10 +3496,11 @@ script:
 | `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` could not be run against it before the first dispatch of this run (#380) — the repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent |
 | `failed (clone sync)` | The managed clone could not be updated; the issue was never touched |
 | `failed (enrich timed out after <n>s)` | The nested enrich session hit `enrich_timeout`; escalated to `needs-human` |
-| `failed (enrich exited <rc>)` | The nested enrich session crashed; escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
+| `failed (enrich exited <rc>)` | The nested enrich session crashed (any status but `124`, `126` and `127`); escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
 | `skipped (API unavailable — spend limit or credit; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=sdk` only — the Agent SDK refused for billing (org spend limit or empty credit); not the issue's fault, so no `needs-human`, and the run stops before the next issue. See "Enriching on the API credit (SDK runtime)". The `; enrichment-ongoing still set` suffix appears when this session had already taken the lock before the refusal arrived, `; enrichment-ongoing state unknown` when the labels could not be read — check the issue by hand; see "When something is wedged" |
 | `failed (…); ESCALATION FAILED: needs-human not applied, enrichment-ongoing may still be set` | Any escalation above (timeout, crash, incomplete enrich), AND the escalation call itself failed — the issue may be stuck; fix by hand |
 | `skipped (usage limit — subscription window spent; not escalated[; enrichment-ongoing still set \| state unknown])` | `enrich_runtime=cli` only — `claude --print` failed and its output says the Max subscription's usage limit (the 5-hour window) is spent; the CLI wrapper exits `76`. Not the issue's fault, so no `needs-human`, and the run stops before the next issue; the next timer firing tries again. The suffixes mean the same as for the SDK refusal above |
+| `skipped (host setup error — enrich exited <126\|127>, command not executable\|not found; not escalated[; enrichment-ongoing still set \| state unknown])` | Any runtime — the host could not run the enrich command at all, usually `claude` missing from the unit's PATH. Not the issue's fault, so no `needs-human`, and the run stops before the next issue with `stopping: host setup error …`. See "When something is wedged" (#825) |
 | `needs-human` | The enrich session hit a one-way door, a ⛔ Blocked item, or a `[low]` assumption (the last only on a repo without `accept_low=`) and handed it over |
 | `skipped (could not read labels — not dispatching)` | A post-enrich label re-read (`needs-human`, `needs-enrichment`, or `parked`) failed, or returned a state the driver did not expect; refuses to dispatch rather than guess |
 | `failed (enrich did not complete)` | The nested session exited 0 but neither enriched nor escalated the issue (prose-only reply, a denied tool, a stop on an error, or its own `needs-human` write failing) — `needs-enrichment` is still there and `needs-human` is not. Escalated to `needs-human` and the lock released, so the issue cannot silently drop out of the lane (#458) |
@@ -3521,7 +3526,7 @@ The process's own exit code, distinct from the per-line outcomes above:
 | `0` | Ran (this includes "disabled" and "already running" — neither is an error) |
 | `1` | A SIGPIPE landed after the run had already written something — a truncated run that already mutated state. A clean, no-write SIGPIPE still exits `0` |
 | `2` | Usage error |
-| `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; with `enrich_runtime=sdk` also `node` or the runner's `node_modules`) |
+| `3` | A missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; `claude` with `enrich_runtime=cli`; with `enrich_runtime=sdk` also `node` or the runner's `node_modules`) |
 | `4` | The config is invalid or unreadable — the message names the offending file and line — `enrich_runtime=sdk` is set without `AUTOPILOT_ANTHROPIC_API_KEY`, or `host.conf` holds an invalid `billing` value (#824) |
 | `5` | `GH_TOKEN` is not set or empty — launched without `direnv exec`, the `.envrc` is not `direnv allow`ed, or Passbolt was unreachable (the `.envrc` discards passbolt's errors, so an outage arrives as an empty token). Nothing was read or written |
 
@@ -3562,6 +3567,15 @@ The process's own exit code, distinct from the per-line outcomes above:
   it) or Passbolt did not answer (`passbolt get resource --id …` by hand shows
   the real error). Do not work around it by copying the PAT into
   `autopilot.env`.
+- **Every run stops with `skipped (host setup error — enrich exited 127 …)`
+  or exits `3` (`missing dependency: claude`).** The unit cannot see
+  `claude`. Check `systemctl --user show agent-autopilot.service -p Environment`
+  for the `PATH=` line from the shipped unit, and that `command -v claude`
+  (as the lane's user) lies on it; then `systemctl --user daemon-reload`.
+  A run from before #825 escalated each issue it touched instead: for
+  every issue it logged `failed (enrich exited 127)` on, remove
+  `needs-human` and put `needs-enrichment` back:
+  `gh issue edit <n> --repo <owner/repo> --remove-label needs-human --add-label needs-enrichment`.
 
 ## Prerequisite for the game repos
 
@@ -3821,7 +3835,7 @@ An alarm raised before this change lists its issues only in its body. The
 resume no longer reads that list: add `ai:paused` to those issues by hand
 before running `pipeline-resume.sh`, or re-dispatch them by hand.
 
-# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@49f97f1)
+# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@d2c2336)
 
 # Azure DevOps Pipeline Agent Setup
 
@@ -3940,6 +3954,22 @@ Do **not** grant it *Queue builds* on any pipeline. That is the default:
 verified live, a queue attempt with the job token was refused with `TF215106`.
 With that permission the agent could run any pipeline's YAML from a branch it
 pushed itself, which bypasses the CI-trigger override in sections 7 and 9.2.
+
+### 5.1 Workflow tags
+
+Create the tags agent-workflow writes before the first run, from a checkout of
+the consumer repository:
+
+```bash
+AZURE_DEVOPS_EXT_PAT=<pat> bash <agent-workflow>/scripts/ensure-azdo-tags.sh
+```
+
+It defines `ai-implement` (or `TRIGGER_TAG`), `enrichment-ongoing`, `parked`
+and `roadmap` through the Tagging API and is safe to re-run. A human tags work
+items by hand, so `ai-implement` has to exist before anyone can pick it. A tag
+write by the commands also creates a missing definition and retries once when
+Azure DevOps answers `TagDefinitionNotFoundException`
+([live notes](ai-notes/2026-12-22-azdo-tag-definition-missing.md)).
 
 ## 6. Branch policy
 
@@ -5572,7 +5602,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@c03c2be)
+# FILE: bridge/README.md (@5e9ad0e)
 
 # bridge
 
@@ -5652,7 +5682,7 @@ All under `~/.cache/bridge/` (override with `XDG_CACHE_HOME`):
 | `slots.json` | `open`, `slots prune` | slot registry (`{slots: [...]}`) — id, repo, worktree, agent, created |
 | `presence.json` | `presence` writes | `{mode: away|back|auto}` |
 | `sync.json` | `sync now`, `sync --auto` | last sync run + unpushed list + queue |
-| `repo-meta.json` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`) | per-repo topics/description/default-branch/remote URL, plus `fetched_at` |
+| `repo-meta.json` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`), clone/create | per-repo topics/description/default-branch/remote URL, plus `fetched_at` per entry and `refreshed_at` from the last full refresh |
 | `remote.list` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`) | cached union of all forge listings |
 | `issues.json` | `issues` | open-issue cache (TTL) |
 | `bridge.log` | long-running daemons | structured JSON lines (slog), rotated by `lumberjack` |
@@ -5846,7 +5876,7 @@ Tab completion: run `bridge.exe init --shell powershell` and paste the printed l
 - GitHub API `per_page=100`: owners with 100+ repos in a single visibility will be truncated.
 - Forgejo owner is hardcoded to `freax` in path-inference.
 
-# FILE: bridge/docs/cockpit.md (@63666bc)
+# FILE: bridge/docs/cockpit.md (@0865ef1)
 
 # Cockpit (WebUI), the Inbox and the Pipeline board
 
@@ -6077,9 +6107,8 @@ quota**. Read the proportions and the burn rate, not the dollars.
 - **Turns are deduplicated** on `(message.id, requestId)` across all files.
   Claude Code writes one row per content block of an assistant message, each
   repeating the same `message.usage`, so counting rows roughly doubles the cost.
-  The dispatch budget rung does **not** deduplicate, so its figures are about
-  twice these for the same turns. That is deliberate: changing what a spend gate
-  measures is a separate decision.
+  The dispatch budget rung reads the same scanner (#456), so its interactive
+  figure and this one are the same number for the same turns.
 - Subagent transcripts (`<session>/subagents/*.jsonl`, and rows with
   `isSidechain`) are included, and roll up into their parent session.
 
@@ -6507,7 +6536,7 @@ rejected for any other agent.
 5. Open the page and enter the token once with the 🔑 button.
 6. Click Enrich on one GitHub issue and check that a session card appears under Running.
 
-# FILE: bridge/docs/dispatch.md (@63666bc)
+# FILE: bridge/docs/dispatch.md (@0865ef1)
 
 # bridge dispatch
 
@@ -6538,7 +6567,7 @@ Each tick, dispatch reads open issues from every GitHub repo, applies eligibilit
 Autonomous dispatch and interactive work (spec writing, `/enrich`, issue triage) draw on the same 5-hour rolling Claude subscription quota. The usage-budget rung reserves headroom for the operator during the day so an unattended run can't eat the window needed for the next spec.
 
 It measures combined trailing-window consumption from two local sources:
-- **Interactive** — Claude Code transcripts under `~/.claude/projects/**/*.jsonl`, priced by a per-model rate table (four terms: input, output, cache read, cache write).
+- **Interactive** — Claude Code transcripts under `~/.claude/projects/**/*.jsonl`, priced by a per-model rate table (four terms: input, output, cache read, cache write). Rows are **deduplicated on `(message.id, requestId)`**: Claude Code writes one row per content block of an assistant message and every row repeats the same `message.usage`, so counting rows measures roughly twice the real spend. A row carrying neither id cannot be matched against anything and is counted as it stands. The cockpit's Stats view reads the same scanner, so the rung and the view report one number (#456).
 - **Pipeline** — a local ledger of runs `bridge dispatch` itself dispatched, each priced at a calibrated `mean_run_cost_usd`. It lives at `~/.cache/bridge/usage.json` and keeps **15 days** of runs: the rung sums only its trailing `window_hours`, but the cockpit's weekly usage view reads the previous weekly window, which reaches up to 14 days back.
 
 The rung runs **ahead of** the nightly/global/per-repo caps in `ApplyCaps` — it protects the operator, not the machine, so once the window is spent nothing else about a candidate matters. The projected cost of a candidate run accumulates within a single tick, so a tick with headroom for two runs cannot slip a third through.
@@ -6957,8 +6986,28 @@ The `usage` block configures the cockpit's Stats area only (see
 `window_budget_usd` and `mean_run_cost_usd` are empirical constants — there is no API reporting the subscription window's remaining headroom, so both are proxies that need pinning against real usage:
 
 1. Run for about a week without enabling the timer (or with it enabled and the rung watched closely).
-2. At a few points across a 5h window, compare `bridge dispatch status` against `/usage` in an interactive session, and adjust `window_budget_usd` so the rung's reported utilization tracks `/usage`.
+2. At a few points across a 5h window, compare `bridge dispatch status` against `/usage` in an interactive session, and adjust `window_budget_usd` so the rung's reported utilization tracks `/usage`. Since #456 that figure is deduplicated, so any reading noted before it — including the ones in `TODO.md` — is about 2x too high and is not comparable with one taken now.
 3. After a handful of real pipeline runs, compare their `**Cost:**` figures in the run-report comments against `mean_run_cost_usd` and adjust.
+
+### Deduplication changed the unit (#456)
+
+Until #456 the interactive half of the sum counted one transcript row per content block, each repeating the same `message.usage`. The number the rung compared against `window_budget_usd` was therefore not USD of real consumption but roughly twice it, and the constants below were never pinned against anything else.
+
+| | Before | After |
+|---|---|---|
+| Interactive sum for the same turns | raw, about 2.0x real | real |
+| `window_budget_usd` default | 12.0 | 12.0 (unchanged, never pinned) |
+| `daytime_cap` / `mean_run_cost_usd` default | 0.80 / 2.0 | unchanged |
+| Line the rung refuses at | $9.60 raw = about $4.8 real | $9.60 real |
+| Setting that restores the old trip point | n/a | `window_budget_usd` = 12.0 / 2.0 = **6.0** |
+
+**The measurement.** Over the trailing 5h, 24h and 14d of transcripts on the dev host the raw sum was **2.02, 2.00 and 2.01 times** the deduplicated one (#452 measured 1.93 over its own sample; the ratio moves with how tool-heavy the work was, because a tool-heavy turn is split across more content blocks). Over 14 days that was 18,296 usage rows for 9,501 unique `(message.id, requestId)` pairs.
+
+**The defaults do not move.** 12.0 was a placeholder that was never calibrated, so halving it to 6.0 would only preserve a trip point that was already arbitrary — and preserve the over-blocking this fixes. The honest statement is that the rung now refuses at about twice the real spend it used to, which is what the reserve was always meant to express. An operator who wants the old behaviour back verbatim sets `window_budget_usd` to 6.0. Pinning the real value still needs a human reading `/usage`, as in the procedure above.
+
+`mean_run_cost_usd` is unaffected: the pipeline half comes from the ledger, which books one entry per dispatched run and never double-counted.
+
+**Nothing changes until the rung is switched on.** The live `dispatch.json` runs with `budget_rung: false`, so this shifts no gate today (#401).
 
 ## Known approximations
 

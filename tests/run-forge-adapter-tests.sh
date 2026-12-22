@@ -195,8 +195,17 @@ while i < len(lines):
     i += 1
 print(" ".join(out))' "$genv")"
 
-assert_eq "only the four intended keys are set" \
-  "ISSUE_LABELS ISSUE_BODY ISSUE_JSON ISSUE_COMMENTS_JSON" "$keys"
+assert_eq "only the intended keys are set" \
+  "ISSUE_LABELS ISSUE_BODY ISSUE_JSON ISSUE_COMMENTS_JSON PROMPT_FORGE" "$keys"
+
+# PROMPT_FORGE travels with the payload (#468). build-agent-prompt exempts azdo
+# from its comment-author filter because the azdo branch of forge_export_issue
+# emits comments with no authorAssociation -- so the label must come from the
+# read that shaped them, not from a second signal the workflow supplies. Set
+# independently, the two can disagree and the filter fails closed on every
+# comment, which is #393 again.
+assert_eq "PROMPT_FORGE names the forge that shaped ISSUE_JSON" "github" \
+  "$(sed -n 's/^PROMPT_FORGE=//p' "$genv")"
 
 # $keys is a space-separated list of NAMES, so test membership rather than an
 # anchored `NAME=` pattern -- which could never match and would pass vacuously.
