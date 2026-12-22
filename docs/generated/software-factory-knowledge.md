@@ -3821,7 +3821,7 @@ An alarm raised before this change lists its issues only in its body. The
 resume no longer reads that list: add `ai:paused` to those issues by hand
 before running `pipeline-resume.sh`, or re-dispatch them by hand.
 
-# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@49f97f1)
+# FILE: agent-workflow/docs/AZDO-PIPELINE-SETUP.md (@d2c2336)
 
 # Azure DevOps Pipeline Agent Setup
 
@@ -3940,6 +3940,22 @@ Do **not** grant it *Queue builds* on any pipeline. That is the default:
 verified live, a queue attempt with the job token was refused with `TF215106`.
 With that permission the agent could run any pipeline's YAML from a branch it
 pushed itself, which bypasses the CI-trigger override in sections 7 and 9.2.
+
+### 5.1 Workflow tags
+
+Create the tags agent-workflow writes before the first run, from a checkout of
+the consumer repository:
+
+```bash
+AZURE_DEVOPS_EXT_PAT=<pat> bash <agent-workflow>/scripts/ensure-azdo-tags.sh
+```
+
+It defines `ai-implement` (or `TRIGGER_TAG`), `enrichment-ongoing`, `parked`
+and `roadmap` through the Tagging API and is safe to re-run. A human tags work
+items by hand, so `ai-implement` has to exist before anyone can pick it. A tag
+write by the commands also creates a missing definition and retries once when
+Azure DevOps answers `TagDefinitionNotFoundException`
+([live notes](ai-notes/2026-12-22-azdo-tag-definition-missing.md)).
 
 ## 6. Branch policy
 
@@ -5572,7 +5588,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@c03c2be)
+# FILE: bridge/README.md (@5e9ad0e)
 
 # bridge
 
@@ -5652,7 +5668,7 @@ All under `~/.cache/bridge/` (override with `XDG_CACHE_HOME`):
 | `slots.json` | `open`, `slots prune` | slot registry (`{slots: [...]}`) — id, repo, worktree, agent, created |
 | `presence.json` | `presence` writes | `{mode: away|back|auto}` |
 | `sync.json` | `sync now`, `sync --auto` | last sync run + unpushed list + queue |
-| `repo-meta.json` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`) | per-repo topics/description/default-branch/remote URL, plus `fetched_at` |
+| `repo-meta.json` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`), clone/create | per-repo topics/description/default-branch/remote URL, plus `fetched_at` per entry and `refreshed_at` from the last full refresh |
 | `remote.list` | `list -r [--refresh]`, `bridge --refresh`, `nav` (`r`/`^r`) | cached union of all forge listings |
 | `issues.json` | `issues` | open-issue cache (TTL) |
 | `bridge.log` | long-running daemons | structured JSON lines (slog), rotated by `lumberjack` |
