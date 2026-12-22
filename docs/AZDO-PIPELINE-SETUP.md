@@ -116,6 +116,22 @@ verified live, a queue attempt with the job token was refused with `TF215106`.
 With that permission the agent could run any pipeline's YAML from a branch it
 pushed itself, which bypasses the CI-trigger override in sections 7 and 9.2.
 
+### 5.1 Workflow tags
+
+Create the tags agent-workflow writes before the first run, from a checkout of
+the consumer repository:
+
+```bash
+AZURE_DEVOPS_EXT_PAT=<pat> bash <agent-workflow>/scripts/ensure-azdo-tags.sh
+```
+
+It defines `ai-implement` (or `TRIGGER_TAG`), `enrichment-ongoing`, `parked`
+and `roadmap` through the Tagging API and is safe to re-run. A human tags work
+items by hand, so `ai-implement` has to exist before anyone can pick it. A tag
+write by the commands also creates a missing definition and retries once when
+Azure DevOps answers `TagDefinitionNotFoundException`
+([live notes](ai-notes/2026-12-22-azdo-tag-definition-missing.md)).
+
 ## 6. Branch policy
 
 On the default branch, **require a pull request** and give the build service
