@@ -73,6 +73,51 @@ for line in '`PIPELINE-TOKEN-EXPIRED`' '**PIPELINE-TOKEN-EXPIRED**' '  PIPELINE-
   assert_eq "marker as '$line' → token-expired=true" "true" "$(field "$out" token-expired)"
 done
 
+section "the marker line may carry the failed command and markdown framing"
+# The prompt asks the agent to name the failed command and its error, and an
+# agent folds that onto the marker line, or frames the line as a heading or a
+# bullet, about as often as it keeps the marker alone. Missing any of them
+# reads the stop as a success and hands the half-finished draft to review.
+# shellcheck disable=SC2016  # backticks are markdown, not a command substitution
+for line in \
+  'PIPELINE-TOKEN-EXPIRED: git push -u origin fix/974 failed (HTTP 401)' \
+  '**PIPELINE-TOKEN-EXPIRED:** git push failed: HTTP 401' \
+  '`PIPELINE-TOKEN-EXPIRED` — gh pr create failed: HTTP 401' \
+  'PIPELINE-TOKEN-EXPIRED - git push failed' \
+  'PIPELINE-TOKEN-EXPIRED (git push: HTTP 401)' \
+  '## PIPELINE-TOKEN-EXPIRED' \
+  '# PIPELINE-TOKEN-EXPIRED: git push failed' \
+  '- PIPELINE-TOKEN-EXPIRED' \
+  '* PIPELINE-TOKEN-EXPIRED: git push failed' \
+  '> PIPELINE-TOKEN-EXPIRED'; do
+  clean_result "$T/fr.json" "$line"$'\nNothing else was pushed.'
+  out="$(detect "$T/fr.json")"
+  assert_eq "marker as '$line' → token-expired=true" "true" "$(field "$out" token-expired)"
+done
+
+# Leading blank lines are layout, not content: the first non-blank line counts.
+clean_result "$T/bl.json" $'\n\nPIPELINE-TOKEN-EXPIRED: git push failed (HTTP 401)'
+out="$(detect "$T/bl.json")"
+assert_eq "marker after leading blank lines → token-expired=true" "true" "$(field "$out" token-expired)"
+
+section "the marker quoted in prose on the first line is not the marker"
+# A successful run that edited this repo's prompt talks ABOUT the marker. The
+# delimiter rule after the literal is what keeps a sentence that merely starts
+# with it from tripping the detector.
+# shellcheck disable=SC2016  # backticks are markdown, not a command substitution
+for line in \
+  'Added the PIPELINE-TOKEN-EXPIRED marker to the prompt.' \
+  'The agent now prints `PIPELINE-TOKEN-EXPIRED` when push fails: tests pass.' \
+  'PIPELINE-TOKEN-EXPIRED marker added to the prompt.' \
+  '- added PIPELINE-TOKEN-EXPIRED to the prompt' \
+  'PIPELINE-TOKEN-EXPIRED_V2' \
+  'PIPELINE-TOKEN-EXPIREDX: nope'; do
+  clean_result "$T/neg.json" "$line"$'\nAll tests pass.'
+  out="$(detect "$T/neg.json")"
+  assert_eq "prose '$line' → token-expired=false" "false" "$(field "$out" token-expired)"
+  assert_eq "prose '$line' → subtype untouched" "success" "$(jq -r .subtype "$T/neg.json")"
+done
+
 section "a mention anywhere but the first line is not the marker"
 # This repo's own prompt carries the literal, so an agent editing
 # build-agent-prompt.sh ends its run talking about PIPELINE-TOKEN-EXPIRED. That

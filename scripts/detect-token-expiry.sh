@@ -65,12 +65,22 @@ if [[ "$is_error" == "true" || "$subtype" == error_* ]]; then
   exit 0
 fi
 
-# First line only, and no pipe into an early-exiting reader (#660). The optional
-# backticks and asterisks absorb the emphasis an agent tends to add around a
-# literal it was told to print verbatim.
-first_line="$(jq -r '.result // ""' "$RESULT_FILE")"
-first_line="${first_line%%$'\n'*}"
-if [[ ! "$first_line" =~ ^[[:space:]]*[\`*_]*${MARKER}[\`*_]*[[:space:]]*$ ]]; then
+# The first non-blank line only, and no pipe into an early-exiting reader
+# (#660); jq picks the line, so leading blank lines are layout, not content.
+#
+# The prompt asks for the marker alone and then for the failed command, and an
+# agent folds the two together or frames the line in markdown about as often as
+# it complies to the letter — so the line may open with a heading, bullet or
+# quote prefix, wrap the literal in emphasis, and carry the error after it. What
+# keeps prose out is the TRAILER: after the literal comes the end of the line, a
+# colon, an opening parenthesis or a spaced dash, never a plain word. "Added
+# the PIPELINE-TOKEN-EXPIRED marker" fails the anchor and "PIPELINE-TOKEN-EXPIRED
+# marker added" fails the trailer. The dashes are an alternation, not a bracket:
+# a multibyte character in a bracket breaks under LC_ALL=C.
+lead='^[[:space:]]*((#{1,6}|[-*+>])[[:space:]]+)?[`*_]*'
+trail='[`*_]*[[:space:]]*($|:|\(|(-|–|—)([[:space:]]|$))'
+first_line="$(jq -r '(.result // "") | split("\n") | map(select(test("\\S"))) | .[0] // ""' "$RESULT_FILE")"
+if [[ ! "$first_line" =~ ${lead}${MARKER}${trail} ]]; then
   emit false
   exit 0
 fi
