@@ -355,6 +355,8 @@ jobs:
           && inputs.stub-review-verdict == ''
           && steps.self_mod_guard.outputs.blocked != 'true'
         timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
 
       - name: Run agent review

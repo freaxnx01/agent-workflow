@@ -876,6 +876,8 @@ jobs:
         # token from the parent's /proc/<pid>/environ. Best-effort, never fails.
         if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' }}
         timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
 
       - name: Run Claude Code
@@ -1937,6 +1939,8 @@ jobs:
           && steps.find_pr.outputs.found == 'true'
           && inputs.stub-review-verdict == ''
         timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
 
       - name: Mark issue runner-blocked
@@ -2511,6 +2515,8 @@ jobs:
           steps.find_pr.outputs.found == 'true'
           && inputs.stub-review-verdict == ''
         timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
         run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
 
       - name: Mark issue runner-blocked
