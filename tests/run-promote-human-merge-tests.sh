@@ -51,6 +51,12 @@ assert_equals() {
   if [[ "$1" == "$2" ]]; then pass "$3"
   else fail "$3" "expected '$2' got '$1'"; fi
 }
+# grep reads the file directly — no producer process to SIGPIPE (#660).
+assert_file_matches() {
+  local file="$1" pattern="$2" name="$3"
+  if grep -qE -- "$pattern" "$file"; then pass "$name"
+  else fail "$name" "no line matching: $pattern"; fi
+}
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
@@ -143,10 +149,85 @@ env -u PR_NUMBER PATH="$MOCKS:$PATH" GH_MOCK_LOG="$tmp/gh.log" \
   GH_TOKEN=x REPO=o/r bash "$SCRIPT" >/dev/null 2>&1 || ec=$?
 assert_equals "$ec" "2" "missing PR_NUMBER → exit 2"
 
+# GH_TOKEN is not required: `just test-act` runs the gates with no
+# GITHUB_TOKEN, so the step's `${{ github.token }}` is empty there and the gh
+# mock carries the call. Requiring it would fail the whole Layer-2 gate job.
+ec=0
+: > "$tmp/gh.log"
+env -u GH_TOKEN PATH="$MOCKS:$PATH" GH_MOCK_LOG="$tmp/gh.log" \
+  REPO=o/r PR_NUMBER=42 bash "$SCRIPT" >/dev/null 2>&1 || ec=$?
+assert_equals "$ec" "0" "no GH_TOKEN (ambient gh auth) → still exits 0"
+assert_contains "$(cat "$tmp/gh.log")" 'pr ready 42 --repo o/r' "no GH_TOKEN → still promotes"
+
+section "truncation is named, never silent"
+
+# review-pr.sh caps the array at 10 and each field at 300 characters, and this
+# script caps again. A reader who is not told cannot act on owed check 11.
+long_item="$(printf 'x%.0s' {1..320})"
+out="$(promote_run "$(jq -nc --arg i "$long_item" '[{item: $i, reason: "manual gate"}]')")"
+assert_contains "$out" '…** — manual gate' "an over-long item is clipped with an ellipsis"
+
+out="$(promote_run "$(jq -nc '[range(10) | {item: "check \(.)", reason: "manual gate"}]')")"
+assert_contains "$out" '- **check 9** — manual gate' "exactly at the cap → every item is listed"
+assert_not_contains "$out" 'this list is capped' "exactly at the cap → no truncation line"
+
+out="$(promote_run "$(jq -nc '[range(12) | {item: "check \(.)", reason: "manual gate"}]')")"
+assert_contains "$out" '- **check 9** — manual gate' "over the cap → the 10th item is listed"
+assert_not_contains "$out" '- **check 10** — manual gate' "over the cap → the 11th item is dropped"
+assert_contains "$out" '… and 2 more owed — this list is capped at 10' \
+  "over the cap → the comment counts what it dropped"
+
 section "the label is defined where the pipeline creates labels"
 
-assert_contains "$(cat "$ROOT/scripts/ensure-issue-labels.sh")" 'create needs-manual-verification' \
-  "ensure-issue-labels.sh defines needs-manual-verification"
+# The script and ensure-issue-labels.sh must agree on name, colour and
+# description — the header comment in both says "keep the two in step", and
+# only this assertion makes that enforceable. The behavioural check that the
+# label is actually created lives with the other labels, in
+# tests/run-script-tests.sh's `ensure-issue-labels` section.
+script_color="$(sed -n 's/^LABEL_COLOR=//p' "$SCRIPT")"
+script_description="$(sed -n 's/^LABEL_DESCRIPTION="\(.*\)"$/\1/p' "$SCRIPT")"
+labels_line="$(sed -n 's/^create needs-manual-verification *//p' "$ROOT/scripts/ensure-issue-labels.sh")"
+assert_equals "$labels_line" "$script_color \"$script_description\"" \
+  "ensure-issue-labels.sh defines needs-manual-verification with the same colour and description"
+
+section "workflow wiring — both human-merge gates promote through the script"
+
+# The step body of `Promote draft to ready`, up to the next step. awk reads the
+# file directly, so its `exit` has no producer to SIGPIPE (#831).
+promotion_step() {
+  awk '/- name: Promote draft to ready \(human-merge/{on = 1; print; next}
+       on && /^      - name: /{exit}
+       on' "$1"
+}
+
+for wf in agent-implement.yml agent-review.yml; do
+  step="$(promotion_step "$ROOT/.github/workflows/$wf")"
+  assert_contains "$step" 'run: bash .claude-pipeline/scripts/promote-human-merge.sh' \
+    "$wf promotes through promote-human-merge.sh"
+  assert_contains "$step" 'UNVERIFIABLE:' "$wf passes the owed list to the script"
+  assert_not_contains "$step" 'gh pr comment' "$wf keeps no inline promotion comment"
+  # Agent-controlled text reaches the script through `env:` only: a `${{ }}`
+  # inside `run:` is substituted into the script source before bash sees it.
+  # shellcheck disable=SC2016  # GitHub Actions expression syntax, searched
+  # for literally in the workflow — not a shell expansion.
+  assert_not_contains "$(sed -n 's/^ *run: //p' <<<"$step")" '${{' \
+    "$wf promotion run: interpolates no expression"
+done
+
+# Without the producer job's output the env above is always empty, and the
+# label could never be applied in a real run.
+assert_file_matches "$ROOT/.github/workflows/agent-implement.yml" \
+  '^ +unverifiable: +\$\{\{ steps\.self_fix\.outputs\.unverifiable \|\| steps\.review\.outputs\.unverifiable \}\}$' \
+  "ai_review_human_merge exports the final review's owed list (self-fix wins)"
+assert_file_matches "$ROOT/.github/workflows/agent-implement.yml" \
+  '^ +UNVERIFIABLE: +\$\{\{ needs\.ai_review_human_merge\.outputs\.unverifiable \}\}$' \
+  "the implement gate reads the owed list from its producer job"
+assert_file_matches "$ROOT/.github/workflows/agent-review.yml" \
+  '^ +unverifiable: +\$\{\{ steps\.review\.outputs\.unverifiable \}\}$' \
+  "the review job exports the review's owed list"
+assert_file_matches "$ROOT/.github/workflows/agent-review.yml" \
+  '^ +UNVERIFIABLE: +\$\{\{ needs\.review\.outputs\.unverifiable \}\}$' \
+  "the review gate reads the owed list from its producer job"
 
 # --- summary ---------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

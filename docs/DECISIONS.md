@@ -2474,11 +2474,17 @@ Promotion still happens; the owed work becomes visible in state.
    one-line `$GITHUB_OUTPUT` key `unverifiable` (`[]` when none, including
    `review_failed`). `scripts/self-fix-loop.sh` forwards the *final*
    re-review's array, so the label follows the verdict the gate acts on.
+   Both caps are **stated where they bite** — a clipped field ends in `…`, and
+   a comment that dropped items counts them. A silently truncated advisory
+   reads as the whole of what is owed, which is the one way this signal can
+   mislead the human it is for.
 3. `scripts/promote-human-merge.sh` replaces the inline promotion block in both
-   human-merge gates (`agent-implement.yml`, `agent-review.yml`). With nothing
-   owed it posts exactly the pre-#263 comment and makes no label call. With
-   items owed it also creates and applies `needs-manual-verification` and names
-   each owed item in the comment.
+   human-merge gates (`ai_review_human_merge_gate` in `agent-implement.yml`,
+   `gate_human_merge` in `agent-review.yml`), each passing the producing job's
+   `unverifiable` output in through `env:`. With nothing owed it posts exactly
+   the pre-#263 comment and makes no label call. With items owed it also
+   creates and applies `needs-manual-verification` and names each owed item in
+   the comment.
 4. The array is the **shared mechanism for #260**: the AC items a reviewer
    cannot verify from the diff go into the same array with the same shape,
    rather than inventing a second channel for the same idea.

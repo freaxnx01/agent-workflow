@@ -14,11 +14,15 @@
 # this lane — so nothing here decides whether to promote.
 #
 # Required environment variables:
-#   GH_TOKEN    token for `gh`
 #   REPO        owner/repo
 #   PR_NUMBER   PR to promote
 #
 # Optional environment variables:
+#   GH_TOKEN      token for `gh` (or ambient gh auth), as for every other
+#                 gh-calling script here. Not required: `act` runs the gates
+#                 with no GITHUB_TOKEN, so `${{ github.token }}` is empty there
+#                 and the gh mock carries the call — a hard requirement would
+#                 fail the whole Layer-2 gate job on a token it never needs.
 #   UNVERIFIABLE  JSON array of {item, reason}. Empty or `[]` means nothing is
 #                 owed. Anything set but unreadable is treated as owed — the
 #                 conservative side of a signal that only adds a label.
@@ -37,7 +41,6 @@ require_env() {
   fi
 }
 
-require_env GH_TOKEN
 require_env REPO
 require_env PR_NUMBER
 
@@ -48,12 +51,19 @@ PLAIN_COMMENT='Reviewed ✓ — promoted to ready. Merge is yours.'
 
 LOST_LIST='- the review reported verification owed, but its list could not be read'
 
+CAP=10
+FIELD_CHARS=300
+
 # One bullet line per owed check, or nothing at all when nothing is owed.
 # review-pr.sh already bounds the array it emits; this bounds it again because a
 # forged job output reaches here too (#535) and the result becomes an API
 # request body. A value that is set but holds no readable item still earns the
 # label, with a line saying the list was lost — failing towards the label is the
 # conservative side of an advisory signal.
+#
+# What either bound dropped is said out loud — a trailing count for the items,
+# a `…` for a clipped field. A human reading the PR cannot act on owed check 11
+# without being told it exists.
 owed_items() {
   local owed="${UNVERIFIABLE:-}"
   [[ -n "$owed" ]] || return 0
@@ -61,13 +71,19 @@ owed_items() {
     printf '%s\n' "$LOST_LIST"
     return 0
   fi
-  jq -r --arg lost "$LOST_LIST" '
+  jq -r --arg lost "$LOST_LIST" --argjson cap "$CAP" --argjson chars "$FIELD_CHARS" '
+    def clip: tostring | gsub("[\\r\\n]+"; " ")
+      | if length > $chars then .[0:($chars - 1)] + "…" else . end;
     if length == 0 then empty
     else
-      [ .[0:10][]
+      [ .[]
         | select(type == "object")
-        | "- **\(.item // "" | tostring | gsub("[\\r\\n]+"; " ") | .[0:300])** — \(.reason // "" | tostring | gsub("[\\r\\n]+"; " ") | .[0:300])" ]
-      | (if length == 0 then [$lost] else . end)
+        | "- **\(.item // "" | clip)** — \(.reason // "" | clip)" ] as $lines
+      | if ($lines | length) == 0 then [$lost]
+        elif ($lines | length) > $cap then
+          ($lines | .[0:$cap])
+          + ["- _(… and \(($lines | length) - $cap) more owed — this list is capped at \($cap).)_"]
+        else $lines end
       | .[]
     end' <<<"$owed" 2>/dev/null || printf '%s\n' "$LOST_LIST"
 }

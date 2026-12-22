@@ -1553,6 +1553,23 @@ assert_contains "$body" '- **Console stays empty** — needs a browser' "comment
 assert_equals "$(tail -n1 <<<"$body" | grep -c '^<!-- ai-review: ')" "1" "ai-review marker stays the last line (#263)"
 assert_not_contains "$(tail -n1 <<<"$body")" 'unverifiable' "ai-review marker schema unchanged (#263)"
 
+# The caps (10 items, 300 characters a field) are stated in the comment, not
+# applied silently — a reader cannot act on owed check 11 without being told it
+# exists (#263 review).
+out="$(review_run review-approve-unverifiable-capped.json)"
+line="$(grep '^unverifiable=' <<<"$out" || true)"
+arr="${line#unverifiable=}"
+assert_equals "$(jq 'length' <<<"$arr")" "10" "the owed list is capped at 10 (#263)"
+summary_file="$(sed -n 's/^summary-file=//p' <<<"$out")"
+assert_equals "$(jq '.unverifiable_omitted' "$summary_file")" "2" "summary-file records what the cap dropped (#263)"
+assert_equals "$(jq -r '.unverifiable[0].reason | length' "$summary_file")" "300" "an over-long field is clipped to 300 characters (#263)"
+assert_equals "$(jq -r '.unverifiable[0].reason | .[-1:]' "$summary_file")" "…" "a clipped field ends in an ellipsis (#263)"
+body="$(marker_run review-approve-unverifiable-capped.json)"
+assert_contains "$body" '- **owed check 8** — needs a human' "the 10th owed item is listed (#263)"
+assert_not_contains "$body" '- **owed check 9** — needs a human' "the 11th owed item is dropped (#263)"
+assert_contains "$body" '… and 2 more the reviewer reported — this list is capped at 10' \
+  "the comment says how many owed items the cap dropped (#263)"
+
 out="$(review_run review-approve.json)"
 assert_contains "$out" 'unverifiable=[]' "no field → unverifiable=[] (#263)"
 assert_not_contains "$(marker_run review-approve.json)" '### Verification owed' "no field → no section (#263)"
@@ -4319,6 +4336,10 @@ assert_contains "$log" 'label create agent:opencode --repo owner/repo' "creates 
 # Gate labels (review flows ADR-002/ADR-004, named by ADR-009; chaining epic #4)
 assert_contains "$log" 'label create ai-review-ai-merge --repo owner/repo'    "creates ai-review-ai-merge"
 assert_contains "$log" 'label create ai-review-human-merge --repo owner/repo' "creates ai-review-human-merge"
+# Stamped by promote-human-merge.sh when the reviewer reports a test gate it
+# could not run. Seeded here so the script's own `gh label create` is a
+# fallback, not the only definition of its colour and description (#263).
+assert_contains "$log" 'label create needs-manual-verification --repo owner/repo' "creates needs-manual-verification (#263)"
 assert_contains "$log" 'label create ai-chain --repo owner/repo'        "creates ai-chain"
 assert_contains "$log" 'label create ai:chain-paused --repo owner/repo' "creates ai:chain-paused"
 assert_not_contains "$log" 'label create ai-auto-review'  "does not create deprecated ai-auto-review"
