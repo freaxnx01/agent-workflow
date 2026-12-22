@@ -1,7 +1,8 @@
 # Autopilot: pick the enrich model per issue — design
 
-Issue: #486 (follow-up to #456). Status: **blocked on one human decision** —
-see "Open decision" below. Written by a headless `/enrich --quick` run.
+Issue: #486 (follow-up to #456). Status: **approved**. The one
+open decision (`model:fable`) was settled by the operator on 2026-12-22, see
+"Decided" below. Written by headless `/enrich --quick` runs.
 
 ## Intent
 
@@ -52,12 +53,15 @@ log the pick so the cost effect can be measured.
 1. **Operator pin.** `MODEL` set in the lane's environment (`autopilot.env`)
    wins for every issue; reason `MODEL pinned`. Today `MODEL` already applies to
    every issue (`docs/AUTOPILOT.md:167`), so this keeps an operator's explicit
-   choice intact.
+   choice intact. The driver handles this stage: it skips the issue read, and it
+   resolves the pin through `allowed_model_or_fallback` first, so the log names
+   the model that really runs.
 2. **Explicit label.** `model:opus` → `claude-opus-5`; `model:sonnet` →
    `claude-sonnet-5`. `model:haiku` → Sonnet (clamped). Other `model:*` labels
    (OpenRouter ids) are implement-pipeline choices and are ignored here.
 3. **`model:fable`** (the only design signal — the heuristic never picks Fable,
-   `blocked-models.sh:23`) → **see Open decision**.
+   `blocked-models.sh:23`) → Opus; reason `label model:fable, Opus for enrich`.
+   The label is not touched, so the implement run still uses Fable.
 4. **`bug` label** → Opus; reason `label bug`. The lane cannot tell a known
    cause from an unknown one, and at enrichment time the cause is usually
    unknown.
@@ -66,7 +70,11 @@ log the pick so the cost effect can be measured.
    → Opus; reason `heuristic: architecture keywords`.
 6. **Default** → `claude-sonnet-5`; reason `default`.
 
-Output: one line `<model>\t<reason>` on stdout. Query-only, no `gh` calls.
+Labels are compared as whole lines, so `debug` is not `bug`. With several
+`model:*` labels the order is opus, sonnet, haiku, fable.
+
+Stages 2 to 6 are the lib's: one line `<model>\t<reason>` on stdout.
+Query-only, no `gh` calls.
 
 ### Driver wiring (`scripts/autopilot.sh`)
 
@@ -74,7 +82,14 @@ Output: one line `<model>\t<reason>` on stdout. Query-only, no `gh` calls.
   `gh issue view <n> --repo <repo> --json labels,title,body`. If the read fails,
   classify with empty labels/body (→ default Sonnet) and reason
   `default (issue read failed)`. A wrong model is a cost question, not a safety
-  one; the post-enrich label re-reads still gate dispatch.
+  one; the post-enrich label re-reads still gate dispatch. Empty or invalid
+  JSON counts as a failed read.
+- Strip a previous enrichment from the body before classifying
+  (`enrich_body_strip_markdown`, `scripts/lib/enrich-body.sh`). Every inlined
+  plan holds the word "Architecture", so without this any re-enriched issue
+  would go to Opus. If the strip fails, classify the raw body.
+- The pick is a local variable. It never becomes the global `MODEL`, or the
+  first issue's pick would pin the rest of the run.
 - Log a separate line `model: <model> (<reason>)` via `log_issue`, in both real
   and dry runs. Separate, not a suffix: existing driver tests match the
   `would: enrich …` and outcome lines as substrings
@@ -87,26 +102,26 @@ Output: one line `<model>\t<reason>` on stdout. Query-only, no `gh` calls.
 
 `docs/AUTOPILOT.md`: replace the "Model:" paragraph with the classification
 order, and add the `model: <model> (<reason>)` row to the log-line table.
-Update the `MODEL` line in `autopilot.sh`'s header comment.
+Update the `MODEL` line in `autopilot.sh`'s header comment, and the sentence in
+`commands/enrich.md` that says the lane takes one `MODEL` per run.
 
-## Open decision
+## Decided
 
-**`model:fable` (graphics/design) issues on the lane:**
+**`model:fable` (graphics/design) issues on the lane fall back to Opus**
+(operator, 2026-12-22, comment on #486). The lane keeps moving, the spec for
+design work is written by the strongest allowed model, and the label stays on
+the issue for the implement run. Rejected: escalating to `needs-human` without
+running a session.
 
-- **(a) Fall back to Opus.** The lane keeps moving; the spec for design work is
-  written by the strongest allowed model. `model:fable` stays on the issue, so
-  the implement run still uses Fable. Cost: a one-argument change — pass
-  `claude-opus-5` as the substitute to `allowed_model_or_fallback`.
-- **(b) Route to a human.** Skip the nested session and escalate with
-  `needs-human` (reason `design issue — Fable not available unattended`). This
-  keeps the person who labelled it `model:fable` in charge of the spec.
+## Effect on the closed-stdout contract
 
-The repo gives no signal that settles this, and the issue lists it as a decision
-to make. Recommended: (a), because the lane exists to drain the backlog and the
-expensive Fable spend is preserved where the label is actually honoured (the
-implement run).
+The `model:` line is printed before the nested session, so a real run whose
+stdout is already closed now exits `0` before it spends anything. The contract
+itself is unchanged: exit `0` before any write, exit `1` after one. The driver
+test "SIGPIPE after a write exits exactly 1" assumed `enriched` was the only
+line of a clean run. Its setup must change so that stdout closes after the
+`model:` line; its assertions stay as they are.
 
 ## Left to the builder
 
-Fixture shape for the new lib tests, and how the driver tests feed a separate
-`issue view` fixture for the pre-enrich read versus the post-enrich re-reads.
+Nothing that changes behaviour; the plan fixes names, log text and fixtures.
