@@ -1,7 +1,7 @@
-# Review-model policy — should pre-review scale with complexity? (#191)
+# Review-model policy — pre-review does not scale with complexity (#191)
 
-Status: **draft, waiting on a human decision** (headless `/enrich`, 2026-12-18).
-No implementation plan yet: the plan depends on decision D1 below.
+Status: **approved**. D1 = option A, document only (operator comment on #191,
+2026-12-22). First drafted 2026-12-18.
 
 ## Intent
 
@@ -10,103 +10,78 @@ before the operator reviews it:
 
 1. Does a pre-review already check the implementation? **Yes.**
 2. How is its feedback handled? **Automatically.** It is posted as a PR comment
-   and gates auto-merge.
-3. Should the pre-review model be picked by complexity, the way `/route`
-   picks the implementation model, and what would it cost? **Open.** This spec
-   is about this question.
+   and gates auto-merge (ADR-002 gate 4).
+3. Should the pre-review model be picked by complexity, the way `/route` picks
+   the implementation model, and what would it cost? **No.** The strong model
+   reviews every PR. This spec records why and what it costs.
 
 ## What exists today (corrects the issue's premise)
 
 The issue says `review-pr.sh` "always reuses the same agent/model that did the
 implementation". That is no longer true:
 
-- **Separate review model.** The `review-model` input on the reusable workflow
-  defaults to `claude-opus-5` and is described as "deliberately independent of
-  the implementation model". The description argues that a reviewer *stronger*
-  than the implementer is the right default (`.github/workflows/agent-implement.yml:53-65`).
+- **Separate review model.** The `review-model` input defaults to
+  `claude-opus-5` and is "deliberately independent of the implementation model"
+  (`.github/workflows/agent-implement.yml:53-65`, `agent-review.yml:48-51`).
 
 - **Agent hard-coded to Claude.** Every review step sets `AGENT: claude` with
-  `MODEL: ${{ inputs.review-model }}`:
-  - `.github/workflows/agent-implement.yml:1938-1940`, `:2021-2023`, `:2496-2498`, `:2572-2574`
-  - `.github/workflows/agent-review.yml:365-367`
+  `MODEL: ${{ inputs.review-model }}` (`agent-implement.yml:1977-1979`,
+  `:2062-2064`, `:2548-2550`, `:2626-2628`; `agent-review.yml:378-380`). A
+  review on OpenRouter is impossible without a workflow change.
 
-  A review on OpenRouter (GPT-5.4 or any other model) is therefore impossible
-  today without a workflow change. `review-model` can only name a Claude model.
+- **Repo-wide only.** There is no per-issue review label.
 
-- **Not wired end-to-end for OpenCode.** `review-pr.sh` accepts
-  `AGENT=opencode`, but only its ad-hoc default path does anything with it
-  (`scripts/review-pr.sh:402-435`, "Real wiring per agent lands in #15").
+- **Self-fix is split.** The re-review inside the self-fix loop uses
+  `review-model`. The fix call uses the agent and model that implemented the
+  issue: `FIX_AGENT` / `FIX_MODEL` come from `needs.implement.outputs`
+  (`agent-implement.yml:2065-2066`, `:2629-2630`; `docs/DECISIONS.md:783-790`).
+  Inheriting `MODEL` is only the fallback for a caller that does not set
+  `FIX_MODEL` (`scripts/self-fix-loop.sh:145-150`). The 2026-12-18 draft of this
+  spec, and `docs/DEFAULT-MODEL-CHEATSHEET.md:39`, had this wrong.
 
-- **Repo-wide only.** `review-model` is set once per consumer repo. The
-  implementation side has per-issue `agent:*` / `model:*` labels; review has
-  nothing equivalent.
+- **Cost guard applies.** A Fable `review-model` is substituted
+  (`docs/DEFAULT-MODEL-CHEATSHEET.md:39`).
 
-- **Self-fix shares the model.** The self-fix loop inherits `review-model`
-  (`scripts/self-fix-loop.sh:39,145`, `scripts/lib/agent-cmd-claude-fix.sh:29`).
-  Changing the review model changes the re-review model too.
+## Pricing
 
-- **Denylist applies.** Blocked models are substituted on the review path as
-  well (`docs/DEFAULT-MODEL-CHEATSHEET.md:39,50-52`).
+- **Review costs quota, not dollars.** It authenticates with a
+  `CLAUDE_CODE_OAUTH_TOKEN*` secret, the flat-rate subscription. The `billing`
+  output picks the default, `_TEAM` or `_PERSONAL` token
+  (`agent-implement.yml:1988`, `agent-review.yml:382`).
 
-## Pricing — what the repo can actually say
+- **What it competes with.** Everything else on the same subscription: Claude
+  implement runs, self-fix passes of Claude-implemented issues, and enrichment
+  (#456). Implement runs on OpenCode are paid through OpenRouter and do not
+  compete.
 
-- **Claude review (today).** Review is billed through `CLAUDE_CODE_OAUTH_TOKEN`,
-  the flat-rate subscription, not per token
-  (`.github/workflows/agent-implement.yml:1949`). Its cost is **quota**. An Opus
-  review draws on the same 5-hour quota that enrichment and Claude implement
-  runs use. That quota was exhausted twice in one day (#456).
-
-- **OpenRouter models.** The only in-repo per-token figures are in
-  `docs/model-comparison.md:56,106` and `commands/route.md:88`:
-  - gpt-oss-120b ~$0.03/$0.15 per M tokens
-  - gemini-flash ~$0.10/$0.40 per M tokens
-  - qwen3.6-27b ~$0.29/$2.40 per M tokens
-
-- **GPT-5.4.** The issue names it, but the repo has **no pricing source** for it.
-  It is left unknown on purpose; nothing here guesses a price.
+- **GPT-5.4 is left unknown.** The repo has no price source for it, and the
+  chosen option does not use it.
 
 ## Goals / non-goals / anti-goals
 
 - **Goal.** A written, findable answer to "which model reviews my PR, why, and
-  what it costs". The operator should not have to ask again.
-- **Goal (only if D1 = scale).** A review-model choice that follows the same
-  shape-based policy as `/route` Step 4b.
-- **Non-goal.** Changing how the verdict gates merges (ADR-002 gate 4) or how
-  feedback is posted.
-- **Anti-goal.** A cheaper reviewer that waves bugs through. The review is the
-  merge gate, so a weaker reviewer lowers the bar for code that lands
-  unattended.
+  what does it cost".
+- **Non-goal.** Changing any workflow, input, label or script; changing how the
+  verdict gates merges or how feedback is posted.
+- **Anti-goal.** A cheaper reviewer that waves bugs through. The review is a
+  merge gate, so a weaker reviewer lowers the bar for unattended merges.
 
 ## Approaches
 
 | # | Approach | Trade-off |
 |---|---|---|
-| A | **Document only (no scaling).** Keep `review-model: claude-opus-5` repo-wide. Add an ADR recording why review is decoupled and Claude-only, and a "Review cost" section in `DEFAULT-MODEL-CHEATSHEET.md` (quota, not dollars; the self-fix coupling). Point `/route` Step 4b at it. | Docs-only, no interface change. Does not relieve #456 quota pressure. |
-| B | **Per-issue `review-model:*` label**, picked by `/route` alongside `model:*` (for example `review-model:sonnet` for small mechanical work, Opus for high-stakes). | New label set and a new resolution step on the `@v1` reusable workflow, which is a public interface. Saves quota on small PRs, at the cost of weaker review exactly where nobody looks closely. |
-| C | **Allow OpenRouter review** (`review-agent` input, wire `opencode` through `review-pr.sh`), optionally scaled as in B. | Turns review into per-token spend. Needs #15-style wiring and new failure modes (JSON verdict compliance of OpenCode models). Largest change. |
+| **A (chosen)** | **Document only.** Keep one repo-wide `review-model`. Add an ADR, a "Review cost" section in the cheat sheet, and a pointer from `/route` Step 4b. | No interface change. Does not relieve quota pressure. |
+| B | Per-issue `review-model:*` label picked by `/route`. | Extends the public `@v1` workflow interface; weakens review exactly where nobody looks closely. |
+| C | OpenRouter review via a `review-agent` input. | Per-token spend, new wiring, new failure modes for the JSON verdict. |
 
-**Recommendation: A.** The workflow's own input description argues for a
-stronger reviewer (`agent-implement.yml:55-61`). The review is the only
-automated check before an unattended merge. Quota pressure (#456) is better
-handled where it starts, in enrichment and implementation (Cost rules in
-`commands/enrich.md`). This recommendation is a judgement, not something the
-repo settles, so it is marked `[low]` below.
+## Constraints
 
-## Decisions for a human
+- ADR entries are immutable (`docs/DECISIONS.md:3-5`): append, never edit.
+- Several queued plans expect ADR-027. The number is the next free one at
+  implementation time.
+- `commands/route.md` is installed into `~/.claude/commands/`, so its link to
+  the ADR must be an absolute GitHub URL, as its model-comparison link is.
 
-- **D1 (⛔).** Choose A, B, or C.
-  - B adds an input or label to the public `@v1` workflow.
-  - C routes review to paid per-token OpenRouter spend.
+## Left to the builder
 
-  Both are one-way doors under `/enrich`'s rules. A is reversible docs.
-
-- **D2 (only if C).** Which OpenRouter model reviews, and what it costs. No
-  in-repo price exists for GPT-5.4.
-
-## Left to the builder (once D1 is made)
-
-- **If A:** ADR number and placement in `docs/DECISIONS.md`, and the wording of
-  the cheatsheet section.
-- **If B or C:** label names, precedence (label beats the repo-wide
-  `review-model`), fixture tests for the resolver, and whether the self-fix loop
-  follows the review label. It inherits today, see above.
+Nothing beyond the ADR number. The plan fixes the wording.
