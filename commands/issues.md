@@ -60,7 +60,7 @@ gh api "repos/$repo/milestones?state=open&per_page=100" \
   --jq 'sort_by(.due_on // "9999") | .[] | [.number, .title, (.due_on // "-"), .open_issues] | @tsv'
 ```
 
-`gh issue list` can't see PR links, so query the timeline via GraphQL and drop any issue that has an open linked PR (a `Closes #`/cross-reference or a development-linked PR still in flight), then drop any issue carrying the `parked` label, then any carrying the `roadmap` label.
+`gh issue list` can't see PR links, so query the timeline via GraphQL and drop any issue that has an open linked PR (a `Closes #`/cross-reference or a development-linked PR still in flight), then drop any issue carrying the `parked` label, then any carrying the `roadmap` label — matched with an optional leading emoji, so `🧊 parked` counts (#579).
 
 Add `-f ms=<number>` when a milestone is in scope; **omit the flag entirely** when
 it is not (see the trap below — an empty value is not the same as no value):
@@ -94,8 +94,8 @@ query($owner:String!,$name:String!,$ms:String){
     | "prefilter_total=\(.totalCount) fetched=\(.nodes | length)",
       (.nodes
         | map(select([.timelineItems.nodes[] | (.source // .subject) | .state] | map(select(. == "OPEN")) | length == 0))
-        | map(select([.labels.nodes[].name] | index("parked") | not))
-        | map(select([.labels.nodes[].name] | index("roadmap") | not))
+        | map(select([.labels.nodes[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?parked$")) | not))
+        | map(select([.labels.nodes[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?roadmap$")) | not))
         | .[] | {number, title, milestone: (.milestone.title // "-"), due: ((.milestone.dueOn // "-") | .[0:10]), labels: [.labels.nodes[].name], age: .createdAt, author: .author.login})'
 ```
 
@@ -195,12 +195,13 @@ print(" ".join(map(str,sorted(wip))))' > /tmp/fj_wip.txt
 # 2) open issues, newest first, minus WIP, minus parked, minus roadmap
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=created&order=desc" \
   | python3 -c '
-import sys,json
+import sys,json,re
 want = ""                             # <- resolved milestone title when scoped, else ""
 wip=set(int(x) for x in open("/tmp/fj_wip.txt").read().split())
 for i in json.load(sys.stdin):
     labels=[l["name"] for l in i.get("labels") or []]
-    if i["number"] in wip or "parked" in labels or "roadmap" in labels: continue
+    if i["number"] in wip: continue
+    if any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?(?:parked|roadmap)", n) for n in labels): continue
     m=i.get("milestone") or {}
     if want and (m.get("title") or "") != want: continue
     print(i["number"], "|", i["title"], "|", m.get("title") or "-", "|",
