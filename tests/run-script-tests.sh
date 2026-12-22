@@ -1108,6 +1108,12 @@ for marker in 'xit(' '@pytest.mark.skip' '@Ignore' '[Fact(Skip =' 't.Skip(' '@Sk
   assert_contains "$prompt_body" "$marker" "rule 2: matcher example '$marker' present"
 done
 
+# #263: the reviewer's channel for "this repo's test gate is a human action I
+# could not run" — distinct from a low-severity concern, and never a blocker.
+assert_contains "$prompt_body" '"unverifiable"' "review prompt documents the unverifiable array (#263)"
+assert_contains "$prompt_body" 'do not prevent `approve`' "review prompt: unverifiable items do not block approve (#263)"
+assert_contains "$prompt_body" 'machine checks are the gate' "review prompt: leave empty when machine checks are the gate (#263)"
+
 section "review-pr — verdict paths + idempotency + oversized diff"
 
 REVIEW="$ROOT/scripts/review-pr.sh"

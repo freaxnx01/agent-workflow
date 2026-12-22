@@ -66,14 +66,31 @@ Return **exactly one** JSON object on stdout — no prose, no Markdown fence:
   "summary": "one-paragraph summary of the change and your decision",
   "concerns": [
     { "severity": "high" | "medium" | "low", "message": "specific, actionable concern with file:line if applicable" }
+  ],
+  "unverifiable": [
+    { "item": "a verification the repo's test gate requires that this review could not run", "reason": "why it could not be run here" }
   ]
 }
 ```
 
+## Verification this review cannot run
+
+Read the repo's `CLAUDE.md` (and any stack overlay it points to). If its
+documented test gate is a **human action** this review cannot perform — a
+manual in-browser playtest, a manual QA checklist — list each owed check in
+`unverifiable`, with the reason it could not be run here. Leave
+`unverifiable` empty (or omit it) when machine checks are the gate.
+
+Unverifiable items do not prevent `approve`: approve a diff that is
+otherwise correct and list the owed checks here. Do not repeat them as
+`concerns` — a concern asks for a code change, and no code change can run a
+manual gate.
+
 Verdict semantics:
 
-- `approve` — the diff is correct, safe, and tested. `concerns` may still
-  contain `low`-severity nits.
+- `approve` — the diff is correct, safe, and tested as far as this review can
+  tell. `concerns` may still contain `low`-severity nits; checks it could not
+  run go in `unverifiable`.
 - `request_changes` — there is at least one `high` or `medium` concern that
   must be addressed before merge.
 - `block` — the diff cannot be reviewed at all (e.g. unreviewable scope, the
