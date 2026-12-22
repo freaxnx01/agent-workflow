@@ -44,6 +44,9 @@
 #   azdo_remove_tag <id> <tag> [expected_rev]
 #                       guarded by the revision THEY READ unless [expected_rev]
 #                       overrides it (exit 64 if the item has moved on)
+#   azdo_ensure_tag <tag>...
+#                       creates the project's definition of each <tag> through the
+#                       Tagging API; an existing one counts as success
 #   azdo_editors_since_tag <id> <tag>
 #                       echoes the unique identities of every revision after
 #                       that addition, one per line (exit 64 if no revision has
@@ -66,6 +69,13 @@
 #      (TestPatchOperationFailedException) -- the item moved on since the
 #      revision the write guarded against. Never retried internally; the
 #      caller decides (#500).
+#
+# One failure IS retried internally, once: a tag write (azdo_set_tags, and so
+# azdo_add_tag / azdo_remove_tag, and azdo_create_markdown_item) rejected with
+# TagDefinitionNotFoundException. That rejection applies nothing, so resending
+# the identical body -- its `test` on /rev included -- cannot write twice and
+# cannot mask a conflict; #500 is about conflicts, which still surface as 64.
+# See _azdo_retry_after_tag_heal.
 #
 # Callers must CAPTURE the status rather than calling bare. Sourcing this file
 # applies `set -e` to the caller (as detect-forge.sh already does), so a bare
@@ -133,6 +143,9 @@ azdo_project_url_path() {
 # Unlike the PATCH writers this URL is PROJECT-scoped: a create has no id yet,
 # so the project is what says where the item lands.
 #
+# A tag in <tags> that has no usable definition is created and the create sent
+# once more (see _azdo_retry_after_tag_heal).
+#
 # Exit codes: 0 created (id echoed); 1 the request failed or the response
 # carried no id; 2 usage.
 azdo_create_markdown_item() {
@@ -165,11 +178,26 @@ if tags:
 print(json.dumps(ops))' "$title" "$area" "$tags" "$desc_file" > "$body_file" \
     || { rm -f "$body_file"; return 1; }
 
+  local rc=0
+  _azdo_post_new_item "$url" "$body_file" || rc=$?
+  if [[ $rc -eq 65 ]]; then
+    rc=0
+    _azdo_retry_after_tag_heal azdo_create_markdown_item "$tags" \
+      _azdo_post_new_item "$url" "$body_file" || rc=$?
+  fi
+  rm -f "$body_file"
+  return "$rc"
+}
+
+# _azdo_post_new_item <url> <body-file>  POSTs one create patch and echoes the
+# new id. Exit 0; 65 a tag in the patch has no usable definition (nothing was
+# created, so the caller may resend the same file); 1 any other failure.
+_azdo_post_new_item() {
+  local url="$1" body_file="$2" out
   out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
     | curl -sS -K - \
         -H 'Content-Type: application/json-patch+json' \
-        -X POST "$url" --data-binary "@$body_file") || { rm -f "$body_file"; return 1; }
-  rm -f "$body_file"
+        -X POST "$url" --data-binary "@$body_file") || return 1
 
   printf '%s' "$out" | python3 -c '
 import sys, json
@@ -178,6 +206,9 @@ try:
 except ValueError:
     sys.stderr.write("azdo_create_markdown_item: unparseable response\n")
     sys.exit(1)
+if "TagDefinitionNotFoundException" in (d.get("typeKey", ""), d.get("typeName", "").split(",")[0].split(".")[-1]):
+    sys.stderr.write("azdo_create_markdown_item: a tag has no usable definition in the project\n")
+    sys.exit(65)
 if "id" not in d:
     sys.stderr.write("azdo_create_markdown_item: %s\n" % (d.get("message") or str(d)[:200]))
     sys.exit(1)
@@ -465,7 +496,9 @@ azdo_active_pr_work_items() {
 # entry at 128 KiB (see azdo_create_markdown_item).
 #
 # Exit 0 (response JSON on stdout); 64 revision conflict (the leading `test`
-# op on /rev failed -- nothing was applied, nothing is echoed); 1 any other
+# op on /rev failed -- nothing was applied, nothing is echoed); 65 a tag in
+# the body has no usable definition (TagDefinitionNotFoundException -- nothing
+# was applied; only a tag write can get it, and those heal it); 1 any other
 # failure (transport error, an unparseable response, or a response without
 # `fields`).
 #
@@ -496,10 +529,131 @@ except ValueError:
 if d.get("typeKey") == "TestPatchOperationFailedException":
     sys.stderr.write("%s: revision conflict: %s\n" % (caller, d.get("message", "")))
     sys.exit(64)
+if "TagDefinitionNotFoundException" in (d.get("typeKey", ""), d.get("typeName", "").split(",")[0].split(".")[-1]):
+    sys.stderr.write("%s: a tag has no usable definition in the project\n" % caller)
+    sys.exit(65)
 if "fields" not in d:
     sys.stderr.write("%s: unexpected response: %s\n" % (caller, str(d)[:200]))
     sys.exit(1)
 print(json.dumps(d))' "$caller"
+}
+
+# --- tag definitions -------------------------------------------------------
+#
+# A work-item write that names a tag can fail with TagDefinitionNotFoundException
+# while nothing else is wrong: the identity HAS the Tagging "Create" permission,
+# and a never-seen name IS created implicitly by the same PATCH. The failing
+# names answered with the GUID of a definition the Tagging API reports as gone,
+# so the name resolved to a stale definition; an explicit create through the
+# Tagging API fixed it, and the write then went through. The state did not
+# reproduce later. See docs/ai-notes/2026-12-22-azdo-tag-definition-missing.md.
+
+# _azdo_project_id  echoes the project's GUID. The Tagging API scopes by it --
+# the project NAME in that position is a 400 (live, 2026-12-22).
+_azdo_project_id() {
+  : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
+  : "${AZURE_DEVOPS_EXT_PAT:?AZURE_DEVOPS_EXT_PAT must be set}"
+  local out
+  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
+    | curl -sS -K - \
+        "$(azdo_org_url)/_apis/projects/$(_azdo_urlquote "$AZDO_PROJECT")?api-version=7.1") || return 1
+  printf '%s' "$out" | python3 -c '
+import sys, json, re
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.stderr.write("azdo_ensure_tag: unparseable project response\n")
+    sys.exit(1)
+pid = str(d.get("id", ""))
+if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", pid):
+    sys.stderr.write("azdo_ensure_tag: could not read the project id: %s\n" % (d.get("message") or str(d)[:200]))
+    sys.exit(1)
+print(pid)'
+}
+
+# _azdo_create_tag_definition <project-id> <tag>  POSTs one definition. Exit 0
+# created OR already there (VS403180; names compare case-insensitively); 1 else.
+_azdo_create_tag_definition() {
+  local pid="$1" tag="$2" body_file out
+  body_file="$(mktemp)"
+  python3 -c 'import json, sys; print(json.dumps({"name": sys.argv[1]}))' "$tag" > "$body_file"
+  out=$(printf 'user = ":%s"\n' "$AZURE_DEVOPS_EXT_PAT" \
+    | curl -sS -K - \
+        -H 'Content-Type: application/json' \
+        -X POST "$(azdo_org_url)/_apis/tagging/scopes/${pid}/tags?api-version=7.1-preview.1" \
+        --data-binary "@$body_file") || { rm -f "$body_file"; return 1; }
+  rm -f "$body_file"
+  printf '%s' "$out" | python3 -c '
+import sys, json
+tag = sys.argv[1]
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    sys.stderr.write("azdo_ensure_tag: unparseable response for %s\n" % tag)
+    sys.exit(1)
+if d.get("id") and d.get("name"):
+    sys.exit(0)
+if d.get("typeKey") == "TagOperationFailed" and "VS403180" in d.get("message", ""):
+    sys.exit(0)
+sys.stderr.write("azdo_ensure_tag: could not create %s: %s\n" % (tag, d.get("message") or str(d)[:200]))
+sys.exit(1)' "$tag"
+}
+
+# azdo_ensure_tag <tag>...  makes sure the project has a definition for every
+# <tag>, resolving the project once. Stops at the first tag that fails.
+# Exit 0 each created or already present; 1 the project or a create failed;
+# 2 usage (no tag, or an empty one).
+azdo_ensure_tag() {
+  local tag pid
+  if [[ $# -eq 0 ]]; then
+    echo "usage: azdo_ensure_tag <tag>..." >&2
+    return 2
+  fi
+  for tag in "$@"; do
+    if [[ -z "$tag" ]]; then
+      echo "usage: azdo_ensure_tag <tag>... (empty tag)" >&2
+      return 2
+    fi
+  done
+  pid="$(_azdo_project_id)" || return 1
+  for tag in "$@"; do
+    _azdo_create_tag_definition "$pid" "$tag" || return 1
+  done
+}
+
+# _azdo_ensure_tags <tags>  ensures every tag of a semicolon-delimited set. The
+# write error names a GUID, not the tag, so the whole set is ensured; one
+# already present costs a 409 and nothing else.
+_azdo_ensure_tags() {
+  local list=() tag
+  while IFS= read -r tag; do
+    list+=("$tag")
+  done < <(python3 -c '
+import sys
+for t in sys.argv[1].split(";"):
+    if t.strip():
+        print(t.strip())' "$1")
+  [[ ${#list[@]} -gt 0 ]] || return 0
+  azdo_ensure_tag "${list[@]}"
+}
+
+# _azdo_retry_after_tag_heal <caller> <tags> <command...>  runs after <command>
+# exited 65: ensures every tag in <tags>, then runs <command> ONCE more and
+# passes its output and status through. A second 65 is exit 1 with the manual
+# fix spelled out -- never a loop.
+_azdo_retry_after_tag_heal() {
+  local caller="$1" tags="$2" rc=0
+  shift 2
+  if ! _azdo_ensure_tags "$tags"; then
+    echo "$caller: could not create a missing tag definition for '$tags'" >&2
+    return 1
+  fi
+  "$@" || rc=$?
+  if [[ $rc -eq 65 ]]; then
+    echo "$caller: a tag in '$tags' still has no usable definition after creating it — add the tag once by hand in the web UI, then retry" >&2
+    return 1
+  fi
+  return "$rc"
 }
 
 # Exit codes: 0 replaced (tags echoed); 1 the request failed; 2 usage (including
@@ -521,8 +675,14 @@ if sys.argv[2]:
     ops.insert(0, {"op": "test", "path": "/rev", "value": int(sys.argv[2])})
 print(json.dumps(ops))' "$tags" "$rev")
 
-  local resp
-  resp=$(_azdo_patch_item azdo_set_tags "$id" "$body") || return $?
+  local resp rc=0
+  resp=$(_azdo_patch_item azdo_set_tags "$id" "$body") || rc=$?
+  if [[ $rc -eq 65 ]]; then
+    rc=0
+    resp=$(_azdo_retry_after_tag_heal azdo_set_tags "$tags" \
+             _azdo_patch_item azdo_set_tags "$id" "$body") || rc=$?
+  fi
+  [[ $rc -eq 0 ]] || return "$rc"
   printf '%s' "$resp" | python3 -c '
 import sys, json
 d = json.load(sys.stdin)
