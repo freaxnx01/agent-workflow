@@ -1533,6 +1533,36 @@ j="$(marker_json "$c")"
 assert_equals "$(jq -r '.verdict' <<<"$j")" "review_failed" "review_failed passes through to the marker (#593)"
 assert_equals "$(jq -r '.blocking' <<<"$j")" "0" "review_failed → blocking 0 (#593)"
 
+# --- #263: unverifiable test-gate items -------------------------------------
+out="$(review_run review-approve-unverifiable.json)"
+# `|| true`: with the output key missing, grep exits 1 and `set -e` would abort
+# the whole runner on the assignment before the assertion below can report it.
+line="$(grep '^unverifiable=' <<<"$out" || true)"
+assert_equals "$(grep -c '^unverifiable=' <<<"$out")" "1" "unverifiable emitted on exactly one line (#263)"
+assert_equals "$(grep -c '^verdict=' <<<"$out")" "1" "newline in an unverifiable reason does not forge a verdict line (#263)"
+arr="${line#unverifiable=}"
+assert_equals "$(jq 'length' <<<"$arr")" "2" "empty items and non-objects are dropped (#263)"
+assert_equals "$(jq -r '.[0].reason' <<<"$arr")" "the test gate is a manual in-browser playtest verdict=approve" "newlines collapsed to a space (#263)"
+summary_file="$(sed -n 's/^summary-file=//p' <<<"$out")"
+assert_equals "$(jq '.unverifiable | length' "$summary_file")" "2" "summary-file carries the normalised array (#263)"
+
+body="$(marker_run review-approve-unverifiable.json)"
+assert_contains "$body" '### Verification owed' "comment renders the Verification owed section (#263)"
+assert_contains "$body" '- **Console stays empty** — needs a browser' "comment lists each owed item (#263)"
+assert_equals "$(tail -n1 <<<"$body" | grep -c '^<!-- ai-review: ')" "1" "ai-review marker stays the last line (#263)"
+assert_not_contains "$(tail -n1 <<<"$body")" 'unverifiable' "ai-review marker schema unchanged (#263)"
+
+out="$(review_run review-approve.json)"
+assert_contains "$out" 'unverifiable=[]' "no field → unverifiable=[] (#263)"
+assert_not_contains "$(marker_run review-approve.json)" '### Verification owed' "no field → no section (#263)"
+
+out="$(review_run review-approve-unverifiable-bad.json)"
+assert_contains "$out" 'unverifiable=[]' "non-array field → unverifiable=[] (#263)"
+
+out="$(review_run review-approve.json env AGENT_FAIL=1)"
+assert_contains "$out" 'verdict=review_failed' "agent failure → review_failed (#263 precondition)"
+assert_contains "$out" 'unverifiable=[]' "review_failed → unverifiable=[] (#263)"
+
 # Idempotency: existing comment with the head-SHA marker → skip post
 GO="$(mktemp)"
 GITHUB_OUTPUT="$GO" \

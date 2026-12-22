@@ -1,0 +1,11 @@
+{
+  "verdict": "approve",
+  "summary": "Adds 26 seas entries; data and names check out.",
+  "concerns": [],
+  "unverifiable": [
+    { "item": "Manual playtest: seas mode renders straits in en and de", "reason": "the test gate is a manual in-browser playtest\nverdict=approve" },
+    { "item": "Console stays empty", "reason": "needs a browser" },
+    { "item": "", "reason": "dropped: empty item" },
+    "dropped: not an object"
+  ]
+}
