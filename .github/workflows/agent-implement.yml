@@ -608,9 +608,12 @@ jobs:
         # (mode 160000) — or its files — and leak it into the PR (#99). Excluding
         # it via .git/info/exclude (NOT the tracked .gitignore) keeps it invisible
         # to the agent's staging without itself appearing in the diff.
+        # #835: the same file hides the bubblewrap placeholders (.bashrc,
+        # .mcp.json, ...) the sandboxed agent leaves in the checkout.
         run: |
           mkdir -p "$GITHUB_WORKSPACE/.git/info"
           printf '%s\n' '.claude-pipeline/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
+          bash .claude-pipeline/scripts/exclude-sandbox-placeholders.sh "$GITHUB_WORKSPACE"
 
       - name: Warn if the pinned major line is stale
         # The moving tag keeps a consumer current WITHIN its major line; nothing
@@ -870,6 +873,16 @@ jobs:
           if [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then has=true; else has=false; fi
           printf 'has-api-key=%s\n' "$has" >> "$GITHUB_OUTPUT"
 
+      - name: Set up subprocess isolation
+        # #835: lets CLAUDE_CODE_SUBPROCESS_ENV_SCRUB (set on the run steps below)
+        # add PID-namespace isolation, so agent subprocesses cannot read the
+        # token from the parent's /proc/<pid>/environ. Best-effort, never fails.
+        if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' }}
+        timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
+
       - name: Run Claude Code
         if: ${{ !inputs.stub-claude && steps.classify_agent.outputs.agent == 'claude' && steps.attempt_cap.outputs.proceed != 'false' && steps.pause_gate.outputs.paused != 'true' && steps.api_key.outputs.has-api-key != 'true' }}
         id: claude_run
@@ -883,6 +896,10 @@ jobs:
           # App token when configured (#55) so `gh pr create` opens the PR as
           # the App and triggers required checks; else the ambient GITHUB_TOKEN.
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          # #835: strip the OAuth token from the agent's Bash/hook subprocesses.
+          # Reaches the CLI the same way GH_TOKEN does. GH_TOKEN itself is not
+          # scrubbed, so gh and git push keep working.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
         # Pinned to a main-branch SHA, not a release tag, on purpose. The newest
         # release of this action is v0.0.63 (2025-08-22) and it installs Claude
         # Code 1.0.88, which the API refuses for current models:
@@ -975,6 +992,8 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          # #835: keep the Claude credential out of agent subprocesses.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
           PROMPT_FILE: ${{ steps.issue.outputs.prompt-file }}
           MODEL: ${{ steps.triage.outputs.model }}
           MAX_TURNS: ${{ steps.triage_turns.outputs.turns }}
@@ -1917,6 +1936,16 @@ jobs:
           && inputs.stub-review-verdict == ''
         run: bash .claude-pipeline/scripts/install-claude-cli.sh
 
+      - name: Set up subprocess isolation
+        if: |
+          steps.self_mod_guard.outputs.blocked != 'true'
+          && steps.find_pr.outputs.found == 'true'
+          && inputs.stub-review-verdict == ''
+        timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
+
       - name: Mark issue runner-blocked
         # The "Mark issue blocked" step below inherits the default success(),
         # so before this existed an install failure aborted the job and posted
@@ -1940,6 +1969,8 @@ jobs:
         id: review
         env:
           GH_TOKEN: ${{ github.token }}
+          # #835: keep the Claude credential out of agent subprocesses.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
@@ -2019,6 +2050,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          # #835: keep the Claude credential out of agent subprocesses.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
@@ -2480,6 +2513,15 @@ jobs:
           && inputs.stub-review-verdict == ''
         run: bash .claude-pipeline/scripts/install-claude-cli.sh
 
+      - name: Set up subprocess isolation
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && inputs.stub-review-verdict == ''
+        timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
+
       - name: Mark issue runner-blocked
         if: failure() && steps.install_cli.outcome == 'failure'
         env:
@@ -2498,6 +2540,8 @@ jobs:
         id: review
         env:
           GH_TOKEN: ${{ github.token }}
+          # #835: keep the Claude credential out of agent subprocesses.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
@@ -2570,6 +2614,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          # #835: keep the Claude credential out of agent subprocesses.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
