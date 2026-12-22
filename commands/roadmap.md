@@ -52,7 +52,7 @@ query($owner:String!,$name:String!){
   }
 }' \
   --jq '.data.repository.issues.nodes
-    | map(select([.labels.nodes[].name] | index("roadmap")))
+    | map(select([.labels.nodes[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?roadmap$"))))
     | .[] | [ .number, .title,
               ([.labels.nodes[].name] | join(",")),
               .createdAt, .author.login,
@@ -73,10 +73,25 @@ milestone in two writes, in this order, each confirmed by read-back:
 gh issue edit <n> --milestone "<milestone>"
 gh issue view <n> --json number,milestone --jq '[.number, (.milestone.title // "-")] | @tsv'
 
-# 2) only if scheduling read-back shows the milestone
-gh issue edit <n> --remove-label "roadmap"
+# 2) only if scheduling read-back shows the milestone — remove every roadmap
+#    label the issue carries, `roadmap` or an emoji form such as `🗺️ roadmap`
+mapfile -t names < <(gh issue view <n> --json labels \
+  --jq '.labels[].name | select(test("^([^\\sA-Za-z0-9]+\\s*)?roadmap$"))')
+for name in "${names[@]}"; do gh issue edit <n> --remove-label "$name"; done
 gh issue view <n> --json number,labels --jq '[.number, ([.labels[].name] | join(","))] | @tsv'
 ```
+
+Reading the names first is what makes this work on a repo that spells the label
+`🗺️ roadmap` (#579): the removal is whatever the issue actually carries. Quote
+`"$name"` — an unquoted emoji label word-splits and the removal silently misses.
+
+Report from the step-2 read-back. If any roadmap label is still present, say the
+removal failed and stop — do not offer routing. An empty `names` is not proof
+that the issue carried no roadmap label: the name read runs in a process
+substitution, so its exit status is lost and a failed `gh issue view` (expired
+token, network, rate limit) also yields zero names. The read-back is what tells
+the two apart — no roadmap label in it means the issue carried none, one still
+in it means the read failed.
 
 If milestone assignment fails (including unknown milestone), print open milestones
 and stop. No fuzzy matching, no silent creation:
@@ -199,10 +214,10 @@ reason.
 ```bash
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=created&order=desc" \
   | python3 -c '
-import sys,json
+import sys,json,re
 for i in json.load(sys.stdin):
     labels=[l["name"] for l in i.get("labels") or []]
-    if "roadmap" not in labels: continue
+    if not any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?roadmap", n) for n in labels): continue
     print(i["number"], "|", i["title"], "|", ",".join(labels), "|", i["created_at"], "|", (i.get("user") or {}).get("login","?"))'
 
 tea api --login git-home "repos/$repo/issues/<n>/comments" \
@@ -232,13 +247,29 @@ i=json.load(sys.stdin)
 m=i.get("milestone") or {}
 print(i["number"], m.get("title") or "-", sep="\t")'
 
-# 2) only if scheduling read-back confirms
-tea issues edit <n> --login git-home --remove-labels "roadmap"
+# 2) only if scheduling read-back confirms — remove every roadmap label the
+#    issue carries, `roadmap` or an emoji form such as `🗺️ roadmap`
+mapfile -t names < <(tea api --login git-home "repos/$repo/issues/<n>" | python3 -c '
+import sys,json,re
+for l in json.load(sys.stdin).get("labels") or []:
+    if re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?roadmap", l["name"]): print(l["name"])')
+for name in "${names[@]}"; do
+  tea issues edit <n> --login git-home --remove-labels "$name"
+done
 tea api --login git-home "repos/$repo/issues/<n>" | python3 -c '
 import sys,json
 i=json.load(sys.stdin)
 print(i["number"], ",".join([l["name"] for l in i.get("labels") or []]), sep="\t")'
 ```
+
+Same rule as the GitHub section: read the names first, remove what the issue
+actually carries, and quote `"$name"` so an emoji label stays one argument (#579).
+
+Report from the step-2 read-back, with the same rule: if any roadmap label is
+still present, say the removal failed and stop. An empty `names` can equally be
+a failed `tea api` read — the process substitution hides its exit status — so
+let the read-back decide: no roadmap label in it means the issue carried none,
+one still in it means the read failed.
 
 If milestone assignment fails or read-back still shows no milestone, stop and do not
 remove the label. `tea milestones issues add` replaces the milestone, so the
