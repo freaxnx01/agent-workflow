@@ -90,6 +90,54 @@ for wf in agent-implement agent-review; do
   assert_eq "$wf: preflight follows each mirror" "$expected_order" "$order"
 done
 
+section "preflight behaviour"
+# Structure alone does not prove the step works, so run its actual `run:` body —
+# lifted out of the workflow, not retyped — against a fixture .claude-pipeline/.
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# preflight_body WORKFLOW — the run: script of the verify step, as the runner
+# would execute it. Every occurrence is identical; the first one is the contract.
+preflight_body() {
+  python3 - "$1" <<'PY'
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+want = "Verify pipeline-ref provides this workflow's scripts"
+for job in wf["jobs"].values():
+    for step in job.get("steps", []):
+        if step.get("name") == want:
+            sys.stdout.write(step["run"])
+            sys.exit(0)
+sys.exit(f"no step named {want!r}")
+PY
+}
+
+body="$(preflight_body "$ROOT/.github/workflows/agent-implement.yml")"
+assert_has "the step body reads the manifest" 'REQUIRED_PIPELINE_SCRIPTS' "$body"
+
+mkdir -p "$WORK/.claude-pipeline/scripts/lib"
+touch "$WORK/.claude-pipeline/scripts/present.sh" \
+      "$WORK/.claude-pipeline/scripts/lib/present-lib.sh"
+
+# run_preflight MANIFEST — the body's exit status and stdout, from $WORK.
+run_preflight() {
+  ( cd "$WORK" && REQUIRED_PIPELINE_SCRIPTS="$1" PIPELINE_REF=main bash -c "$body" ) 2>&1
+}
+
+rc=0; out="$(run_preflight 'scripts/present.sh scripts/lib/present-lib.sh')" || rc=$?
+assert_eq "every script present → exit 0" "0" "$rc"
+assert_eq "every script present → silent" "" "$out"
+
+rc=0; out="$(run_preflight 'scripts/present.sh scripts/gone.sh scripts/lib/also-gone.sh')" || rc=$?
+assert_eq "a missing script → exit 1" "1" "$rc"
+assert_eq "a missing script → exactly one annotation" "1" "$(grep -c '::error' <<< "$out")"
+assert_has "the annotation carries the skew title" '::error title=agent-workflow version skew::' "$out"
+assert_has "the annotation names pipeline-ref" 'pipeline-ref=main' "$out"
+assert_has "the annotation names a missing script" 'scripts/gone.sh' "$out"
+assert_has "the annotation names every missing script" 'scripts/lib/also-gone.sh' "$out"
+assert_lacks "the annotation does not name a present script" 'scripts/present.sh' "$out"
+assert_has "the annotation gives the remedy" 'pipeline-ref matching the ref in your uses: line' "$out"
+
 printf '\n── summary ──\n  %d passed, %d failed\n' "$PASS" "$FAIL"
 if ((FAIL > 0)); then
   printf '  failed:\n'
