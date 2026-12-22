@@ -167,6 +167,51 @@ for heading in '## Implementation plan' '## Implementation Plan (revised)' '## I
   assert_eq "the section is found under '$heading'" ".github/workflows/in-plan.yml" "$got"
 done
 
+# writing-plans puts its own level-2 sections between the plan header and the
+# tasks (#839). They are part of the plan: only a heading /enrich writes around
+# the plan ends the section.
+printf '%s\n' \
+  'Original description.' \
+  '' '## Implementation Plan' '' \
+  '# Some Plan' '' '**Goal:** fix it.' '' \
+  '## Global Constraints' '' '- Keep it small.' '' \
+  '## Review Focus' '' '- Check the edge.' '' \
+  '---' '' '### Task 1: Do it' '' \
+  '**Files:** `.github/workflows/in-task.yml`' '' \
+  '- Modify: `.github/workflows/in-task.yml`' '' \
+  '## Spec' '' \
+  '- Create: `.github/workflows/after-plan.yml`' > "$WORK/body-plan-headings.md"
+got="$(plan_section < "$WORK/body-plan-headings.md" | plan_workflow_paths)"
+assert_eq "a plan's own ## sections do not end the section (#839)" ".github/workflows/in-task.yml" "$got"
+
+# Every heading /enrich writes around the plan ends it — each one, on its own.
+while IFS= read -r end_heading; do
+  printf '%s\n' '## Implementation Plan' '' '- Create: `.github/workflows/in-plan.yml`' '' \
+    "## $end_heading" '' '- Create: `.github/workflows/after.yml`' > "$WORK/body-end.md"
+  got="$(plan_section < "$WORK/body-end.md" | plan_workflow_paths)"
+  assert_eq "'## $end_heading' ends the section" ".github/workflows/in-plan.yml" "$got"
+done <<< "$PLAN_SECTION_END_HEADINGS"
+
+# Trailing blanks and a CRLF line end still end it — a body edited on Windows.
+printf '## Implementation Plan\r\n- Create: `.github/workflows/in-plan.yml`\r\n## Spec  \r\n- Create: `.github/workflows/after.yml`\r\n' \
+  > "$WORK/body-crlf.md"
+got="$(plan_section < "$WORK/body-crlf.md" | plan_workflow_paths)"
+assert_eq "'## Spec' with trailing blanks and CRLF ends the section" ".github/workflows/in-plan.yml" "$got"
+
+# Matching is exact: a plan heading that merely starts like an owned one stays inside.
+printf '%s\n' '## Implementation Plan' '' '## Spec coverage' '' \
+  '- Create: `.github/workflows/still-plan.yml`' > "$WORK/body-prefix.md"
+got="$(plan_section < "$WORK/body-prefix.md" | plan_workflow_paths)"
+assert_eq "'## Spec coverage' does not end the section" ".github/workflows/still-plan.yml" "$got"
+
+# The end set is enrich_body_strip_markdown's owned set minus the heading that
+# opens the section. If one side changes, this fails.
+owned="$(awk '/^OWNED = re.compile\(/{on=1; next} on && /^\)/{on=0} on' "$ROOT/scripts/lib/enrich-body.sh" \
+  | sed -nE 's/^[[:space:]]*r"\|?([A-Z][^"]*)"$/\1/p' \
+  | { grep -vx 'Implementation Plan' || true; } | sort)"
+assert_eq "the end set matches enrich-body.sh's owned headings" \
+  "$owned" "$(printf '%s\n' "$PLAN_SECTION_END_HEADINGS" | sort)"
+
 section "agent_yml_sets_workflows_write"
 
 # No `uses:` names an implement workflow here, so the opt-in cannot be attributed
@@ -388,6 +433,12 @@ assert_has "the opted-in pass still reminds about the App permission" 'Workflows
 
 out="$(run_guard "$WORK/body-clean.md" "$WORK/stub-default.yml")"
 assert_eq "a clean plan passes silently" "" "$out"
+
+# End to end: the guard reads the tasks of a writing-plans-shaped plan (#839).
+out="$(run_guard "$WORK/body-plan-headings.md" "$WORK/stub-default.yml")"
+assert_has "the guard stops on a plan with its own ## sections" 'STOP: not labelling' "$out"
+assert_has "the stop lists the task's workflow file" '.github/workflows/in-task.yml' "$out"
+assert_lacks "the stop does not list a path after ## Spec" 'after-plan.yml' "$out"
 
 # The local checkout is the preferred stub read — but only when it is the repo
 # being dispatched.
