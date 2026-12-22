@@ -5885,6 +5885,15 @@ expiry974="$(first_line "$gate535" 'id: token_expiry')"
 outputs974="$(first_line "$gate535" 'id: outputs$')"
 assert_equals "$(( expiry974 > timeout567 && expiry974 < classify567 && classify567 < outputs974 ? 1 : 0 ))" "1" \
   "implement_gate: agent_timeout, then token_expiry, then classify_failure, then outputs"
+# The agent opens its draft PR early, so the expiry commonly hits a run whose
+# work is already pushed. Without the lookup the report says no PR exists and
+# the pushed work is never graded. Keyed on the detector's own boolean, never
+# on the agent-reachable subtype.
+assert_contains "$gate535" "steps.token_expiry.outputs.token-expired == 'true'" \
+  "the PR lookup also runs on a pipeline-token expiry"
+findpr974="$(first_line "$gate535" 'id: find_pr')"
+assert_equals "$(( expiry974 > 0 && expiry974 < findpr974 ? 1 : 0 ))" "1" \
+  "implement_gate: token_expiry before find_pr"
 }
 
 section "azdo enrichment write-back — the command sections match the library"

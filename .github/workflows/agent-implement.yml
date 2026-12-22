@@ -1622,8 +1622,12 @@ jobs:
         # draft PR is open — and has the same shape. A boolean, not the raw
         # subtype: `.subtype` is agent-reachable evidence and nothing it can
         # contain may inject a line into this job's $GITHUB_OUTPUT.
+        # #974: and on a pipeline-token expiry, the same shape again — the
+        # agent stops at the refused push with its draft PR usually open. The
+        # detector's own true/false output, never the subtype, for the same
+        # reason.
         id: find_pr
-        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true' || steps.outputs.outputs.provider-payment-refused == 'true')
+        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true' || steps.outputs.outputs.provider-payment-refused == 'true' || steps.token_expiry.outputs.token-expired == 'true')
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
