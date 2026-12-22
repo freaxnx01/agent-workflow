@@ -37,6 +37,7 @@ has "AUTOPILOT.md notes link-commands.sh for /gh:implement" "$DOC" 'link-command
 has "agent-autopilot.service marks EDIT POINT" "$UNIT" 'EDIT POINT'
 has "agent-autopilot.service puts ~/.local/bin on PATH (#825)" "$UNIT" 'Environment=PATH=%h/.local/bin:'
 has "AUTOPILOT.md documents the host setup error line (#825)" "$DOC" 'skipped (host setup error — enrich exited <126'
+# shellcheck disable=SC2016  # the backticks are markdown code spans in the needle, not a substitution
 has "AUTOPILOT.md lists claude under exit 3 (#825)" "$DOC" '`claude` with `enrich_runtime=cli`'
 has "AUTOPILOT.md explains the unit PATH (#825)" "$DOC" 'Environment=PATH='
 
