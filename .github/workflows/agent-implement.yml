@@ -391,7 +391,7 @@ on:
         description: Number of conversation turns the run took.
         value: ${{ jobs.implement_gate.outputs.num-turns }}
       failure-class:
-        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | claude_billing | model_not_found | permission_rejected | rate_limit | api_auth | transient | agent_timeout | task_failure | bug).'
+        description: 'Failure bucket from classify-failure.sh (success | out_of_credits | claude_billing | model_not_found | permission_rejected | rate_limit | api_auth | transient | agent_timeout | token_expired | task_failure | bug).'
         value: ${{ jobs.implement_gate.outputs.failure-class }}
       retry-decision:
         description: '"retry" or "stop" from retry-dispatch.sh. Empty when class=success (retry-dispatch is skipped).'
@@ -1515,6 +1515,21 @@ jobs:
           AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}
         run: bash .claude-pipeline/scripts/detect-agent-timeout.sh
 
+      - name: Detect a pipeline-token expiry
+        # #974: the App token lives one hour and the agent step may run longer.
+        # The prompt tells the agent to stop at the first 401 rather than hunt
+        # for another credential, which ends the run CLEANLY — so without this
+        # step the classifier reads a success, no retry is planned, and the PR
+        # lookup below hands a half-finished draft to review and auto-merge.
+        # Keyed on the marker the prompt asks for; on a match the result is
+        # relabelled error_token_expired, the shape everything downstream
+        # already reads as a failed run.
+        id: token_expiry
+        if: always() && steps.result.outputs.result-file != ''
+        env:
+          RESULT_FILE: ${{ steps.result.outputs.result-file }}
+        run: bash .claude-pipeline/scripts/detect-token-expiry.sh
+
       - name: Classify failure
         id: classify_failure
         if: always() && steps.result.outputs.result-file != ''
@@ -1626,8 +1641,12 @@ jobs:
         # draft PR is open — and has the same shape. A boolean, not the raw
         # subtype: `.subtype` is agent-reachable evidence and nothing it can
         # contain may inject a line into this job's $GITHUB_OUTPUT.
+        # #974: and on a pipeline-token expiry, the same shape again — the
+        # agent stops at the refused push with its draft PR usually open. The
+        # detector's own true/false output, never the subtype, for the same
+        # reason.
         id: find_pr
-        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true' || steps.outputs.outputs.provider-payment-refused == 'true')
+        if: always() && !inputs.dry-run && (steps.outputs.outputs.outcome == 'success' || steps.agent_timeout.outputs.timed-out == 'true' || steps.outputs.outputs.provider-payment-refused == 'true' || steps.token_expiry.outputs.token-expired == 'true')
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}

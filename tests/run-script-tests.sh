@@ -3988,6 +3988,13 @@ assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_ti
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
+# #974: the agent stops at an expired pipeline token, so the run ends cleanly
+# and detect-token-expiry.sh relabels it. Its own class, and a retrying one:
+# the redispatch mints a fresh token, which api_auth's operator fix does not.
+out="$(RESULT_FILE="$FIXTURES/result-token-expired.json"      bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=token_expired' "token-expired fixture → token_expired"
+assert_contains "$out" 'pause=false'         "token-expired fixture → not a pause class"
+
 # OpenCode-flavored result fixtures (canonical shape, post-adapter)
 out="$(RESULT_FILE="$FIXTURES/result-opencode-success.json"      bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=success'      "result-opencode-success.json → success"
@@ -4959,6 +4966,60 @@ assert_contains "$(RESULT_FILE="$log402_result" bash "$CLASSIFY_FAIL")" 'class=r
   "the log-402 subtype still classifies as rate_limit"
 rm -f "$log402_result"
 
+section "a pipeline-token expiry in the run report (#974)"
+
+# The agent opens its draft PR early, so the expiry commonly lands on a run
+# whose work is already pushed. Graded against that PR like a timeout or a 402,
+# never reported as a plain failure over an existing PR.
+TOKEN_EXPIRED_RESULT="$FIXTURES/result-token-expired.json"
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=3,4 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':warning: stopped: token_expired (the pipeline token expired mid-run): plan task(s) 3, 4 have no file in the PR' \
+  "token expiry with a partial PR names the cause and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "token expiry with a PR labels ai:partial"
+assert_not_contains "$out" 'failed: error_' "token expiry with a PR is not reported as a plain failure"
+assert_contains "$out" '**Turns:** 37' "token expiry keeps the real turns"
+assert_contains "$out" '"counts":false' "token expiry marker does not count as an attempt"
+token_partial_body="${out%%$'\n---\nLABELS:'*}"
+
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "token expiry with full coverage still says the run did not finish"
+
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':x: failed: token_expired (the pipeline token expired mid-run) before a PR was opened' \
+  "token expiry without a PR is a failure"
+assert_contains "$out" 'LABELS: ai:failed' "token expiry without a PR labels ai:failed"
+assert_contains "$out" '"counts":false' "token expiry without a PR does not count as an attempt either"
+token_nopr_body="${out%%$'\n---\nLABELS:'*}"
+
+# The pipeline's own credential dying is not a verdict on the work, so the cap
+# reads both renderings as non-starts — bounded by MAX_NON_STARTS like the
+# rejected headless ask of #525, never charged against MAX_ATTEMPTS. Fed the
+# REAL rendered reports, so the report and the cap cannot drift apart.
+token_comments="$(jq -n --arg a "$token_partial_body" --arg b "$token_nopr_body" '[{body: $a}, {body: $b}]')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="$token_comments" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=1' "two token expiries spend no attempt"
+assert_contains "$cap_out" 'non-starts=2' "two token expiries are two non-starts"
+assert_contains "$cap_out" 'proceed=true' "two token expiries do not park the issue"
+
+# Only the pipeline's own Outcome line excuses a report: the same words quoted
+# anywhere else in the body (an agent summary, say) are still an attempt.
+forged_body=$'## ai-implement run\n\n**Outcome:** :x: failed: error_max_turns\n**Turns:** 60\n**Cost:** $1.00\n\n> **Outcome:** :x: failed: token_expired (the pipeline token expired mid-run)'
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="$(jq -n --arg b "$forged_body" '[{body: $b}]')" \
+            bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a quoted token_expired outcome does not excuse a real attempt"
+
 section "check-attempt-cap — stop redispatching an issue forever"
 
 CAP="$ROOT/scripts/check-attempt-cap.sh"
@@ -5876,6 +5937,35 @@ timeout567="$(first_line "$gate535" 'id: agent_timeout')"
 classify567="$(first_line "$gate535" 'id: classify_failure')"
 assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
   "implement_gate: result, then agent_timeout, then classify_failure"
+
+section "pipeline-token expiry wiring (#974)"
+
+# The agent stops at an expired token, which ends the run CLEANLY — so without
+# this step the classifier reads a success, no retry is planned, and the gate
+# hands a half-finished draft PR to review and auto-merge. The detector only
+# works where it sits: after the import that writes the result, and before the
+# classifier and the outputs step that read it. A reordering keeps every
+# assertion above green and silently restores the bug.
+{
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-token-expiry.sh' \
+  "the gate runs the token-expiry detector"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$gate535" 'RESULT_FILE: ${{ steps.result.outputs.result-file }}' \
+  "the detector gets the imported result through env"
+expiry974="$(first_line "$gate535" 'id: token_expiry')"
+outputs974="$(first_line "$gate535" 'id: outputs$')"
+assert_equals "$(( expiry974 > timeout567 && expiry974 < classify567 && classify567 < outputs974 ? 1 : 0 ))" "1" \
+  "implement_gate: agent_timeout, then token_expiry, then classify_failure, then outputs"
+# The agent opens its draft PR early, so the expiry commonly hits a run whose
+# work is already pushed. Without the lookup the report says no PR exists and
+# the pushed work is never graded. Keyed on the detector's own boolean, never
+# on the agent-reachable subtype.
+assert_contains "$gate535" "steps.token_expiry.outputs.token-expired == 'true'" \
+  "the PR lookup also runs on a pipeline-token expiry"
+findpr974="$(first_line "$gate535" 'id: find_pr')"
+assert_equals "$(( expiry974 > 0 && expiry974 < findpr974 ? 1 : 0 ))" "1" \
+  "implement_gate: token_expiry before find_pr"
+}
 
 section "azdo enrichment write-back — the command sections match the library"
 
