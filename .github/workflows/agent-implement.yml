@@ -608,9 +608,12 @@ jobs:
         # (mode 160000) — or its files — and leak it into the PR (#99). Excluding
         # it via .git/info/exclude (NOT the tracked .gitignore) keeps it invisible
         # to the agent's staging without itself appearing in the diff.
+        # #835: the same file hides the bubblewrap placeholders (.bashrc,
+        # .mcp.json, ...) the sandboxed agent leaves in the checkout.
         run: |
           mkdir -p "$GITHUB_WORKSPACE/.git/info"
           printf '%s\n' '.claude-pipeline/' >> "$GITHUB_WORKSPACE/.git/info/exclude"
+          bash .claude-pipeline/scripts/exclude-sandbox-placeholders.sh "$GITHUB_WORKSPACE"
 
       - name: Warn if the pinned major line is stale
         # The moving tag keeps a consumer current WITHIN its major line; nothing

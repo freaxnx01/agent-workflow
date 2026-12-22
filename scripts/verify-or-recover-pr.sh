@@ -129,6 +129,8 @@ branch_ahead() {
 
 worktree_dirty() {
   [[ -n "${WORKTREE_DIRTY:-}" ]] && { [[ "$WORKTREE_DIRTY" == "true" ]]; return; }
+  # #835: bubblewrap placeholders left by the sandboxed agent are not work.
+  bash "$HERE/exclude-sandbox-placeholders.sh" . >&2
   [[ -n "$(git status --porcelain 2>/dev/null)" ]]
 }
 
@@ -150,6 +152,7 @@ salvage_worktree() {
     return 0
   }
   git checkout -b "$head" >/dev/null 2>&1 || git checkout "$head" >/dev/null 2>&1 || return 1
+  bash "$HERE/exclude-sandbox-placeholders.sh" . >&2
   git add -A || return 1
   git -c user.name="${SALVAGE_AUTHOR_NAME:-github-actions[bot]}" \
       -c user.email="${SALVAGE_AUTHOR_EMAIL:-github-actions[bot]@users.noreply.github.com}" \
