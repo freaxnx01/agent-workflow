@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **pipeline:** an issue whose `## Implementation Plan` holds no countable
+  `## Task N` / `### Task N` headings now gets `UNPLANNED_MAX_TURNS` (120) instead of
+  the `max-turns` floor (50), with a reason that says the plan could not be measured.
+  `/gh:implement` refuses to dispatch such a plan, and `/ai-funnel` reports the
+  budget `classify-turns.sh` really picks (#297).
+
 ## [2.13.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.0) - 2026-12-22
 
 ### Added
@@ -813,6 +823,11 @@ additions are the optional `NTFY_TOKEN` secret and the
 - **cheatsheet:** Collapse a double blank line (MD012)
 - **changelog:** Fold the #319 entry into the existing Fixed section
 
+<!-- A leftover from the v2.0.0 cut: this section sits between v2.0.0 and
+     v1.11.0 and holds content that shipped, so it is history, not the live
+     Unreleased section at the top of the file. Left as-is rather than
+     rewritten; the duplicate-heading rule is suppressed for this one heading. -->
+<!-- markdownlint-disable-next-line MD024 -->
 ## [Unreleased]
 
 ### Deprecated
