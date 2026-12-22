@@ -36,6 +36,9 @@ has "AUTOPILOT.md marks the .envrc directory as an edit point" "$DOC" 'EDIT POIN
 has "AUTOPILOT.md notes link-commands.sh for /gh:implement" "$DOC" 'link-commands.sh'
 has "agent-autopilot.service marks EDIT POINT" "$UNIT" 'EDIT POINT'
 has "agent-autopilot.service puts ~/.local/bin on PATH (#825)" "$UNIT" 'Environment=PATH=%h/.local/bin:'
+has "AUTOPILOT.md documents the host setup error line (#825)" "$DOC" 'skipped (host setup error — enrich exited <126'
+has "AUTOPILOT.md lists claude under exit 3 (#825)" "$DOC" '`claude` with `enrich_runtime=cli`'
+has "AUTOPILOT.md explains the unit PATH (#825)" "$DOC" 'Environment=PATH='
 
 printf '\npassed: %d   failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
