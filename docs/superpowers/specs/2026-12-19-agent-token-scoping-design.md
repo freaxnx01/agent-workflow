@@ -145,7 +145,7 @@ closing text overrides them explicitly.
 | Case | Result |
 |---|---|
 | Agent errors or hits the turn limit after commits | Draft PR with the finished tasks, run graded failed |
-| Agent step or job timeout | Same. `always()` steps still run after a timeout |
+| Agent step or job timeout | Same after a step timeout. After a job timeout this relies on `always()` steps still running: unverified until the sandbox run covers it |
 | Runner lost mid-run | All work lost. Worse than today, where pushed commits survived |
 | Bundle invalid or oversized | No PR, reason on the report, `push_work` red |
 | Plan edits workflow files without opt-in | Whole push refused, reason on the report |

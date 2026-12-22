@@ -65,10 +65,13 @@
 **Rules the signatures do not settle:**
 
 - `bundle-agent-work.sh` picks the tip in this order:
-  1. `HEAD`, when it has commits beyond `BASE_SHA`.
-  2. The most recently committed local branch that has commits beyond `BASE_SHA`.
+  1. `HEAD`, when it holds agent work.
+  2. The most recently committed local branch that holds agent work.
   3. Only when `IS_ERROR=false` and the tree is dirty: a salvage commit `chore(salvage): uncommitted work from the run on #<n>` as `github-actions[bot]`. Run `exclude-sandbox-placeholders.sh .` before looking at `git status` and again before `git add -A`.
   4. Otherwise `has-work=false`.
+
+  A candidate holds agent work only when `BASE_SHA` is its ancestor **and** `git rev-list --count <candidate> --not "$BASE_SHA" --remotes=origin` is above 0. Without that, a local `main` that moved on since the base would be bundled as the agent's work.
+
   It then runs `git update-ref "$AGENT_BUNDLE_REF" <tip>` and `git bundle create work.bundle "$BASE_SHA..$AGENT_BUNDLE_REF"`. It must work on a depth-1 clone, which is what the workflow checks out.
 - `agent_bundle_import` checks, in order: base is a full hex SHA; regular file, not a symlink; size cap; `git bundle list-heads` prints exactly one line, naming `AGENT_BUNDLE_REF`; `git bundle verify`; fetch into `refs/awf/imported` with `fetch.fsckObjects=true` and `--no-tags`; base is an ancestor of the tip and differs from it.
 - Every git call in the library passes `-c core.hooksPath=/dev/null`.
@@ -85,6 +88,8 @@
 | dirty tree, no commits, `IS_ERROR=false` | `salvaged=true`; the commit holds only the real file, not a mode-0444 empty `.bashrc` |
 | only sandbox placeholders dirty | `has-work=false` |
 | dirty tree, no commits, `IS_ERROR=true` | `has-work=false`, no `work.bundle` |
+| full clone, `HEAD` at the base, local `main` ahead of it with upstream commits only | `has-work=false` |
+| `HEAD` fast-forwarded to a newer `origin/main`, no own commit | `has-work=false` |
 | commits **and** dirty tree, `IS_ERROR=true` | `has-work=true`, dirty file not in the bundle |
 | import with `MAX_BUNDLE_BYTES=10` | rc 1, stderr names the size |
 | import of a bundle with two refs; with one foreign ref; of a text file; of a symlink | rc 1 each |
@@ -327,6 +332,7 @@ for name, script in (("push_work", "push-agent-work.sh"),):
 - [ ] **Step 1: Write the failing tests.** In `run-agent-bundle-tests.sh`: bundle and two comments (branch moved to the tip, comments posted in order, `pushed=true`); no bundle, one comment (`pushed=false`, `reason=no-work`, exit 0, comment posted); remote branch moved meanwhile (push rejected, remote unchanged, only `review-00.md` posted, exit 1); `HEAD_REF=main` (refused); an oversized comment and a symlinked comment (skipped with a warning).
   In `run-agent-isolation-tests.sh`: empty `PENDING_JOBS`; add `("publish_review", "publish-review.sh")` to the job/script pairs; add `publish_review` to `WANT_MINTS` with `permission-contents: write` and the `permission-workflows` expression; extend the Task 3 mutators to break each review job as well.
   In `run-script-tests.sh` (#430): pipeline-ref checkouts `10`, `id: app_token` `4`, `PIPELINE_APP_ID` `5`, `GH_TOKEN: ..{ steps.app_token` `9`. Also assert that both merge gates list `publish_review` in `needs`, and that both self-fix steps set `SELF_FIX_LOCAL`.
+  In `run-script-tests.sh` (#302/#384, "each install has a failure path"): `post-runner-block.sh` now occurs `1` time, in `publish_review`. Keep the guarantee by also asserting that both review jobs expose `install-outcome` from `steps.install_cli` and that the step's `if:` reads both lanes' `install-outcome`.
 - [ ] **Step 2: Run the three suites and see them fail.**
 - [ ] **Step 3: Implement `publish-review.sh`.** Expected: `run-agent-bundle-tests.sh` passes.
 - [ ] **Step 4: Make both review jobs read-only.** The same edits in each:
@@ -373,4 +379,4 @@ for name, script in (("push_work", "push-agent-work.sh"),):
 - [ ] **Step 3: Fix leftover comments.** `git grep -n 'verify-or-recover' -- scripts tests .github docs/CONSUMER-SETUP.md docs/PIPELINE-APP-SETUP.md` must print nothing; the three listed scripts, and any test comment it finds, name `push-agent-work.sh` instead.
 - [ ] **Step 4: Verify everything.** `bash tests/run-all.sh`, `actionlint`, and the shellcheck command from `.github/workflows/lint.yml`. Expected: 0 failed runners, no lint output.
 - [ ] **Step 5: Commit** as `docs(security): record the agent token split (#554)`.
-- [ ] **Step 6: Name the open manual check in the closing message.** Before the major tag moves, an operator runs the sandbox repo once: App consumer, private repo, a `request_changes` review with self-fix. Layer 1 and 2 cannot prove the artifact hand-off or the App push. Also say that #1026 can be checked and closed, and that `token_expired` / `detect-token-expiry.sh` is now unused.
+- [ ] **Step 6: Name the open manual check in the closing message.** Before the major tag moves, an operator runs the sandbox repo once: App consumer, private repo, a `request_changes` review with self-fix, and an OpenCode run with a small `timeout-minutes` that hits the job cap after a commit (the commit must still reach a draft PR). Layer 1 and 2 cannot prove the artifact hand-off, the App push, or that `always()` steps still run after a job timeout. Also say that #1026 can be checked and closed, and that `token_expired` / `detect-token-expiry.sh` is now unused.
