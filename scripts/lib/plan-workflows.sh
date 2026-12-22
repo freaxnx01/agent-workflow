@@ -18,7 +18,7 @@
 #
 # Functions:
 #   plan_workflow_paths                stdin text -> unique workflow paths, one per line. Query.
-#   plan_section                       stdin issue body -> its "## Implementation Plan" section. Query.
+#   plan_section                       stdin issue body -> its "## Implementation Plan" section (to the next /enrich-owned heading). Query.
 #   agent_yml_sets_workflows_write     stdin agent.yml -> exit 0 when the implement job sets the input. Query.
 #   workflow_warning_enrich <path>...  the /enrich warning text. Query.
 #   workflow_stop_implement <path>...  the /gh:implement stop text. Query.
@@ -65,11 +65,16 @@ plan_workflow_paths() {
   ' | { grep -oE '\.github/workflows/[A-Za-z0-9._*/-]+' || true; } | sed -E 's/[.,;:]+$//' | sort -u
 }
 
-# stdin issue body -> its `## Implementation Plan` section, fences included (up
-# to the next level-2 heading outside a fence). The original description above
-# it may quote workflow paths without the plan writing them.
+# The level-2 headings /enrich writes around the plan: enrich_body_strip_markdown's
+# owned set (scripts/lib/enrich-body.sh) minus `Implementation Plan`, which opens
+# the section. One per line, without the `## `. A parity test pins the two lists.
+PLAN_SECTION_END_HEADINGS=$'Acceptance Criteria\nAssumptions\nConsequences\nSpec\nSpec & Implementation Plan'
+
+# stdin issue body -> its `## Implementation Plan` section, fences included. The
+# original description above it may quote workflow paths without the plan
+# writing them.
 #
-# The heading is matched as a case-insensitive prefix — exactly
+# The section starts at a heading matched as a case-insensitive prefix — exactly
 # `grep -qi '^## Implementation Plan'`, the contract shared by
 # `classify-turns.sh`, `ai-funnel.sh` and precondition 5 of
 # `commands/gh/implement.md`. Anchoring it exactly would let a body headed
@@ -77,9 +82,20 @@ plan_workflow_paths() {
 # precondition 5, get a turn budget from its tasks, and then yield no section
 # here: the guard finds zero paths and the dispatch goes through — the #646
 # outcome it exists to prevent, silently.
+#
+# It ends only at one of PLAN_SECTION_END_HEADINGS, outside a fence, matched
+# exactly (trailing blanks and `\r` ignored). Not at any `## `: a writing-plans
+# plan carries `## Global Constraints` and `## Review Focus` above its tasks, and
+# ending there hid every task's file list from the guard (#839). An unknown
+# heading keeps the section open — over-reading can only stop a dispatch.
 plan_section() {
-  awk "$_FENCE_AWK"'
-    !skip && /^## / { on = (tolower($0) ~ /^## implementation plan/) }
+  awk -v ends="$PLAN_SECTION_END_HEADINGS" "$_FENCE_AWK"'
+    BEGIN { n = split(ends, names, "\n"); for (i = 1; i <= n; i++) end_heading["## " names[i]] = 1 }
+    !skip && /^## / {
+      h = $0; sub(/\r$/, "", h); sub(/[ \t]+$/, "", h)
+      if (tolower(h) ~ /^## implementation plan/) on = 1
+      else if (h in end_heading) on = 0
+    }
     on { print }
   '
 }
