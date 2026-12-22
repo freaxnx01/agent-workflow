@@ -12,12 +12,15 @@
 # namespaces blocked, e.g. Ubuntu 24.04's AppArmor limit) passes that startup
 # check and then fails every Bash call the agent makes.
 #
-# So the scrub is turned on only when bubblewrap is *usable*: `bwrap` resolves
-# AND a sandbox with the CLI's own namespace flags (--unshare-user
-# --unshare-pid --cap-drop ALL --proc /proc) runs `true`. Otherwise the scrub is
-# off, as before #835, and a ::warning:: says the token is exposed to agent
-# subprocesses on this runner and how to fix it. socat is not checked: the CLI
-# needs it only for its network sandbox, which the pipeline does not enable.
+# And with bwrap but no socat the CLI starts, then refuses every Bash call:
+# "Sandbox is required but failed to initialize: Sandbox dependencies not
+# available: socat not installed" (verified against 2.1.270 with a stub API).
+#
+# So the scrub is turned on only when the sandbox is *usable*: `socat` and
+# `bwrap` resolve AND a sandbox with the CLI's own namespace flags
+# (--unshare-user --unshare-pid --cap-drop ALL --proc /proc) runs `true`.
+# Otherwise the scrub is off, as before #835, and a ::warning:: says the token is
+# exposed to agent subprocesses on this runner and how to fix it.
 #
 # Writes CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1|0 to $GITHUB_ENV and scrub=1|0 to
 # $GITHUB_OUTPUT. "0" is written first, so a probe that dies midway (killed by
@@ -83,12 +86,16 @@ main() {
     scrub_off "bubblewrap (bwrap) is not installed"
     return 0
   fi
+  if ! command -v socat >/dev/null; then
+    scrub_off "socat is not installed (the CLI's sandbox needs it next to bubblewrap)"
+    return 0
+  fi
   if ! probe_bwrap; then
     scrub_off "bubblewrap is installed but cannot create a sandbox (user namespaces restricted?)"
     return 0
   fi
   decide 1
-  notice "bubblewrap works: subprocess env scrub ON"
+  notice "bubblewrap works and socat is installed: subprocess env scrub ON"
 }
 
 main "$@"

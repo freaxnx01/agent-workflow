@@ -61,7 +61,7 @@ run_case() {
 decided() { grep "^$2=" "$1" | tail -n 1 | cut -d= -f2; }
 
 printf 'bwrap usable (self-hosted)\n'
-run_case self-ok self-hosted bwrap
+run_case self-ok self-hosted bwrap socat
 assert_eq       "$RC" "0"                                           "exits 0"
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "1" "GITHUB_ENV gets scrub 1"
 assert_eq       "$(decided "$OUTPUT_FILE" scrub)" "1"               "output scrub=1"
@@ -70,11 +70,11 @@ assert_contains "$OUT" "--proc /proc"                               "probe mount
 assert_not_contains "$OUT" "::warning::"                            "no warning"
 
 printf 'bwrap usable (hosted)\n'
-run_case hosted-ok github-hosted bwrap
+run_case hosted-ok github-hosted bwrap socat
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "1" "hosted with bwrap → 1"
 
 printf 'bwrap missing (self-hosted)\n'
-run_case self-missing self-hosted
+run_case self-missing self-hosted socat
 assert_eq       "$RC" "0"                                           "exits 0"
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "0" "GITHUB_ENV gets scrub 0"
 assert_eq       "$(decided "$OUTPUT_FILE" scrub)" "0"               "output scrub=0"
@@ -84,31 +84,40 @@ assert_contains "$OUT" "install bubblewrap and socat"               "self-hosted
 assert_contains "$OUT" "unprivileged user namespaces"               "self-hosted warning names the userns setting"
 
 printf 'bwrap missing (hosted)\n'
-run_case hosted-missing github-hosted
+run_case hosted-missing github-hosted socat
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "0" "hosted without bwrap → 0"
 assert_contains "$OUT" "Set up subprocess isolation"                "hosted warning points at the setup step"
 
 printf 'bwrap present, probe fails\n'
-MOCK_BWRAP_RC=1 run_case self-broken self-hosted bwrap
+MOCK_BWRAP_RC=1 run_case self-broken self-hosted bwrap socat
 assert_eq       "$RC" "0"                                           "exits 0"
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "0" "GITHUB_ENV gets scrub 0"
 assert_contains "$OUT" "::warning::subprocess env scrub OFF"        "warns that the scrub is off"
 assert_contains "$OUT" "cannot create a sandbox"                    "warning says bwrap is unusable"
 assert_contains "$OUT" "Permission denied"                          "bwrap's own error is logged"
 
+printf 'bwrap usable, socat missing\n'
+run_case self-nosocat self-hosted bwrap
+assert_eq       "$RC" "0"                                           "exits 0"
+assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "0" "GITHUB_ENV gets scrub 0"
+assert_eq       "$(decided "$OUTPUT_FILE" scrub)" "0"               "output scrub=0"
+assert_contains "$OUT" "::warning::subprocess env scrub OFF"        "warns that the scrub is off"
+assert_contains "$OUT" "socat is not installed"                     "warning names socat"
+
 printf 'opt-out\n'
-SCRUB=0 run_case optout self-hosted bwrap
+
+SCRUB=0 run_case optout self-hosted bwrap socat
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "0" "opt-out → 0"
 assert_contains "$OUT" "opted out"                                  "opt-out says so"
 assert_not_contains "$OUT" "bwrap --"                               "opt-out does not probe"
 
 printf 'non-Linux\n'
-MOCK_UNAME=Darwin run_case darwin github-hosted bwrap
+MOCK_UNAME=Darwin run_case darwin github-hosted bwrap socat
 assert_eq       "$(decided "$ENV_FILE" CLAUDE_CODE_SUBPROCESS_ENV_SCRUB)" "0" "non-Linux → 0"
 assert_contains "$OUT" "::warning::"                                "non-Linux warns"
 
 printf 'safe default first\n'
-run_case order self-hosted bwrap
+run_case order self-hosted bwrap socat
 assert_eq       "$(head -n 1 "$ENV_FILE")" "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0" "0 is written before probing"
 
 printf 'no GITHUB_ENV (local run)\n'
