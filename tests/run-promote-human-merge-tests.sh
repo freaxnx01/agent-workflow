@@ -107,6 +107,16 @@ out="$(promote_run '{"item":"x"}')"
 assert_contains "$out" 'pr edit 42 --repo o/r --add-label needs-manual-verification' "JSON but not an array → labels"
 assert_contains "$out" 'its list could not be read' "JSON but not an array → fallback line"
 
+# A non-empty array holding nothing readable is still "owed" — the list is the
+# part that was lost, not the signal.
+out="$(promote_run '["playtest"]')"
+assert_contains "$out" 'pr edit 42 --repo o/r --add-label needs-manual-verification' "array of non-objects → labels"
+assert_contains "$out" 'its list could not be read' "array of non-objects → fallback line"
+
+# A forged item cannot break the list into extra bullets.
+out="$(promote_run '[{"item":"a\nb","reason":"c"}]')"
+assert_contains "$out" '- **a b** — c' "a newline in an item is collapsed to a space"
+
 section "a failing label edit never costs the comment"
 
 printf 'pr edit\n' > "$tmp/fail-edit.txt"

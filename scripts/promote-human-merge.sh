@@ -46,17 +46,30 @@ LABEL_COLOR=FBCA04
 LABEL_DESCRIPTION="Promoted to ready, but the repo's manual test gate has not been run — verify before merging"
 PLAIN_COMMENT='Reviewed ✓ — promoted to ready. Merge is yours.'
 
+LOST_LIST='- the review reported verification owed, but its list could not be read'
+
 # One bullet line per owed check, or nothing at all when nothing is owed.
-# A value that is set but is not a JSON array is only reachable through a forged
-# job output; it still earns the label, with a line saying the list was lost.
+# review-pr.sh already bounds the array it emits; this bounds it again because a
+# forged job output reaches here too (#535) and the result becomes an API
+# request body. A value that is set but holds no readable item still earns the
+# label, with a line saying the list was lost — failing towards the label is the
+# conservative side of an advisory signal.
 owed_items() {
   local owed="${UNVERIFIABLE:-}"
   [[ -n "$owed" ]] || return 0
   if ! jq -e 'type == "array"' <<<"$owed" >/dev/null 2>&1; then
-    printf -- '- the review reported verification owed, but its list could not be read\n'
+    printf '%s\n' "$LOST_LIST"
     return 0
   fi
-  jq -r '.[] | "- **\(.item // "")** — \(.reason // "")"' <<<"$owed" 2>/dev/null || true
+  jq -r --arg lost "$LOST_LIST" '
+    if length == 0 then empty
+    else
+      [ .[0:10][]
+        | select(type == "object")
+        | "- **\(.item // "" | tostring | gsub("[\\r\\n]+"; " ") | .[0:300])** — \(.reason // "" | tostring | gsub("[\\r\\n]+"; " ") | .[0:300])" ]
+      | (if length == 0 then [$lost] else . end)
+      | .[]
+    end' <<<"$owed" 2>/dev/null || printf '%s\n' "$LOST_LIST"
 }
 
 BODY_FILE="$(mktemp)"
