@@ -936,6 +936,40 @@ caught `@v1.13.0` too.
 **Do not pin `main`** unless you are deliberately testing unreleased pipeline
 changes. `main` is where the pipeline's own agent works.
 
+### When `uses:` and `pipeline-ref` disagree
+
+The two refs feed two different halves of a run, and both are yours to set:
+
+| Ref | Supplies |
+|---|---|
+| the ref in `uses:` | the **workflow** — the jobs, steps and the script names they call |
+| `pipeline-ref` | the **scripts** those steps run, checked out into `.claude-pipeline/` |
+
+They must name the same ref. `pipeline-ref` defaults to `main` and cannot be
+auto-resolved — inside a reusable workflow GitHub's `github.workflow_sha` /
+`workflow_ref` describe the *caller*, not this workflow — so pinning `@v2`
+without `pipeline-ref: v2` runs v2's workflow against `main`'s scripts.
+
+That works until a script the pinned workflow calls is renamed on `main`. Before
+#323 the run then died at a bare `exit 127`
+(`bash: .claude-pipeline/scripts/<name>.sh: No such file or directory`) with
+nothing pointing at version skew, and each repo rediscovered the cause by hand.
+It now fails at the first step of the job instead, with the cause named:
+
+> **agent-workflow version skew** — pipeline-ref=main does not provide:
+> scripts/<name>.sh — your `uses:` ref and `pipeline-ref` name different
+> versions. Pass `pipeline-ref` matching the ref in your `uses:` line …
+
+Consumers still on the frozen `@v1` line see the same remedy from the other
+side: `v1` no longer moves, so its workflow keeps calling
+`check-auto-review-gate.sh` and `check-preview-gate.sh`, which ADR-009 renamed
+to `check-ai-merge-gate.sh` and `check-human-merge-gate.sh`. Both old names
+survive on `main` as tombstones whose only job is to print that message.
+
+**The fix is the same in every case:** add `pipeline-ref:` matching the ref in
+your `uses:` line. Across a fleet, `scripts/migrate-consumers.sh` rewrites both
+in one pass — see *Migrating to a new major line* below.
+
 ### What the moving tag does not cover
 
 It keeps you current *within* a major line. It does nothing *between* them.
