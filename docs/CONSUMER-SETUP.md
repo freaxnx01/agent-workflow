@@ -954,10 +954,11 @@ That works until a script the pinned workflow calls is renamed on `main`. Before
 #323 the run then died at a bare `exit 127`
 (`bash: .claude-pipeline/scripts/<name>.sh: No such file or directory`) with
 nothing pointing at version skew, and each repo rediscovered the cause by hand.
-It now fails at the first step of the job instead, with the cause named:
+It now fails in the step right after the scripts are checked out, with the cause
+named:
 
-> **agent-workflow version skew** — pipeline-ref=main does not provide:
-> scripts/<name>.sh — your `uses:` ref and `pipeline-ref` name different
+> **agent-workflow version skew** — `pipeline-ref=main` does not provide:
+> `scripts/<name>.sh` — your `uses:` ref and `pipeline-ref` name different
 > versions. Pass `pipeline-ref` matching the ref in your `uses:` line …
 
 Consumers still on the frozen `@v1` line see the same remedy from the other
