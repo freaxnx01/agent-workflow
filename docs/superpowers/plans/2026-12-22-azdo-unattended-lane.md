@@ -15,8 +15,11 @@ curl, git, Layer-1 tests with `tests/mocks/az` and `tests/mocks/curl`.
 
 **Spec:** `docs/superpowers/specs/2026-12-22-azdo-unattended-lane-design.md`
 
-**Do not start before a human has decided B1 in the spec.** The code is the same
-for options A and B; activation is not. The bridge half is a separate issue.
+**Credential (B1, decided 2026-12-22): option A**, a dedicated identity with a
+token scoped to *Work Items (Read & write)* and *Code (Read)*. An org admin
+creates it. The code does not wait for that; activation does: no `azdo=` line in
+a real config until the identity exists, is in `azdo_trusted` and is on
+`TAGGER_ALLOWLIST`. The bridge half is a separate issue.
 
 ## Global Constraints
 
@@ -53,7 +56,7 @@ for options A and B; activation is not. The bridge half is a separate issue.
 
 ### Task 1: Atomic tag swap and iteration dates
 
-**Files:** `scripts/lib/azdo.sh`, `tests/run-azdo-lib-tests.sh`, `tests/fixtures/azdo-iterations-dated.json`
+**Files:** `scripts/lib/azdo.sh`, `scripts/ensure-azdo-tags.sh`, `tests/run-azdo-lib-tests.sh`, `tests/run-ensure-azdo-tags-tests.sh`, `tests/fixtures/azdo-iterations-dated.json`
 
 **Interfaces:**
 
@@ -61,7 +64,9 @@ for options A and B; activation is not. The bridge half is a separate issue.
 - Produces:
   - `azdo_swap_tags <id> <add-csv> <remove-csv> [expected-rev]`: one read, one
     write. Echoes the stored tags. Exit 0, 1 read or write failed, 2 usage,
-    64 conflict. Either list may be empty, not both.
+    64 conflict. Either list may be empty, not both. It writes through
+    `azdo_set_tags`, so it inherits the one-time heal of a missing tag
+    definition; do not add a second one.
   - `azdo_iteration_dates`: one line per iteration,
     `<System.IterationPath><TAB><YYYY-MM-DD or 9999-12-31>`, root included.
 
@@ -83,13 +88,19 @@ for options A and B; activation is not. The bridge half is a separate issue.
     `work-project\work-uploader\S1<TAB>2026-12-31`,
     `work-project\work-uploader\S2<TAB>9999-12-31` and
     `work-project<TAB>9999-12-31`.
+  - In `tests/run-ensure-azdo-tags-tests.sh`, extend the expected list to
+    `ai-implement`, `enrichment-ongoing`, `parked`, `roadmap`,
+    `needs-enrichment`, `needs-human`, `ai-enriched`, in that order.
 
-- [ ] **Step 2: Run** `bash tests/run-azdo-lib-tests.sh`. Expected: the new cases
-  FAIL with "command not found".
-- [ ] **Step 3: Implement both functions** and list them in the file header.
+- [ ] **Step 2: Run** `bash tests/run-azdo-lib-tests.sh` and
+  `bash tests/run-ensure-azdo-tags-tests.sh`. Expected: the new library cases
+  FAIL with "command not found", and the tag-list case FAILS on the three
+  missing names.
+- [ ] **Step 3: Implement both functions** and list them in the file header. Add
+  the three tags to `TAGS` and to the header of `scripts/ensure-azdo-tags.sh`.
   `azdo_iteration_dates` calls `az boards iteration project list --depth 3` and
   drops the second path segment, whatever its name, since it is localized.
-- [ ] **Step 4: Run** the same command. Expected: all PASS.
+- [ ] **Step 4: Run** the same commands. Expected: all PASS.
 - [ ] **Step 5: Commit** `feat(azdo): add atomic tag swap and iteration dates`
 
 ### Task 2: Config keys for Azure DevOps repos
@@ -259,7 +270,8 @@ for options A and B; activation is not. The bridge half is a separate issue.
   | stranger commented during the session | `needs-human (edited by an untrusted identity during enrich)` | add `needs-human` |
   | conflict on the final write, three times | `skipped (kept changing while being checked)` | none applied |
   | tags unreadable | `skipped (could not read tags)` | none |
-  | crash or timeout | same wording as the GitHub lane | add `needs-human`, remove the lock |
+  | crash or timeout (not 126 or 127) | same wording as the GitHub lane | add `needs-human`, remove the lock |
+  | exit 126 or 127 | `host_setup_reason` wording, as the GitHub lane | none; run stops |
   | CLI exit 76, SDK exit 75 | same wording as the GitHub lane | none; run stops |
 
   Also: `--dry-run` prints `would: enrich headless (azdo)` and makes no PATCH
@@ -277,6 +289,9 @@ for options A and B; activation is not. The bridge half is a separate issue.
     (Basic auth, empty user), for the clone and fetch only.
   - Load the config before the token checks. Unset `AZDO_LANE_PAT` from the
     exported environment once it is read into a shell variable.
+  - `stop_run_on_refusal` reads the lock through the GitHub label helpers. Give
+    the ADO lane its own version that reads the tags, and set both
+    `AUTOPILOT_STOP` and `AUTOPILOT_STOP_REASON`; the main loop logs the reason.
   - Judge the item after the session in this order: revision, tags, trust
     anchored on `needs-enrichment`, then `azdo_swap_tags` with that revision.
   - In the main loop, branch on `AUTOPILOT_AZDO` before `check_repo_eligible`.
@@ -336,16 +351,21 @@ for options A and B; activation is not. The bridge half is a separate issue.
 - [ ] **Step 3: Write the docs.**
   - The next free ADR number: the split with bridge, no push with spec and plan
     inline (amends ADR-025 for headless runs), the `ai-enriched` tag, the trust
-    check, and B1 as the human decided it.
+    check, and B1: option A, a dedicated identity with *Work Items (Read &
+    write)* and *Code (Read)*; B and C rejected, with the spec's reasons.
   - `docs/AUTOPILOT.md`: an "Azure DevOps repos" section with setup, token
-    scopes, tag lifecycle, log lines and `azdo-dispatch.sh`.
+    scopes, tag lifecycle, log lines and `azdo-dispatch.sh`. Setup says that an
+    org admin creates the identity, and that an operator runs
+    `scripts/ensure-azdo-tags.sh` once with their own credential, not the lane's.
   - `docs/GITHUB-VS-AZDO.md`: the "Unattended enrichment" row and the trigger
     row.
   - `docs/AZDO-PIPELINE-SETUP.md` §7: every `azdo_trusted` identity, the lane's
-    included, must be on `TAGGER_ALLOWLIST`.
+    included, must be on `TAGGER_ALLOWLIST`. Where that file lists the tags
+    `ensure-azdo-tags.sh` defines, add the three new ones.
   - `CHANGELOG.md`: an entry under `[Unreleased]`, `Added`.
   - A sandbox checklist in `docs/AUTOPILOT.md` that an operator runs before
-    listing a real project: a dry run; one item from tag to draft PR; a push
+    listing a real project: a dry run; every lane read and tag write succeeds
+    with the narrow token (tag definitions already created); one item from tag to draft PR; a push
     with the lane's token is refused; the iteration order is right; a comment
     from an identity not in `azdo_trusted` blocks the item.
 - [ ] **Step 4: Run** `bash tests/run-all.sh` and `just lint`. Expected: all PASS.
