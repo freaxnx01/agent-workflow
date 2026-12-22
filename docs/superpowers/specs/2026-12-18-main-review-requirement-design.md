@@ -1,7 +1,9 @@
-# Reconcile `main`'s review requirement with the docs (#246) — design (blocked)
+# Reconcile `main`'s review requirement with the docs (#246) — design
 
-Status: **blocked — handed to a human** by `/enrich 246 --quick --headless`.
-No implementation plan was written; see *Why this is blocked*.
+Status: **approved**. The operator decided on 2026-12-22 that the docs follow
+reality: `main` has no required review, and `CLAUDE.md` and the instruction
+sources are corrected. Requiring an approval would block the auto-merge of
+app-authored pipeline PRs.
 
 ## Intent
 
@@ -42,41 +44,37 @@ match.
   marker, not an `APPROVED` review. `scripts/check-merge-envelope.sh:387` reads
   `/reviews` only for CODEOWNERS paths.
 
-## Why this is blocked
+## Approaches considered
 
-The issue itself says "Resolution (pick one)". The two options are policy for
-how this repo is governed, and nothing in the repo answers that. Confidence
-that the human would agree with either choice is **[low]**. Headless mode
-without `--accept-low` routes that to a human.
+1. **Docs follow reality (chosen).** Keep the protection as it is and correct
+   the docs. Costs nothing on the merge path.
+2. **Settings follow the docs: require 1 approval.** Rejected by the operator.
+   With `enforce_admins: false` it would bind only app-authored pipeline PRs,
+   whose `--auto` merge would then wait for an approval nobody submits.
 
-Option 1 is also a **repository-settings change**, not a file change. The
-implement pipeline cannot carry it out. It also changes a gate that the
-unattended merge path depends on.
+## Design
 
-## Options for the human
+- **Instruction files.** The line becomes
+  `` - `main` requires: passing CI, no direct push `` in all four in-repo copies:
+  `.ai/base-instructions.md`, `CLAUDE.md`, `SKILL.md` and
+  `.github/copilot-instructions.md`. The wording is neutral; the reasons are
+  specific to this repo and go in `AGENT-NOTES.md`. The copies are edited by
+  hand, because a re-sync would pull the old line back from upstream.
+- **`AGENT-NOTES.md`, "Branch protection" section.** Correct the intro and the
+  table (no required reviews; checks `gate-selftest` and `test`), make the prose
+  about the single check plural, and say why there is no required review. Say that
+  this section wins if a later sync restores the old line.
+- **Backlog.** Tick off the two entries this resolves, in `TODO.md` and
+  `docs/TODO.md`.
 
-1. **Docs follow reality: no required review (likely the right call).** Keep
-   protection as it is: status checks only, admins exempt. Fix `AGENT-NOTES.md`:
-   correct the table (`reviews: none`, checks `gate-selftest` + `test`) and say
-   plainly that the generated "at least 1 PR review" line does not apply here,
-   and why: a solo maintainer can't approve their own PRs, and AI-merge relies on
-   the review-verdict comment plus the merge envelope. Do not edit `CLAUDE.md`,
-   `SKILL.md`, `.github/copilot-instructions.md` or `.ai/base-instructions.md`,
-   because they are generated. The pipeline can implement this as a docs-only
-   PR.
-2. **Settings follow the docs: require 1 approval.** Set
-   `required_pull_request_reviews.required_approving_review_count: 1` by hand.
-   With `enforce_admins: false`, the requirement would bind only app-authored
-   pipeline PRs. Their `--auto` merge would then wait for an approval that
-   nobody submits, which stalls the unattended lane, unless the pipeline is
-   also changed to submit an `APPROVED` review, or a bypass actor is added.
-   That makes it a design change to the merge path, not a toggle.
-3. **Change the generic rule upstream.** Make the "1 PR review" line in
-   `freaxnx01/ai-instructions` conditional (e.g. "for multi-maintainer repos"),
-   then re-sync. This can be combined with option 1. It is out of scope for
-   this repo's pipeline.
+## Upstream follow-up (manual, not in the plan)
+
+`freaxnx01/ai-instructions` has the same line in `.ai/base-instructions.md`.
+Until it changes there, the next `/sync-ai-instructions` reverts the four edits.
+The pipeline cannot change another repo, so the maintainer has to do this.
 
 ## Non-goals
 
-- No branch-protection change made by this enrichment run.
-- No edits to generated instruction files.
+- No change to branch protection.
+- No change to the merge path or the merge envelope.
+- No edit to `docs/generated/`: its own workflow regenerates it.
