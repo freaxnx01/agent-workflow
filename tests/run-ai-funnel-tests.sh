@@ -100,10 +100,11 @@ assert_eq "$(shaped_of 107 has_plan)" "false" \
 assert_eq "$(shaped_of 109 has_plan)" "false" "the phrase mid-line is not a heading"
 assert_eq "$(shaped_of 112 has_plan)" "false" "a null body does not throw and is not planned"
 
-# Task counting — the turn budget depends on it.
+# Task counting — the turn budget depends on it, so it must match
+# classify-turns.sh's `^#{2,3} Task [0-9]+` exactly (#359, #297).
 assert_eq "$(shaped_of 101 tasks)"       "3" "### Task N headings are counted"
-assert_eq "$(shaped_of 106 tasks)"       "0" "## Task N and # Task N score zero, as classify-turns.sh does"
-assert_eq "$(shaped_of 106 loose_tasks)" "3" "the wrong-level headings are counted separately so they can be reported"
+assert_eq "$(shaped_of 106 tasks)"       "2" "## Task N headings are counted too, as classify-turns.sh does"
+assert_eq "$(shaped_of 106 loose_tasks)" "1" "only # Task N is a wrong-level heading"
 assert_eq "$(shaped_of 101 loose_tasks)" "0" "### Task N is not also counted as a loose task"
 
 # Dispatch extraction out of a mixed itemTypes stream.
@@ -127,10 +128,10 @@ ROUNDTRIP="$(bash "$SCRIPT" --from "$SHAPED_FILE" --json)"
 
 assert_eq "$(jq -r '.[] | select(.issue == 101) | .stage' <<< "$ROUNDTRIP")" "shipped" \
   "shaped records classify without a translation step"
-assert_eq "$(jq -r '.[] | select(.issue == 106) | .miscounted | tostring' <<< "$ROUNDTRIP")" "true" \
-  "the #297 miscount is detected end to end, from raw GraphQL"
-assert_eq "$(jq -r '.[] | select(.issue == 106) | .budget' <<< "$ROUNDTRIP")" "floor (50)" \
-  "a wrong-level plan really does land on the floor budget"
+assert_eq "$(jq -r '.[] | select(.issue == 106) | .miscounted | tostring' <<< "$ROUNDTRIP")" "false" \
+  "a plan with countable h2 tasks is not a miscount, end to end from raw GraphQL"
+assert_eq "$(jq -r '.[] | select(.issue == 106) | .budget' <<< "$ROUNDTRIP")" "80" \
+  "two h2 tasks size to the 80-turn tier, as classify-turns.sh sizes them"
 assert_eq "$(jq -r '.[] | select(.issue == 110) | .attempts | tostring' <<< "$ROUNDTRIP")" "2" \
   "re-dispatch survives the round trip"
 assert_contains "$(jq -r '.[] | select(.issue == 111) | .blockers | join("|")' <<< "$ROUNDTRIP")" \
@@ -177,7 +178,7 @@ assert_eq "$(field_of "$ALL" 1 budget)"  "120"             "4 tasks -> 120 turns
 assert_eq "$(field_of "$ALL" 3 budget)"  "120"             "5 tasks -> 120 turns, not 160"
 assert_eq "$(field_of "$ALL" 2 budget)"  "160"             "6 tasks -> 160 turns"
 assert_eq "$(field_of "$ALL" 7 budget)"  "unplanned (120)" "no plan -> the discovery budget"
-assert_eq "$(field_of "$ALL" 9 budget)"  "floor (50)"      "a plan with zero countable tasks -> the floor"
+assert_eq "$(field_of "$ALL" 9 budget)"  "unmeasured (120)" "a plan with zero countable tasks -> the discovery budget (#297)"
 
 assert_eq "$(field_of "$ALL" 9 miscounted)" "true"  "wrong-level task headings are flagged"
 assert_eq "$(field_of "$ALL" 7 miscounted)" "false" "an unplanned issue is not a miscount"
@@ -217,6 +218,7 @@ assert_contains "$REPORT" "| Shipped by the pipeline | 2 | 67% of dispatched |" 
 assert_contains "$REPORT" "| Shipped by hand | 1 |" \
   "an issue that shipped without ever being dispatched is counted apart, not folded in"
 assert_contains "$REPORT" "Queue depth: 2"            "the queue-depth line states the actionable number"
+assert_contains "$REPORT" "| unmeasured (120) |" "the zero-task budget gets its own row in the budget table (#297)"
 assert_contains "$REPORT" "plan(s) will be miscounted" "the #297 warning fires"
 assert_contains "$REPORT" "#9 — 7 task(s) at the wrong heading level" "the warning names the issue"
 assert_contains "$REPORT" "no ## Implementation Plan" "blockers are spelled out per issue"

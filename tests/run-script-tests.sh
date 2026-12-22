@@ -652,30 +652,47 @@ out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$mixed" \
 assert_contains "$out" 'chosen: 80' "mixed h2+h3 counts twice (documented, not guarded)"
 
 # A plan section with no countable tasks at all is almost always a
-# heading-level bug (#359), not a genuinely task-free plan. It still takes
-# the default budget, but it must not do so silently — silence here is
-# exactly what let #354 burn a run at the default cap.
+# heading-level bug (#359), not a genuinely task-free plan. Its size is
+# unknown, exactly like a missing plan, so it takes the discovery budget
+# (#297) — and it must say so, not claim "default budget enough". This is
+# also the #193 regression: a plan with no countable headings once crashed
+# the script outright, so the exit-0 check stays.
 nostasks="$(printf '## Implementation Plan\n\nProse only, no numbered tasks.\n')"
 ec="$(run_capture_ec env ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY="$nostasks" bash "$CLASSIFY_TURNS")"
 assert_equals "$ec" "0" "zero-task plan → exit 0, no crash"
 out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
        bash "$CLASSIFY_TURNS" 2>&1)"
-assert_contains "$out" 'chosen: 50'   "zero-task plan still takes the default"
+assert_contains "$out" \
+  'chosen: 120 (heuristic: plan present but no countable task headings, budgeting for discovery)' \
+  "zero-task plan → discovery budget, not the floor"
+assert_not_contains "$out" 'default budget enough' "zero-task plan does not claim a size"
 assert_contains "$out" 'no countable' "zero-task plan warns"
 assert_contains "$out" '::warning::'  "zero-task plan emits an Actions annotation"
+assert_contains "$out" 'budget defaulted to 120 turns' "the annotation reports the budget actually chosen"
+
+# UNPLANNED_MAX_TURNS env override applies on the zero-task branch too.
+out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
+       UNPLANNED_MAX_TURNS=160 bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 160 (heuristic: plan present but no countable task headings' \
+  "UNPLANNED_MAX_TURNS env override applied on a zero-task plan"
+
+# An explicit turns:* label still beats a zero-task plan (stage 1 wins).
+out="$(ISSUE_LABELS=$'ai-implement\nturns:50' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
+       bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 50 (label turns:50)' "turns:50 label beats a zero-task plan"
 
 # ...and a plan that does size must NOT warn.
 out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY="$(plan_body '###' 4)" bash "$CLASSIFY_TURNS" 2>&1)"
 assert_not_contains "$out" '::warning::' "a sized plan warns about nothing"
 
-# DEFAULT_MAX_TURNS env override still applies on the plan-present-but-zero-tasks
-# branch (a plan section exists, so its size is known to be small).
-out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
-       DEFAULT_MAX_TURNS=30 bash "$CLASSIFY_TURNS" 2>/dev/null)"
-assert_contains "$out" 'chosen: 30 (heuristic: 0 plan task(s), default budget enough)' \
-  "DEFAULT_MAX_TURNS env override applied"
+# DEFAULT_MAX_TURNS keeps exactly one use: a one-task plan, whose size IS known
+# to be small. The env override still applies there.
+out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
+       ISSUE_BODY="$(plan_body '###' 1)" DEFAULT_MAX_TURNS=30 bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 30 (heuristic: 1 plan task(s), default budget enough)' \
+  "DEFAULT_MAX_TURNS env override applied on a one-task plan"
 
 # No "## Implementation Plan" section at all → UNPLANNED_MAX_TURNS, NOT the floor.
 # An un-enriched issue does not mean "small"; it means the agent has to do the
@@ -3705,7 +3722,10 @@ assert_contains "$out" 'not parseable'                         "unparseable → 
 
 # Cut off after a tool-calls step (#558): the last step_finish asked for tool
 # calls and the model never answered. Structure from game-rhyflitzer run
-# 39326381307. Not a success: is_error, its own subtype, usage still summed.
+# 39326381307 — except the first tool part's `state.error`, a hand-written
+# "File not found" stand-in since #525 moved that run's rejected-permission
+# error to opencode-permission-rejected-tool.json, which now owns the
+# provenance. Not a success: is_error, its own subtype, usage still summed.
 out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-cut-after-tool-calls.json" bash "$ADAPT_OC")"
 assert_equals "$(printf '%s' "$out" | jq -r '.is_error')" "true" "cut after tool-calls → is_error true"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_agent_cut_off" "cut after tool-calls → subtype error_agent_cut_off"
@@ -3730,6 +3750,161 @@ out="$(EXECUTION_FILE="$TMP_ERR_CUT" bash "$ADAPT_OC")"
 rm -f "$TMP_ERR_CUT"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "error event + last tool-calls → error_during_execution"
 assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "error event + last tool-calls → result keeps the error"
+
+# #168: a main-model 402 seen only in opencode's log (sibling .log default).
+# The fixture's ERROR line is the measured opencode-ai@1.15.13 shape (three runs
+# 2026-12-16, the 402 one being game-rhyflitzer run 49879910549 — quoted in
+# docs/superpowers/specs/2026-12-18-opencode-log-402-design.md §Log format); the
+# INFO lines around it, including the forgeable `service=permission` heredoc,
+# are built on top of it.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .is_error <<<"$out")" true "log 402 → is_error true"
+assert_equals "$(jq -r .subtype <<<"$out")" error_provider_payment_required \
+  "log 402 → its own subtype, so the report grades the PR it left behind"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "log 402 → api_error_status 402"
+assert_equals "$(jq -r .api_error_host <<<"$out")" "" "log 402 → host never taken from the log"
+assert_equals "$(jq -r .result <<<"$out")" \
+  "OpenRouter refused the main model call with HTTP 402 (insufficient credits or key limit) — found in opencode's log, not on its event stream. Top up credits or raise the key limit. Model: z-ai/glm-5.2" \
+  "log 402 → fixed result naming the credit problem"
+assert_equals "$(jq -r .num_turns <<<"$out")" 1 "log 402 → turns still from the stream"
+out2="$(MODEL=openrouter/z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .api_error_status <<<"$out2")" 402 "log 402 → openrouter/ prefix on MODEL still matches"
+# `modelID=` is the one token the measured shape puts no guaranteed text after,
+# so it must match at end-of-line too — and still be the WHOLE id, not a prefix
+# of a longer one.
+TMP_EOL="$(mktemp -d)"
+cp "$FIXTURES/opencode-log-402.json" "$TMP_EOL/x.json"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter session.id=ses_x small=false agent=build error={"error":{"name":"AI_APICallError","statusCode":402}} modelID=z-ai/glm-5.2\n' \
+  > "$TMP_EOL/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_EOL/x.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "a modelID at end-of-line still matches"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=z-ai/glm-5.2-pro session.id=ses_x small=false agent=build error={"error":{"name":"AI_APICallError","statusCode":402}} stack=x\n' \
+  > "$TMP_EOL/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_EOL/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_EOL"
+assert_equals "$(jq -r .subtype <<<"$out")" success "a longer modelID sharing the prefix is another model → success"
+# Sidecar title-agent 402 only → genuine success stays success.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" LOG_FILE="$FIXTURES/opencode-log-402-title.log" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "sidecar-only 402 → success"
+# A 402 for another model id is not this run's main model.
+out="$(MODEL=mistralai/mistral-large EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "402 for another modelID → success"
+# No log at all → unchanged behaviour.
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" LOG_FILE=/no/such.log bash "$ADAPT_OC")"
+assert_equals "$(jq -r .subtype <<<"$out")" success "missing log → success"
+# Stdout evidence wins over the log.
+TMP_BOTH="$(mktemp -d)"
+{ cat "$FIXTURES/opencode-log-402.json"
+  printf '%s\n' '{"type":"error","timestamp":9000,"sessionID":"s","error":{"name":"APIError","data":{"message":"Rate limit exceeded","statusCode":429,"metadata":{"url":"https://openrouter.ai/api/v1/chat/completions"}}}}'
+} > "$TMP_BOTH/x.json"
+cp "$FIXTURES/opencode-log-402.log" "$TMP_BOTH/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BOTH/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_BOTH"
+assert_equals "$(jq -r .api_error_status <<<"$out")" 429 "stdout error wins over log 402"
+# A real ERROR line embeds the whole prompt (~700 KB) and carries plain text
+# after the JSON, so only the FIRST JSON value on the line may be parsed.
+# Generated here rather than committed: the fixture would be a 1 MB blob.
+TMP_BIG="$(mktemp -d)"
+cp "$FIXTURES/opencode-log-402.json" "$TMP_BIG/x.json"
+BIG_TEXT="$(head -c 700000 /dev/zero | tr '\0' 'a')"
+printf 'ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=z-ai/glm-5.2 session.id=ses_x small=false agent=build mode=primary error={"error":{"name":"AI_APICallError","statusCode":402,"requestBodyValues":{"prompt":"%s"}}} stack=AI_APICallError: %s\n' \
+  "$BIG_TEXT" "$BIG_TEXT" > "$TMP_BIG/x.log"
+out="$(MODEL=z-ai/glm-5.2 EXECUTION_FILE="$TMP_BIG/x.json" bash "$ADAPT_OC")"
+rm -rf "$TMP_BIG"
+unset BIG_TEXT
+assert_equals "$(jq -r .api_error_status <<<"$out")" 402 "a 1 MB ERROR line with trailing stack text still parses"
+
+# A rejected headless ask is its own outcome (#525). opencode asks when a
+# permission resolves to `ask`; nobody answers in a pipeline run, so the ask
+# counts as rejected and the session ends. Classifying that as a cut-off made it
+# `transient` and bought three more runs that died the same way.
+#
+# Matched on opencode-written channels only — `tool_use.state.error` and error
+# events — and by EXACT equality with opencode's own strings, never on `.result`
+# or `text`, which an issue body or a tool's output can put words into (#521).
+PERM_REJECT_RESULT='OpenCode asked for a permission in a headless run and the ask was rejected; the run ended. Tool: read. Model: z-ai/glm-5.3'
+
+# The real 1.15.x shape, from game-rhyflitzer run 39326381307: the rejection is
+# the tool part's own error and there is no error event at all.
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-permission-rejected-tool.json" bash "$ADAPT_OC")"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" "rejected tool call → subtype error_permission_rejected"
+assert_equals "$(printf '%s' "$out" | jq -r '.is_error')" "true" "rejected tool call → is_error true"
+assert_equals "$(printf '%s' "$out" | jq -r '.num_turns')" "1" "rejected tool call → num_turns still counted"
+assert_equals "$(printf '%s' "$out" | jq -r '.usage.input_tokens')" "7133" "rejected tool call → tokens still summed"
+assert_equals "$(printf '%s' "$out" | jq -r '.result')" "$PERM_REJECT_RESULT" \
+  "rejected tool call → result names the rejection, the tool and the model"
+
+# The canonical post-adapter fixture the classifier and report tests use.
+assert_equals "$(printf '%s' "$out" | jq -S .)" \
+  "$(jq -S . "$FIXTURES/result-opencode-permission-rejected.json")" \
+  "rejected tool call → adapter output matches result-opencode-permission-rejected.json"
+
+# The error-event shape. Reconstructed from the #525 log (opencode 1.15.13,
+# game-rhyflitzer#249 run 38288743497) — that run's artifacts have expired, so
+# the stream is rebuilt from the logged `service=session.processor … error=`
+# line rather than copied from a raw file.
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-permission-rejected-error.json" bash "$ADAPT_OC")"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" "rejection as an error event → error_permission_rejected"
+assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Tool: unknown' "rejection as an error event → no tool to name"
+
+# A rejected question raises QuestionRejectedError, which ends the run exactly
+# as a rejected permission does — same class.
+TMP_QUESTION="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":3000,"sessionID":"ses_q","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":3100,"sessionID":"ses_q","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+  printf '%s\n' '{"type":"error","timestamp":3200,"sessionID":"ses_q","error":{"name":"QuestionRejectedError","data":{"message":"The user dismissed this question"}}}'
+} > "$TMP_QUESTION"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_QUESTION" bash "$ADAPT_OC")"
+rm -f "$TMP_QUESTION"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" "QuestionRejectedError → error_permission_rejected"
+
+# Errors win, as in #558: a rejection next to a real provider error must keep
+# error_during_execution, or the classifier never sees the rate-limit evidence.
+TMP_REJ_PLUS_ERR="$(mktemp)"
+{ cat "$FIXTURES/opencode-permission-rejected-tool.json"
+  printf '%s\n' '{"type":"error","timestamp":1900,"sessionID":"ses_cut","error":{"name":"APIError","data":{"message":"Rate limit exceeded"}}}'
+} > "$TMP_REJ_PLUS_ERR"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_REJ_PLUS_ERR" bash "$ADAPT_OC")"
+rm -f "$TMP_REJ_PLUS_ERR"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_during_execution" "rejection + another error event → error_during_execution"
+assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Rate limit exceeded' "rejection + another error event → result keeps the provider error"
+
+# Only a terminal rejection ends the run: a rejected call in an earlier step that
+# the model recovered from (the run went on and finished with reason "stop") is
+# a normal success, not error_permission_rejected.
+TMP_RECOVERED="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":5000,"sessionID":"ses_rec","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"tool_use","timestamp":5100,"sessionID":"ses_rec","part":{"type":"tool","tool":"bash","state":{"status":"error","error":"The user rejected permission to use this specific tool call."}}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5200,"sessionID":"ses_rec","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+  printf '%s\n' '{"type":"step_start","timestamp":5300,"sessionID":"ses_rec","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"text","timestamp":5400,"sessionID":"ses_rec","part":{"type":"text","text":"done"}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5500,"sessionID":"ses_rec","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_RECOVERED"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_RECOVERED" bash "$ADAPT_OC")"
+rm -f "$TMP_RECOVERED"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "success" "rejection in an earlier step, run finished → success"
+
+# Exact equality, not `contains`: a tool whose output merely quotes the string
+# has not been rejected. This one is a plain cut-off.
+TMP_ECHOED="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":4000,"sessionID":"ses_echo","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"tool_use","timestamp":4100,"sessionID":"ses_echo","part":{"type":"tool","tool":"bash","state":{"status":"error","error":"bash: The user rejected permission to use this specific tool call. (echoed)"}}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":4200,"sessionID":"ses_echo","part":{"type":"step-finish","reason":"tool-calls","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_ECHOED"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_ECHOED" bash "$ADAPT_OC")"
+rm -f "$TMP_ECHOED"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_agent_cut_off" "the string inside longer tool output → still a cut-off, not a rejection"
+
+# And agent text is never an input: a model that writes the sentence out must
+# not be able to classify its own run (#521).
+TMP_TEXT_REJ="$(mktemp)"
+{ printf '%s\n' '{"type":"step_start","timestamp":5000,"sessionID":"ses_text","part":{"type":"step-start"}}'
+  printf '%s\n' '{"type":"text","timestamp":5100,"sessionID":"ses_text","part":{"type":"text","text":"The user rejected permission to use this specific tool call."}}'
+  printf '%s\n' '{"type":"step_finish","timestamp":5200,"sessionID":"ses_text","part":{"type":"step-finish","reason":"stop","tokens":{"input":10,"output":1,"cache":{"write":0,"read":0}},"cost":0}}'
+} > "$TMP_TEXT_REJ"
+out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_TEXT_REJ" bash "$ADAPT_OC")"
+rm -f "$TMP_TEXT_REJ"
+assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "success" "the string in a text event → success, never a rejection"
 
 # End-to-end: adapter output piped into classify-failure.sh produces the
 # expected bucket. Verifies the new classify-failure regex (`403`,
@@ -3763,6 +3938,21 @@ assert_contains "$out" 'class=model_not_found' "opencode 0-turn model-not-found 
 # Cut off after a tool-calls step is a hiccup, not a verdict: retry (#558).
 out="$(adapter_to_classifier opencode-cut-after-tool-calls.json)"
 assert_contains "$out" 'class=transient' "opencode cut after tool-calls → class=transient"
+
+# A log-only main-model 402 retries and never pauses (#168). The helper pins
+# MODEL=mistralai/codestral-2508, which would not match the log's modelID, so
+# the adapter is driven directly here.
+tmp="$(mktemp --suffix=.json)"
+MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" bash "$ADAPT_OC" > "$tmp"
+out="$(env -u OPENROUTER_API_KEY RESULT_FILE="$tmp" bash "$ROOT/scripts/classify-failure.sh")"
+rm -f "$tmp"
+assert_contains "$out" 'class=rate_limit' "log-only 402 → class=rate_limit"
+assert_contains "$out" 'pause=false'      "log-only 402 → never pauses"
+
+# A rejected headless ask is not (#525): the same permission is still missing
+# from the injected config, so a retry dies the same way.
+out="$(adapter_to_classifier opencode-permission-rejected-tool.json)"
+assert_contains "$out" 'class=permission_rejected' "opencode rejected ask → class=permission_rejected"
 
 # Error paths
 ec="$(run_capture_ec env bash "$ADAPT_OC")"
@@ -3810,6 +4000,12 @@ assert_contains "$out" 'class=task_failure' "result-opencode-task-failure.json �
 
 out="$(RESULT_FILE="$FIXTURES/result-opencode-cut-after-tool-calls.json" bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=transient' "result-opencode-cut-after-tool-calls.json → transient"
+
+# #525: a rejected headless ask is a pipeline config gap, not a hiccup. No
+# retry (the next run hits the same missing permission) and no pause.
+out="$(RESULT_FILE="$FIXTURES/result-opencode-permission-rejected.json" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=permission_rejected' "result-opencode-permission-rejected.json → permission_rejected"
+assert_contains "$out" 'pause=false' "result-opencode-permission-rejected.json → not a pause class"
 
 # post-run-report.sh renders the OpenCode-flavored success fixture without
 # error. RENDER_ONLY skips the gh comment/label side effects.
@@ -3881,6 +4077,31 @@ assert_equals "$(printf '%s' "$implement_bash" | grep -c 'add-label ai-implement
 
 assert_equals "$(grep -c 'assume it already exists' "$IMPLEMENT_MD" || true)" "0" \
   "gh:implement does not tell the operator to assume a label exists"
+
+section "gh:implement — the dispatch source marker (#843)"
+
+# /gh:implement is the only producer of `source: manual`, which is the value the
+# /ai-stats `## By source` table exists to distinguish — and it is a prompt, not a
+# script, so nothing else can assert it. Drop or reorder the marker instruction and
+# every manual dispatch silently reclassifies as `unknown` with the suite green.
+# Exactly twice: once in the wired-review sequence, once in the bare-trigger
+# alternative. A third occurrence means a dispatch posts the marker twice.
+assert_equals "$(grep -c -- '<!-- dispatched-by: manual -->' "$IMPLEMENT_MD" || true)" "2" \
+  "gh:implement writes the manual source marker once per dispatch path"
+
+# /ai-stats pairs the marker with the label event it PRECEDES, so a marker posted
+# after the trigger pairs with nothing and the dispatch reads `unknown`. Anchored on
+# the runnable trigger line, not any mention: the ```text fence above demonstrates the
+# combined --add-label form as a failure and must not count as the trigger.
+marker_line="$(grep -n -- '<!-- dispatched-by: manual -->' "$IMPLEMENT_MD" | head -1 | cut -d: -f1 || true)"
+trigger_line="$(grep -n -- '^gh issue edit <N> --add-label ai-implement$' "$IMPLEMENT_MD" | head -1 | cut -d: -f1 || true)"
+if [[ -n "$marker_line" && -n "$trigger_line" ]] && (( marker_line < trigger_line )); then
+  pass "the marker command precedes --add-label ai-implement"
+else
+  fail "the marker command precedes --add-label ai-implement" \
+    "marker@$marker_line trigger@$trigger_line"
+fi
+
 section "agent-implement.yml — no install into a shared npm prefix (#302)"
 
 # `npm install -g` resolves to `npm config get prefix`, which on a typical runner is
@@ -4692,6 +4913,51 @@ cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
             ISSUE_COMMENTS_JSON="[$timeout_comment]" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
 assert_contains "$cap_out" 'attempt=2' "a timed-out run counts as one attempt for the cap"
 assert_contains "$cap_out" 'non-starts=0' "a timed-out run is not a non-start"
+
+section "a main-model 402 in opencode's log (#168)"
+
+# A 402 lands mid-run, and an agent opens its draft PR early, so the refusal
+# commonly hits a run whose work is already pushed. Graded against that PR, as a
+# timeout is — never reported as "no PR was opened" over an existing PR. The
+# report reads the ADAPTER's own output, so the subtype cannot drift apart.
+log402_result="$(mktemp --suffix=.json)"
+MODEL=z-ai/glm-5.2 EXECUTION_FILE="$FIXTURES/opencode-log-402.json" \
+  bash "$ADAPT_OC" > "$log402_result"
+assert_equals "$(jq -r .subtype "$log402_result")" error_provider_payment_required \
+  "the report test reads the adapter's own result"
+
+out="$(RESULT_FILE="$log402_result" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=3,4 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':warning: stopped: the provider refused the model call (HTTP 402): plan task(s) 3, 4 have no file in the PR' \
+  "402 with a partial PR names the refusal and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "402 with a PR labels ai:partial"
+assert_not_contains "$out" 'no PR was opened' "402 with a PR never claims no PR exists"
+assert_not_contains "$out" 'failed: error_' "402 with a PR is not reported as a plain failure"
+
+out="$(RESULT_FILE="$log402_result" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "402 with full coverage still says the run did not finish"
+assert_contains "$out" 'LABELS: ai:partial' "402 with full coverage is still ai:partial"
+
+out="$(RESULT_FILE="$log402_result" ISSUE_NUMBER=42 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':x: failed: the provider refused the model call (HTTP 402) before a PR was opened' \
+  "402 without a PR is a failure"
+assert_contains "$out" 'LABELS: ai:failed' "402 without a PR labels ai:failed"
+assert_not_contains "$out" 'ai:partial' "402 without a PR is never ai:partial"
+
+# The retry policy is unchanged by the new subtype: a 402 is still a temporary
+# refusal with no provider host, so it retries within the rate_limit cap.
+assert_contains "$(RESULT_FILE="$log402_result" bash "$CLASSIFY_FAIL")" 'class=rate_limit' \
+  "the log-402 subtype still classifies as rate_limit"
+rm -f "$log402_result"
 
 section "check-attempt-cap — stop redispatching an issue forever"
 
@@ -5579,6 +5845,19 @@ assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-min
   "the detector gets the cap through env"
 assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
   "the PR lookup also runs on a timeout"
+}
+
+section "main-model 402 wiring (#168)"
+# The gate's PR lookup must run on a 402 too: it lands mid-run, so without it
+# the PR the agent already pushed is reported as absent and plan coverage is
+# never graded.
+{
+assert_contains "$gate535" '"provider-payment-refused="' \
+  "the outputs step publishes whether the provider refused payment"
+assert_contains "$gate535" 'if .subtype == "error_provider_payment_required" then "true" else "false" end' \
+  "it is a boolean, not the agent-reachable subtype string"
+assert_contains "$gate535" "steps.outputs.outputs.provider-payment-refused == 'true'" \
+  "the PR lookup also runs on a main-model 402"
 }
 
 # Order, not just presence: the start marker must precede every agent step, and

@@ -132,7 +132,8 @@ If the milestone name doesn't exist, `gh` rejects it — print the open mileston
 
 Open issues that still need a milestone decision, in two groups:
 
-- issues in **`backlog`** that carry neither `parked` nor `roadmap`. Those two
+- issues in **`backlog`** that carry neither `parked` nor `roadmap` — matched
+  with an optional leading emoji, so `🧊 parked` counts (#579). Those two
   are in `backlog` on purpose, so nagging about them is noise.
 - **every** issue with **no milestone**, whatever its labels. Every open issue
   belongs in a milestone, and unscheduled work goes in `backlog`
@@ -154,7 +155,7 @@ gh issue list --state open --limit 200 --json number,title,labels,milestone,crea
   --jq '"fetched: \(length) of at most 200",
     (map(select(.milestone == null
            or (.milestone.title == "backlog"
-               and (([.labels[].name] | any(. == "parked" or . == "roadmap")) | not))))
+               and (([.labels[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?(parked|roadmap)$"))) | not))))
     | sort_by(.createdAt) | reverse
     | .[] | [.number, .title, (.milestone.title // "no milestone"),
              (([.labels[].name] | join(",")) | if . == "" then "-" else . end)] | @tsv)'
@@ -354,7 +355,8 @@ above) and stop. **No fuzzy matching, no silent creation.**
 
 Open issues that still need a milestone decision, in two groups:
 
-- issues in **`backlog`** that carry neither `parked` nor `roadmap`. Those two
+- issues in **`backlog`** that carry neither `parked` nor `roadmap` — matched
+  with an optional leading emoji, so `🧊 parked` counts (#579). Those two
   are in `backlog` on purpose, so nagging about them is noise.
 - **every** issue with **no milestone**, whatever its labels. Every open issue
   belongs in a milestone, and unscheduled work goes in `backlog`
@@ -376,7 +378,7 @@ print("backlog: present" if "backlog" in titles
 
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=created&order=desc" \
   | python3 -c '
-import sys, json
+import sys, json, re
 issues = json.load(sys.stdin)
 print("fetched:", len(issues), "of at most 100")
 rows = []
@@ -384,7 +386,7 @@ for i in issues:
     where = (i.get("milestone") or {}).get("title")
     labels = [l["name"] for l in i.get("labels") or []]
     if where == "backlog":
-        if "parked" in labels or "roadmap" in labels: continue
+        if any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?(?:parked|roadmap)", n) for n in labels): continue
     elif where:
         continue
     rows.append((i["number"], i["title"], where or "no milestone", ",".join(labels) or "-"))

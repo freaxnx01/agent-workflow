@@ -51,10 +51,17 @@
 #                       would spend the issue's budget on an empty key (#517).
 #                       `model_not_found` (#518) renders `failed: model_not_found`
 #                       plus a block naming the model and the fix.
+#                       `permission_rejected` (#525) renders
+#                       `failed: permission_rejected` plus a block naming the
+#                       raw log to read and the permission config to extend.
 #                       `error_agent_timeout` (#567) renders `:warning: timed out at
 #                       the agent's N-minute wall-clock cap` + ai:partial when a PR
 #                       exists, `failed: timed out ... before a PR was opened` +
 #                       ai:failed when not.
+#                       `error_provider_payment_required` (#168) is graded the same
+#                       way — a main-model 402 lands mid-run, usually after the
+#                       draft PR is open, so an existing PR makes it ai:partial
+#                       rather than a plain failure.
 #   MISSING_TASKS       Comma-separated plan task numbers; read when partial.
 #   PLAN_COVERAGE_REASON
 #                       Why coverage could not be checked; read when unverifiable.
@@ -221,6 +228,26 @@ if [[ "$FAILURE_CLASS" == "model_not_found" ]]; then
 > The run did no turns and cost \$0.00, so it does not count as an attempt.
 "
   fi
+fi
+
+# #525: opencode asked for a permission a headless run cannot grant, the ask
+# counted as rejected, and the session ended mid-work. Built like
+# MODEL_FIX_BLOCK above and rendered in the same slot. The fix is always the
+# same — one more key in the injected permission config — so the block names
+# the file to extend and the log line that says which permission it was.
+PERMISSION_FIX_BLOCK=''
+if [[ "$FAILURE_CLASS" == "permission_rejected" ]]; then
+  PERMISSION_FIX_BLOCK="
+> [!WARNING]
+> **OpenCode asked for a permission a headless run cannot grant.**
+> Nobody can answer an ask in a pipeline run, so it counts as rejected and the
+> session ends. The \`opencode-raw-output\` artifact's \`opencode-output.log\`
+> names the permission — look for the \`service=permission … asking\` line.
+> Resolve it to \`allow\` or \`deny\` in agent-workflow's
+> \`scripts/lib/opencode-permissions.sh\` (a consumer repo gets it through its
+> \`pipeline-ref\`), then re-dispatch. A retry without that change hits the same ask.
+> The run does not count as an attempt.
+"
 fi
 
 # --- formatters -------------------------------------------------------------
@@ -474,6 +501,14 @@ elif [[ "$FAILURE_CLASS" == "model_not_found" ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT='failed: model_not_found'
   STATUS_LABEL='ai:failed'
+elif [[ "$FAILURE_CLASS" == "permission_rejected" ]]; then
+  # #525: a rejected headless ask. The run did turns and spent money, so the
+  # 0-turn/$0.00 rule above does not cover it — check-attempt-cap.sh keys its
+  # non-start rule on this exact Outcome line instead. Still ai:failed: the run
+  # failed, it just failed on the pipeline's config rather than on the work.
+  STATUS_EMOJI=':x:'
+  STATUS_TEXT='failed: permission_rejected'
+  STATUS_LABEL='ai:failed'
 elif [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
   # #567: the agent step hit its wall-clock cap. Grade what it pushed rather
   # than calling it a plain failure: a PR with work on it is partial.
@@ -490,6 +525,28 @@ elif [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
   else
     STATUS_EMOJI=':x:'
     STATUS_TEXT="failed: timed out at ${cap_text} before a PR was opened"
+    STATUS_LABEL='ai:failed'
+  fi
+elif [[ "$SUBTYPE" == "error_provider_payment_required" ]]; then
+  # #168: the provider refused the main model's call with HTTP 402 mid-run.
+  # Same shape as the timeout above, so the same rule: the agent opens its draft
+  # PR early and keeps working, so the refusal commonly lands on a run whose
+  # work is already pushed — grade what it pushed instead of reporting "no PR
+  # was opened" over an existing PR. The run is still a failed one (is_error is
+  # true, so the gate's outcome is `failed` and no AI-merge path opens); this
+  # rung only decides how it is graded and labelled.
+  refusal_text='the provider refused the model call (HTTP 402)'
+  if [[ "${PR_PRESENT:-}" == "true" ]]; then
+    STATUS_EMOJI=':warning:'
+    STATUS_LABEL='ai:partial'
+    case "$PLAN_COVERAGE" in
+      partial)  STATUS_TEXT="stopped: ${refusal_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      complete) STATUS_TEXT="stopped: ${refusal_text}: every plan task has a file in the PR, but the run did not finish" ;;
+      *)        STATUS_TEXT="stopped: ${refusal_text}: work was pushed to the PR; plan coverage unverifiable" ;;
+    esac
+  else
+    STATUS_EMOJI=':x:'
+    STATUS_TEXT="failed: ${refusal_text} before a PR was opened"
     STATUS_LABEL='ai:failed'
   fi
 elif [[ "$IS_ERROR" == "true" || "$SUBTYPE" == error_* ]]; then
@@ -549,6 +606,14 @@ fi
 # counter that actually parks issues.
 run_counts() {
   if is_pause_class "$FAILURE_CLASS"; then
+    printf 'false'
+    return 0
+  fi
+  # #525: the cap's second non-start rule — a rejected headless ask. Keyed on
+  # the rendered outcome, exactly like check-attempt-cap.sh, so the two cannot
+  # disagree: the class alone is not enough, because a pause or a pre-agent
+  # failure takes the branch above it and never writes this line.
+  if [[ "${STATUS_EMOJI} ${STATUS_TEXT}" == ':x: failed: permission_rejected' ]]; then
     printf 'false'
     return 0
   fi
@@ -664,7 +729,7 @@ ${META_LINES}
 | Cache create | $(format_int "$CACHE_CREATE") |
 | Total tokens | $(format_int "$TOTAL_TOKENS") |
 | Max context per turn | ${CONTEXT_ROW} |
-${CHECKS_BLOCKED_BLOCK}${MODEL_FIX_BLOCK}
+${CHECKS_BLOCKED_BLOCK}${MODEL_FIX_BLOCK}${PERMISSION_FIX_BLOCK}
 [View workflow run](${WORKFLOW_RUN_URL})
 $(render_run_marker)
 EOF

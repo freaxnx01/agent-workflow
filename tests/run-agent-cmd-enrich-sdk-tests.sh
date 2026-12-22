@@ -77,12 +77,12 @@ section "the prompt"
 
 rc=0; "$WRAPPER" 758 || rc=$?
 assert_eq "returns 0 when the runner succeeds" "0" "$rc"
-assert_eq "prompt is the headless enrich command" "/enrich 758 --quick --headless" "$(cat "$NODE_STUB_PROMPT")"
+assert_eq "prompt is the headless enrich command" "/enrich 758 --quick --headless --autopilot" "$(cat "$NODE_STUB_PROMPT")"
 rc=0; ENRICH_ACCEPT_LOW=1 "$WRAPPER" 758 || rc=$?
-assert_eq "ENRICH_ACCEPT_LOW=1 adds --accept-low" "/enrich 758 --quick --headless --accept-low" "$(cat "$NODE_STUB_PROMPT")"
+assert_eq "ENRICH_ACCEPT_LOW=1 adds --accept-low" "/enrich 758 --quick --headless --autopilot --accept-low" "$(cat "$NODE_STUB_PROMPT")"
 for v in 0 yes ''; do
   rc=0; ENRICH_ACCEPT_LOW="$v" "$WRAPPER" 758 || rc=$?
-  assert_eq "ENRICH_ACCEPT_LOW='$v' stays strict" "/enrich 758 --quick --headless" "$(cat "$NODE_STUB_PROMPT")"
+  assert_eq "ENRICH_ACCEPT_LOW='$v' stays strict" "/enrich 758 --quick --headless --autopilot" "$(cat "$NODE_STUB_PROMPT")"
 done
 
 section "the runner env"

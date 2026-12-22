@@ -12,8 +12,9 @@ detect_forge
 
 ## Argument parsing
 
-`$ARGUMENTS` may carry `--quick`, `--headless` and/or `--accept-low` alongside
-the issue number. `--headless` implies `--quick`. Parse them in this block:
+`$ARGUMENTS` may carry `--quick`, `--headless`, `--accept-low` and/or
+`--autopilot` alongside the issue number. `--headless` implies `--quick`. Parse
+them in this block:
 
 ```bash
 source "$HOME/.claude/scripts/lib/parse-enrich-args.sh"
@@ -22,9 +23,18 @@ ISSUE=$(echo "$parsed" | sed -n 's/^ISSUE=//p')
 QUICK=$(echo "$parsed" | sed -n 's/^QUICK=//p')
 HEADLESS=$(echo "$parsed" | sed -n 's/^HEADLESS=//p')
 ACCEPT_LOW=$(echo "$parsed" | sed -n 's/^ACCEPT_LOW=//p')
+ENRICHED_BY=$(echo "$parsed" | sed -n 's/^ENRICHED_BY=//p')
+ENRICH_MODE=$(echo "$parsed" | sed -n 's/^ENRICH_MODE=//p')
 ```
 
-Since each fenced bash block runs as a separate shell invocation, the variables `$ISSUE`, `$QUICK`, `$HEADLESS` and `$ACCEPT_LOW` set above **will not persist** to the blocks below. After parsing, substitute the resolved issue number (a digit, not a variable) directly into each command below. For example, if you parsed `256 --quick`, you would write `gh issue view 256` not `gh issue view $ISSUE`.
+`--autopilot` is passed only by the autopilot enrich wrappers
+(`scripts/lib/agent-cmd-enrich.sh`, `scripts/lib/agent-cmd-enrich-sdk.sh`).
+Like `--accept-low` it is read **only from `$ARGUMENTS`**, never inferred from
+the issue or the repo. It changes nothing about how the issue is enriched — it
+only resolves `$ENRICHED_BY`, the provenance line the **GitHub** Step 6 writes.
+It parses on every forge, but only the GitHub path consumes it.
+
+Since each fenced bash block runs as a separate shell invocation, the variables `$ISSUE`, `$QUICK`, `$HEADLESS`, `$ACCEPT_LOW`, `$ENRICHED_BY` and `$ENRICH_MODE` set above **will not persist** to the blocks below. After parsing, substitute the resolved issue number (a digit, not a variable) directly into each command below. For example, if you parsed `256 --quick`, you would write `gh issue view 256` not `gh issue view $ISSUE`.
 
 ## Quick mode
 
@@ -186,9 +196,11 @@ ready.
 
 | Issue kind | Model |
 |---|---|
-| Simple: a clear one-file fix, a small UI tweak, an amendment to an already-enriched issue | **Sonnet** |
-| Architectural or cross-cutting, and bugs whose cause is unknown | **Opus** |
-| Graphics and design work for new things | **Fable** |
+| Default: a clear fix, a small UI tweak, an amendment to an already-enriched issue, and issues with open design choices (the interview in `/enrich-batch` Step 3 settles those before dispatch) | **Sonnet** |
+| Bugs whose cause is unknown, and clearly architectural or cross-cutting issues | **Opus** (at most 2 at once) |
+| Graphics and design work for new things | **Fable**, only after asking the user |
+
+When in doubt pick Sonnet. Opus is the exception, not the fallback.
 
 A session cannot switch its own model. The **caller** picks it at launch: the
 Agent tool's `model` parameter for a subagent, or `claude --model` for a nested
@@ -609,7 +621,25 @@ extra file reads to orient itself. Replace the issue body with:
 5. An `## Implementation Plan` section containing the **full plan content
    inlined verbatim** (not a link) — the task breakdown, file structure, TDD
    steps, and exact code to produce, exactly as written to the plan file in
-   Step 4
+   Step 4. Its **first line**, directly under the heading and before any
+   elision note, is the hidden provenance marker, with the values parsed above
+   substituted:
+
+   ```markdown
+   <!-- enriched-by: $ENRICHED_BY; mode: $ENRICH_MODE -->
+   ```
+
+   Write the **resolved values** (e.g. `interactive` and `full`), never the
+   variable names: the shell variables do not persist to this block, so a
+   copied `$ENRICHED_BY` expands to empty and leaves both values empty (`enriched-by: ; mode:`),
+   which `/ai-stats` cannot read and reports as `unknown`.
+
+   `/ai-stats` reads it to split ship rate by enrichment source (#843) — an
+   autopilot plan from a hand-written one. It is overwritten on re-enrichment
+   because the strip cuts the whole section. The marker is **GitHub-only**:
+   `/ai-stats` reads GitHub issues, so the Forgejo and Azure DevOps Step 6
+   blocks below write the plan section without it, and `--autopilot` there
+   parses and resolves but is deliberately dropped.
 6. A `## Spec` section with just the relative path to the spec file (linked as
    markdown) — for human/reviewer reference only; the implementing agent
    should not need it

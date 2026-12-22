@@ -1,0 +1,29 @@
+## ai-implement run
+
+**Outcome:** :x: failed: permission_rejected
+**Duration:** 0s · **Turns:** 1 · **Cost:** $0.002024
+**Model:** z-ai/glm-5.3 · **Agent:** opencode
+
+| Metric | Value |
+|---|---|
+| Input tokens | 7,133 |
+| Output tokens | 0 |
+| Cache read | 17,344 (71% hit rate) |
+| Cache create | 0 |
+| Total tokens | 24,477 |
+| Max context per turn | n/a (no execution log provided) |
+
+> [!WARNING]
+> **OpenCode asked for a permission a headless run cannot grant.**
+> Nobody can answer an ask in a pipeline run, so it counts as rejected and the
+> session ends. The `opencode-raw-output` artifact's `opencode-output.log`
+> names the permission — look for the `service=permission … asking` line.
+> Resolve it to `allow` or `deny` in agent-workflow's
+> `scripts/lib/opencode-permissions.sh` (a consumer repo gets it through its
+> `pipeline-ref`), then re-dispatch. A retry without that change hits the same ask.
+> The run does not count as an attempt.
+
+[View workflow run](https://example/run/test)
+
+---
+LABELS: ai:failed

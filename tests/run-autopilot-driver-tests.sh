@@ -107,6 +107,10 @@ case "$out" in
   *"set -euo pipefail"*) fail "help stops at the header (no code leaked)" "help was: $out" ;;
   *) pass "help stops at the header (no code leaked)" ;;
 esac
+case "$out" in
+  *"enrich_runtime=cli also claude"*) pass "help lists claude under exit 3" ;;
+  *) fail "help lists claude under exit 3" "help was: $out" ;;
+esac
 
 section "the disable flag"
 
@@ -358,6 +362,45 @@ if grep -q 'enrichment-ongoing' <<< "$(grep 'issue edit' "$GH_MOCK_LOG")"; then
 else
   pass "the driver never touches enrichment-ongoing on success"
 fi
+
+# --- #843: the dispatch source marker. /ai-stats cannot tell an autopilot
+#     dispatch from a manual one — the label event's actor is the same PAT —
+#     so the dispatcher says so itself, in a comment posted BEFORE the label
+#     that the collector pairs with the dispatch it precedes. ---
+# -A2: the mock logs argv space-joined on one line, but the marker body carries
+# its own newlines, so the hidden comment lands two lines below the invocation.
+comments="$(grep -A2 'issue comment' "$GH_MOCK_LOG" || true)"
+case "$comments" in
+  *"dispatched-by: autopilot"*) pass "the dispatch posts an autopilot source marker (#843)" ;;
+  *) fail "the dispatch posts an autopilot source marker (#843)" "comments were: $comments" ;;
+esac
+marker_line="$(grep -n 'dispatched-by: autopilot' "$GH_MOCK_LOG" | head -1 | cut -d: -f1 || true)"
+label_line="$(grep -n -- '--add-label ai-implement' "$GH_MOCK_LOG" | head -1 | cut -d: -f1 || true)"
+if [[ -n "$marker_line" && -n "$label_line" ]] && (( marker_line < label_line )); then
+  pass "the marker comment precedes the dispatch labels"
+else
+  fail "the marker comment precedes the dispatch labels" "marker@$marker_line label@$label_line"
+fi
+
+# --- #843: the marker is best-effort. A missing statistic is cheaper than a
+#     stalled lane, so a failed comment is logged and the dispatch goes ahead
+#     — unlike the dispatch-label call, which escalates to needs-human. ---
+printf 'issue comment\n' > "$TMPDIR_T/gh-marker-fail.map"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" GH_MOCK_FAIL_MAP="$TMPDIR_T/gh-marker-fail.map" run_driver)"
+case "$out" in
+  *"o/r#41 enriched"*) pass "a failed marker comment still dispatches (#843)" ;;
+  *) fail "a failed marker comment still dispatches (#843)" "output was: $out" ;;
+esac
+if grep -q -- '--add-label ai-implement,ai-review-ai-merge' "$GH_MOCK_LOG"; then
+  pass "a failed marker comment still writes the dispatch labels (#843)"
+else
+  fail "a failed marker comment still writes the dispatch labels (#843)" \
+    "$(grep 'issue edit' "$GH_MOCK_LOG" || true)"
+fi
+case "$out" in
+  *"marker comment failed"*) pass "a failed marker comment is logged (#843)" ;;
+  *) fail "a failed marker comment is logged (#843)" "output was: $out" ;;
+esac
 
 # --- Fix 1: rc==0 from the nested session is NOT evidence of enrichment. A
 #     session that answered as prose, hit a tool denial, or no-op'd still
@@ -1003,6 +1046,11 @@ if grep -q 'issue edit' "$GH_MOCK_LOG"; then
 else
   pass "a cli usage limit writes no label"
 fi
+case "$out" in
+  *"stopping: usage limit — subscription window spent"*)
+    pass "a cli usage limit names its reason in the stop line" ;;
+  *) fail "a cli usage limit names its reason in the stop line" "output was: $out" ;;
+esac
 
 # 76 from anything but the resolved CLI wrapper is not a usage-limit signal.
 rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
@@ -1012,11 +1060,65 @@ case "$out" in
   *) fail "an override's exit 76 is a generic crash" "output was: $out" ;;
 esac
 
+# 126/127 (#825): the host cannot run the enrich command — `claude` not on
+# the unit's PATH, or not executable. Not the issue's fault: logged, never
+# escalated, and the run stops before the next issue. Any ENRICH_CMD, not just
+# the resolved CLI wrapper — these are shell/timeout conventions.
+for host_rc in 127 126; do
+  case "$host_rc" in
+    127) host_what='command not found' ;;
+    126) host_what='command not executable' ;;
+  esac
+  rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
+  out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" ENRICH_RC="$host_rc" \
+    "$DRIVER" --config "$TMPDIR_T/ap.conf" --max 2 2>&1)"
+  case "$out" in
+    *"o/r#41 skipped (host setup error — enrich exited $host_rc, $host_what; not escalated)"*)
+      pass "exit $host_rc logs a host setup error" ;;
+    *) fail "exit $host_rc logs a host setup error" "output was: $out" ;;
+  esac
+  case "$out" in
+    *"stopping: host setup error — enrich exited $host_rc, $host_what"*)
+      pass "exit $host_rc names its reason in the stop line" ;;
+    *) fail "exit $host_rc names its reason in the stop line" "output was: $out" ;;
+  esac
+  assert_eq "exit $host_rc stops before the next issue" "41" "$(cat "$ENRICH_STUB_LOG")"
+  if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+    fail "exit $host_rc writes no label" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+  else
+    pass "exit $host_rc writes no label"
+  fi
+done
+
 # resolve_enrich_cmd, called on the sourced driver.
 resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
 assert_eq "sdk resolves to the SDK wrapper" "$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh" "$resolved"
 resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=cli; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
 assert_eq "cli resolves to the CLI wrapper" "$ROOT/scripts/lib/agent-cmd-enrich.sh" "$resolved"
+
+# require_cli_runtime (#825): with the CLI wrapper, a real run refuses up
+# front (exit 3) when `claude` is not on PATH — the systemd --user unit case.
+# tests/mocks/ holds a `claude` stub, so these call the function on the
+# sourced driver with PATH set *after* sourcing.
+# shellcheck disable=SC2016  # expanded by the inner bash
+rc=0; err="$(bash -c 'source "$1"; ENRICH_CMD="$CLI_ENRICH_CMD"; PATH=/nonexistent; require_cli_runtime' _ "$DRIVER" 2>&1)" || rc=$?
+assert_eq "cli runtime without claude on PATH exits 3" "3" "$rc"
+case "$err" in
+  *"missing dependency: claude"*) pass "the missing-claude error names claude" ;;
+  *) fail "the missing-claude error names claude" "stderr was: $err" ;;
+esac
+mkdir -p "$TMPDIR_T/only-claude"
+printf '#!/bin/sh\nexit 0\n' > "$TMPDIR_T/only-claude/claude"
+chmod +x "$TMPDIR_T/only-claude/claude"
+# shellcheck disable=SC2016
+rc=0; bash -c 'source "$1"; ENRICH_CMD="$CLI_ENRICH_CMD"; PATH="$2"; require_cli_runtime' _ "$DRIVER" "$TMPDIR_T/only-claude" >/dev/null 2>&1 || rc=$?
+assert_eq "cli runtime with claude on PATH passes" "0" "$rc"
+# shellcheck disable=SC2016
+rc=0; bash -c 'source "$1"; ENRICH_CMD="$SDK_ENRICH_CMD"; PATH=/nonexistent; require_cli_runtime' _ "$DRIVER" >/dev/null 2>&1 || rc=$?
+assert_eq "the sdk runtime does not need claude" "0" "$rc"
+# shellcheck disable=SC2016
+rc=0; bash -c 'source "$1"; ENRICH_CMD=/some/override; PATH=/nonexistent; require_cli_runtime' _ "$DRIVER" >/dev/null 2>&1 || rc=$?
+assert_eq "an ENRICH_CMD override does not need claude" "0" "$rc"
 
 section "the host's billing label rides on the dispatch (#824)"
 

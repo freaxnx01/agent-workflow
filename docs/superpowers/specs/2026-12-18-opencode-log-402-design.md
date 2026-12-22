@@ -126,6 +126,33 @@ ERROR 2026-12-16T19:15:24 +278ms service=llm providerID=openrouter modelID=z-ai/
   and a run with no log file at all.
 - Layer-1 fixtures cover each case. Existing fixtures and tests pass unchanged.
 
+## Amended in review (2026-12-18)
+
+Three points the automated review of the implementation raised, and what the
+code does now — this section overrides the shapes above where they differ.
+
+1. **The run is graded against the PR it already pushed.** A main-model 402
+   lands mid-run, and an agent opens its draft PR early, so the refusal commonly
+   hits a run whose work is on a PR. The subtype is therefore
+   `error_provider_payment_required`, not `error_during_execution`: the gate's
+   PR lookup runs on it (one more boolean output, `provider-payment-refused`,
+   alongside `#567`'s `timed-out`) and `post-run-report.sh` grades an existing
+   PR `ai:partial` instead of reporting "no PR was opened" over it. This is the
+   `error_agent_timeout` carve-out (#567), reached for the same reason. The
+   class is unchanged (`rate_limit`), so the retry policy is as designed.
+   This makes the fix touch `agent-implement.yml` after all, against the
+   non-goal below.
+2. **The classifier branch no longer claims a billing exhaustion.** A host-less
+   402 whose result text reads as one ("credit balance is too low", "spend
+   limit") keeps its pre-#168 bucket, `bug` — no retry, operator ping. A pause
+   needs `claude_refused_billing`'s structural gate (a terminal `api_error`);
+   without it the account still needs a human, and retrying to the `rate_limit`
+   cap would spend the issue's attempts before anyone is told.
+3. **The log format's provenance is in the adapter header**, next to the
+   stdout format's `opencode-ai@1.15.13` note, pointing back at §Log format
+   above. `modelID=` is matched exactly but may end the line — it is the one
+   token the measured shape puts no guaranteed text after.
+
 ## Non-goals
 
 - Exempting an unconfirmed 402 (`rate_limit`) from `MAX_ATTEMPTS`, as the

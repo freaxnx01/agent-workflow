@@ -10,13 +10,15 @@
 # call sites; it fills the two variables they already look for, per forge, once
 # per run. Five scripts stop needing the forge without any of them changing.
 #
-#   forge_export_issue <issue-number>   exports the four variables the implement
+#   forge_export_issue <issue-number>   exports the variables the implement
 #                                       job's read paths already prefer, from a
 #                                       SINGLE forge call:
 #                                         ISSUE_LABELS        classify-agent/task/turns
 #                                         ISSUE_BODY          classify-turns
 #                                         ISSUE_JSON          build-agent-prompt
 #                                         ISSUE_COMMENTS_JSON check-attempt-cap
+#                                         ISSUE_FORGE         which branch below
+#                                         shaped them -- see its export comment
 #   forge_pr_diff <pr>                  unified diff to stdout. azdo: the three-dot
 #                                       diff of the checkout against
 #                                       origin/$DEFAULT_BRANCH (must be set).
@@ -159,7 +161,15 @@ print(json.dumps({
       ;;
   esac
 
-  export ISSUE_LABELS ISSUE_BODY ISSUE_JSON ISSUE_COMMENTS_JSON
+  # ISSUE_FORGE names the branch that shaped the payload, so a consumer can key
+  # on the SAME signal that produced it rather than on a second, independently
+  # supplied one. build-agent-prompt.sh needs exactly that: its author filter is
+  # exempted for azdo because the azdo branch above emits comments with no
+  # authorAssociation, and if the two signals disagreed the filter would fail
+  # closed on every one of them and reintroduce #393.
+  ISSUE_FORGE="$forge"
+
+  export ISSUE_LABELS ISSUE_BODY ISSUE_JSON ISSUE_COMMENTS_JSON ISSUE_FORGE
 }
 
 # _forge_azdo_comments_text  reads an Azure DevOps comments document on stdin and

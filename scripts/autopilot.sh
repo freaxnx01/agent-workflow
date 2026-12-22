@@ -48,7 +48,7 @@
 #      and returns non-zero without the process ever taking the signal (a
 #      clean, no-write closed stdout still exits 0 either way)
 #   2  usage error
-#   3  missing dependency (with enrich_runtime=sdk also node or the runner's node_modules)
+#   3  missing dependency (enrich_runtime=cli also claude; sdk also node or the runner's node_modules)
 #   4  config invalid or unreadable, enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY,
 #      or an invalid host.conf billing value (#824)
 #   5  GH_TOKEN is not set (or empty) — launched without direnv, the .envrc is
@@ -101,6 +101,7 @@ SDK_RUNNER_DIR="${AUTOPILOT_SDK_RUNNER_DIR:-$ROOT/scripts/sdk-runner}"
 SDK_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh"
 CLI_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich.sh"
 AUTOPILOT_STOP=0
+AUTOPILOT_STOP_REASON=''
 
 die() { printf 'error: %s\n' "$1" >&2; exit "${2:-2}"; }
 
@@ -148,7 +149,8 @@ resolve_enrich_cmd() {
   fi
 }
 
-# A refusal that is not the issue's fault (billing, usage limit): log it, do
+# A refusal that is not the issue's fault (billing, usage limit, a host that
+# cannot run the enrich command): log it, do
 # not escalate, and stop the run — every further issue would hit the same
 # wall. /enrich takes the enrichment-ongoing lock at Step 2.5, before this
 # process ever sees a result — a refusal arriving after that leaves the lock on
@@ -165,6 +167,14 @@ stop_run_on_refusal() {
     *) log_issue "$repo" "$n" "skipped ($reason; not escalated; enrichment-ongoing state unknown)" ;;
   esac
   AUTOPILOT_STOP=1
+  AUTOPILOT_STOP_REASON="$reason"
+}
+
+# The skip/stop reason for an enrich exit of 126 or 127 (#825).
+host_setup_reason() {
+  local what='command not found'
+  [[ "$1" == 126 ]] && what='command not executable'
+  printf 'host setup error — enrich exited %s, %s' "$1" "$what"
 }
 
 # With the SDK wrapper, a missing key or runner would fail every issue and
@@ -176,6 +186,14 @@ require_sdk_runtime() {
   command -v node >/dev/null 2>&1 || die 'missing dependency: node (enrich_runtime=sdk)' 3
   [[ -d "$SDK_RUNNER_DIR/node_modules/@anthropic-ai/claude-agent-sdk" ]] \
     || die "missing dependency: run 'npm ci' in $SDK_RUNNER_DIR (enrich_runtime=sdk)" 3
+}
+
+# With the CLI wrapper, a `claude` the unit's PATH cannot see fails every
+# issue with exit 127 (#825). Refuse the run before any write instead.
+require_cli_runtime() {
+  [[ "$ENRICH_CMD" == "$CLI_ENRICH_CMD" ]] || return 0
+  command -v claude >/dev/null 2>&1 \
+    || die 'missing dependency: claude (enrich_runtime=cli) — a systemd --user unit needs ~/.local/bin on PATH (see docs/AUTOPILOT.md, "Setup")' 3
 }
 
 # The host's billing label and its opposite (#824), resolved once at startup
@@ -341,6 +359,14 @@ process_issue() {
     stop_run_on_refusal "$repo" "$n" "usage limit — subscription window spent"
     return 0
   fi
+  # 126/127: the host could not run the enrich command at all — `claude` not
+  # on the unit's PATH, or not executable (#825). Shell and `timeout`
+  # conventions, so they mean this from any ENRICH_CMD. Escalating would
+  # mark every issue of every run needs-human for a host problem.
+  if (( rc == 126 || rc == 127 )); then
+    stop_run_on_refusal "$repo" "$n" "$(host_setup_reason "$rc")"
+    return 0
+  fi
 
   if (( rc != 0 )); then
     # A crash escalates to a human, not just to the log. Without this, an issue
@@ -436,6 +462,20 @@ process_issue() {
     billing_args=(--remove-label "$BILLING_OTHER_LABEL")
   fi
   AUTOPILOT_WROTE=1
+
+  # Source marker for /ai-stats (#843): the label event's actor is the same PAT
+  # a person would use, so the dispatcher has to say so itself. Posted BEFORE
+  # the label, which is how the collector pairs it with this dispatch.
+  # Best-effort — a missing statistic is cheaper than a stalled lane, so a
+  # failure is logged and the dispatch goes ahead. The escalation semantics
+  # belong to the dispatch-label call below, not to this one.
+  local marker_body
+  marker_body=$'🚀 Dispatched to `ai-implement` by autopilot.\n\n<!-- dispatched-by: autopilot -->'
+  if ! with_backoff gh issue comment "$n" --repo "$repo" --body "$marker_body" >/dev/null 2>&1; then
+    log_issue "$repo" "$n" \
+      "marker comment failed (dispatching anyway; /ai-stats will read source: unknown)"
+  fi
+
   if ! with_backoff gh issue edit "$n" --repo "$repo" \
         --add-label "$dispatch_labels" "${billing_args[@]}" >/dev/null 2>&1; then
     local dispatch_escalate_rc=0
@@ -479,6 +519,7 @@ main() {
 
   resolve_enrich_cmd
   (( DRY_RUN )) || require_sdk_runtime
+  (( DRY_RUN )) || require_cli_runtime
   resolve_billing_labels
   (( DRY_RUN )) && log "billing label: ${BILLING_LABEL:-none}"
 
@@ -532,7 +573,7 @@ main() {
       # what keeps that deterministic, whether or not a session ever spawned.
       remaining=$((remaining - 1))
       if (( AUTOPILOT_STOP )); then
-        log "stopping: API unavailable"
+        log "stopping: $AUTOPILOT_STOP_REASON"
         break 2
       fi
     done

@@ -58,6 +58,11 @@ The commands already handle these; they matter when you call `az` yourself.
   JSON-patch `replace` (`azdo_set_tags` in `scripts/lib/azdo.sh`).
 - **Tag format.** Tags come back as `a; b; c` — semicolon **and** space. A
   missing `System.Tags` field means "no tags", not an error.
+- **A tag needs a definition.** A write that names a tag can fail with
+  `TagDefinitionNotFoundException` and apply nothing. `azdo_ensure_tag`
+  (Tagging API) creates the definition; the library's tag writers do that and
+  retry once on their own. `scripts/ensure-azdo-tags.sh` creates the workflow
+  tags up front.
 - **Iterations nest.** `--depth` defaults to 1 and hides child iterations; pass
   `--depth 3`.
 - **Creating an iteration takes two steps:** create the node, then add it to

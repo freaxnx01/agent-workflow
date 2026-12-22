@@ -66,15 +66,17 @@ Nothing extra is tracked. Labels, the issue body, and the timeline:
   without ever being dispatched, so folding the two together produces a ship rate
   above 100%.
 
-- **Turn budget** — `### Task N` headings counted exactly as `classify-turns.sh:113`
-  counts them, so the tier shown is the tier a dispatch will really get.
+- **Turn budget** — `## Task N` / `### Task N` headings counted exactly as
+  `classify-turns.sh` counts them, so the tier shown is the tier a dispatch will
+  really get.
 
 ## The #297 warning
 
-If a plan's task headings are at the wrong level — `## Task N` or `# Task N` instead of
-`### Task N` — `classify-turns.sh` scores them **zero** and the run silently lands on
-the 50-turn floor, however large the plan actually is. The report calls those out by
-issue number. It is invisible otherwise: the issue body looks completely enriched.
+If a plan's task headings are at the wrong level — `# Task N` instead of `## Task N` /
+`### Task N` — `classify-turns.sh` scores them **zero**, so the run gets the 120-turn
+discovery budget: sized blind rather than measured, and `/gh:implement` refuses to
+dispatch it at all. The report calls those out by issue number. It is invisible
+otherwise: the issue body looks completely enriched.
 
 ## Reading it back
 

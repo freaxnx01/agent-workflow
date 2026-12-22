@@ -10,6 +10,10 @@
 # startup. Declaring the id in config takes the catalog out of resolution:
 # opencode accepts any id listed under `provider.openrouter.models`.
 #
+# The output also carries the headless `permission` block (#525), so a run
+# started through this config cannot die on an `ask` nobody is there to answer.
+# The block and its rationale live in scripts/lib/opencode-permissions.sh.
+#
 # Callers export the output as OPENCODE_CONFIG_CONTENT for the opencode
 # process. No file is written, so nothing lands in the agent's checkout.
 #
@@ -33,5 +37,9 @@ if [[ -z "${MODEL:-}" ]]; then
   exit 2
 fi
 
+# shellcheck source=scripts/lib/opencode-permissions.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/opencode-permissions.sh"
+
 jq -nc --arg id "${MODEL#openrouter/}" \
-  '{provider: {openrouter: {models: {($id): {}}}}}'
+  --argjson permission "$(opencode_headless_permissions_json)" \
+  '{provider: {openrouter: {models: {($id): {}}}}, permission: $permission}'

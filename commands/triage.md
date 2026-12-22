@@ -43,7 +43,8 @@ zero by construction. Say which milestone you scoped to instead.
 
 Fetch open issues with body, labels, and **milestone**, dropping the ones that
 aren't current work — **not parked** (no `parked` label) and **not roadmap**
-(no `roadmap` label). Parked issues are deliberately deferred; list them with
+(no `roadmap` label), each matched with an optional leading emoji, so
+`🧊 parked` counts (#579). Parked issues are deliberately deferred; list them with
 `/parked`. Roadmap issues are planned for a future milestone rather than current
 work; list them with `/roadmap`.
 
@@ -63,8 +64,8 @@ that flag entirely when it is not:
 gh issue list --state open --limit 100 \
   --milestone "<resolved title>" \
   --json number,title,labels,body,createdAt,milestone \
-  --jq 'map(select([.labels[].name] | index("parked") | not))
-    | map(select([.labels[].name] | index("roadmap") | not))
+  --jq 'map(select([.labels[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?parked$")) | not))
+    | map(select([.labels[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?roadmap$")) | not))
     | .[] | [
         .number,
         (.milestone.title // "-"),
@@ -135,10 +136,10 @@ url=$(git remote get-url origin); url=${url%.git}
 repo=$(echo "$url" | sed -E 's#.*[:/]([^/]+/[^/]+)$#\1#')
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=created&order=desc" \
   | python3 -c '
-import sys, json
+import sys, json, re
 for i in json.load(sys.stdin):
     labels = [l["name"] for l in i.get("labels") or []]
-    if "parked" in labels or "roadmap" in labels: continue
+    if any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?(?:parked|roadmap)", n) for n in labels): continue
     m = i.get("milestone") or {}
     print(i["number"], "||", m.get("title") or "-", "||", (m.get("due_on") or "-")[:10],
           "||", i["title"], "||", ",".join(labels) or "-",

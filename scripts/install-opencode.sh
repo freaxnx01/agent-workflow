@@ -41,10 +41,14 @@ IFS=$'\n\t'
 OPENCODE_VERSION="${OPENCODE_VERSION:-1.15.13}"
 INSTALLER_URL="${INSTALLER_URL:-https://opencode.ai/install}"
 
-# SHA-256 of the installer as fetched on 2026-10-16 (anomalyco/opencode, v1
-# branch, commit 3be0395, upstream #54904). Refreshing this is a deliberate
-# commit, reviewed like any other dependency bump.
-INSTALLER_SHA256="${INSTALLER_SHA256:-a2dd59522b9a091b6cdb2e4870c0f2135f7da09807cd5a7e04222d4316925b72}"
+# SHA-256 of the installer as fetched on 2026-12-22 (anomalyco/opencode commit
+# 03ff5c5df5; the 2026-12-18 pin was 42dd91e544). Upstream replaced it with
+# the "v2" installer that downloads the CLI tarball from the npm registry; pinned
+# 1.x versions resolve to the unscoped opencode-<target> package, so
+# OPENCODE_VERSION 1.15.13 still installs the same build. Reviewed before the
+# bump: no eval/base64/sudo, network only to opencode.ai and registry.npmjs.org.
+# Refreshing this is a deliberate commit, reviewed like any other dependency bump.
+INSTALLER_SHA256="${INSTALLER_SHA256:-46db1938207f40fa82c49e5c3ea55e774e3fc684eda4f0567a3e8b4ee036397b}"
 
 PURPOSE='install the OpenCode CLI for an AGENT=opencode run'
 

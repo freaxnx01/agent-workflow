@@ -51,12 +51,28 @@ Claude Code implements the issue on a new branch and opens a draft PR.
    If it prints `NO PLAN`, **stop** — do not label. Tell the user the issue was never
    enriched and to run `/enrich <N>` first.
 
+   Then count the plan's task headings, with the same regex `classify-turns.sh` uses:
+
+   ```bash
+   gh issue view <N> --repo <owner/repo> --json body --jq .body \
+     | grep -cE '^#{2,3} Task [0-9]+' || true
+   ```
+
+   If it prints `0`, **stop** — do not label. The plan section exists but holds no
+   `## Task N` / `### Task N` headings (usually a heading-level slip, e.g. `# Task N`
+   or `#### Task N`). Tell the user to fix the heading levels or re-run
+   `/enrich <N>`. Dispatching anyway buys a run sized blind at
+   `UNPLANNED_MAX_TURNS`, and — since there is no task to carry a `**Files:**` line —
+   a plan `check-plan-coverage.sh` calls `unverifiable`, so the AI-merge job never
+   runs and the PR sits unmerged.
+
    This is a hard stop even when precondition 4 passed, because a readable proposal
    plus acceptance criteria is *not* the same thing as a plan, and the pipeline reads
    that exact heading twice:
-   - `classify-turns.sh` sizes the turn budget from the `### Task N` headings under it.
-     No section means no size estimate, and the run falls back to
-     `UNPLANNED_MAX_TURNS` — a blind guess, not a measurement.
+   - `classify-turns.sh` sizes the turn budget from the `## Task N` / `### Task N`
+     headings under it. No section — or a section with no countable headings — means
+     no size estimate, and the run falls back to `UNPLANNED_MAX_TURNS`: a blind
+     guess, not a measurement.
    - The agent gets no task decomposition, so it spends its budget rediscovering the
      decomposition `/enrich` would have written down.
 
@@ -246,10 +262,26 @@ This is its own call, before the trigger, for the same reason the trigger is not
 combined with the review label below: a failure here must not take `ai-implement` down
 with it, and the label must already be on the issue when the run reads it.
 
-So: trigger first, review label second, tolerating both the new and the deprecated
-spelling:
+**Post the source marker (#843).** On **every** dispatch, including a redispatch of an
+issue already implemented once, post a marker comment immediately before the trigger
+label — the runnable form is the first command of the sequence below, posted once.
+
+`/ai-stats` pairs the hidden marker with the `ai-implement` label event it precedes, which
+is how it splits manual from autopilot and bridge dispatches — the label event's actor
+cannot, since autopilot runs with the same PAT as the user. The implementation-contract
+comment cannot carry it, because that comment is not re-posted on a redispatch. A failed
+marker comment does **not** stop the dispatch: say so in the report and carry on, since a
+missing statistic is cheaper than a dispatch that never happened.
+
+`scripts/retry-dispatch.sh` redispatches through `gh workflow run`, which creates no label
+event, so those retries are not dispatches to `/ai-stats` and need no marker.
+
+So: marker first, trigger second, review label third, tolerating both the new and the
+deprecated spelling:
 
 ```bash
+gh issue comment <N> --body $'🚀 Dispatched to `ai-implement` by /gh:implement (manual).\n\n<!-- dispatched-by: manual -->'
+
 gh issue edit <N> --add-label ai-implement
 
 gh issue edit <N> --add-label ai-review-human-merge \
@@ -260,9 +292,11 @@ run 'REPO=<owner/repo> bash scripts/ensure-issue-labels.sh' to create them"
 
 If the repo does **not** wire that flow, apply just `ai-implement`
 (the extra label would be an inert no-op, but don't apply labels a repo's pipeline
-doesn't act on):
+doesn't act on) — the marker still goes first, since every dispatch carries one:
 
 ```bash
+gh issue comment <N> --body $'🚀 Dispatched to `ai-implement` by /gh:implement (manual).\n\n<!-- dispatched-by: manual -->'
+
 gh issue edit <N> --add-label ai-implement
 ```
 

@@ -98,6 +98,10 @@ that never left it counts for exactly as much as an unsaved edit.
   moment that task's own tests pass — do not front-load all edits across
   every task and push once at the end. Push is the part that matters: a
   local commit dies with the runner.
+- **Push with \`git push origin HEAD:<branch>\`**, and pass \`--head <branch>\` to
+  \`gh pr create\`. git config may be read-only in the sandbox, so
+  \`git push -u\`, \`git branch --set-upstream-to\`, \`git remote add\` and
+  \`git config\` can fail — do not depend on them.
 - **Open the draft PR after the first task passes, not at the end.** Create it
   with \`gh pr create --draft\`, never ready-for-review: \`find-pipeline-pr.sh\`
   selects only drafts, so a ready PR gets no pipeline review at all (#322). Say in
@@ -192,6 +196,10 @@ counts for exactly as much as an unsaved edit.
 
 - **Commit and push as soon as a step's verification commands pass** — do not
   batch every task into one final push. A local commit dies with the runner.
+- **Push with \`git push origin HEAD:<branch>\`**, and pass \`--head <branch>\` to
+  \`gh pr create\`. git config may be read-only in the sandbox, so
+  \`git push -u\`, \`git branch --set-upstream-to\`, \`git remote add\` and
+  \`git config\` can fail — do not depend on them.
 - **Open the draft PR after the first task, not at the end** — with
   \`gh pr create --draft\`, never ready-for-review, since \`find-pipeline-pr.sh\`
   selects only drafts (#322) — and note in its

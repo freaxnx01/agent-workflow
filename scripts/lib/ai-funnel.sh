@@ -124,11 +124,11 @@ EOF
 # Turn the raw GraphQL pages into one record per issue. Kept as a jq program so
 # the same shaping is testable from a fixture.
 #
-# `tasks` counts `### Task N` exactly as classify-turns.sh:113 does, so the
-# turn-budget tier this reports is the tier the pipeline will actually pick.
-# `loose_tasks` counts the same headings at the WRONG level (`## Task N` or
-# `# Task N`), which score zero there — that is #297, and it is otherwise
-# invisible: the plan looks complete and silently gets the 50-turn floor.
+# `tasks` counts `## Task N` / `### Task N` exactly as classify-turns.sh does,
+# so the turn-budget tier this reports is the tier the pipeline will actually
+# pick. `loose_tasks` counts the same headings at the WRONG level (`# Task N`),
+# which classify-turns.sh does not count — such a plan is budgeted blind at the
+# 120-turn discovery budget rather than measured (#297).
 shape_program() {
   cat <<'EOF'
 [.[].data.repository.issues.nodes] | flatten | .[] | . as $i
@@ -147,8 +147,8 @@ shape_program() {
     # A `+` here would call a body with two spaces planned while the command
     # that has to accept it prints NO PLAN.
     has_plan: ($body | test("(?im)^## Implementation Plan")),
-    tasks: ($body | [match("(?m)^### Task [0-9]+"; "g")] | length),
-    loose_tasks: ($body | [match("(?m)^#{1,2} Task [0-9]+"; "g")] | length),
+    tasks: ($body | [match("(?m)^#{2,3} Task [0-9]+"; "g")] | length),
+    loose_tasks: ($body | [match("(?m)^# Task [0-9]+"; "g")] | length),
     dispatches: [ $i.timelineItems.nodes[]
                   | select(.label.name? == "ai-implement")
                   | .createdAt ],
@@ -215,9 +215,10 @@ map(
                elif .tasks >= 6       then "160"
                elif .tasks >= 4       then "120"
                elif .tasks >= 2       then "80"
-               else                        "floor (50)" end),
+               elif .tasks == 1       then "floor (50)"
+               else                        "unmeasured (120)" end),
       # #297: a plan whose task headings are at the wrong level counts zero and
-      # silently lands on the floor budget, however large the plan really is.
+      # gets the blind 120-turn discovery budget instead of a measured tier.
       miscounted: (.has_plan and .tasks == 0 and .loose_tasks > 0),
       stage: (if   $shipped              then "shipped"
               elif $attempts > 0         then "dispatched"
@@ -291,19 +292,19 @@ render_report() {
     , "## Turn budget the pipeline will pick"
     , ""
     , "For the **open** issues only — this is what the next dispatches will cost."
-    , "Counted from `### Task N` headings under `## Implementation Plan`, exactly"
-    , "as `classify-turns.sh` counts them."
+    , "Counted from `## Task N` / `### Task N` headings under `## Implementation"
+    , "Plan`, exactly as `classify-turns.sh` counts them."
     , ""
     , "| Budget | Issues |"
     , "|---|---:|"
-    , (["160","120","80","floor (50)","unplanned (120)"][] as $b
+    , (["160","120","80","floor (50)","unmeasured (120)","unplanned (120)"][] as $b
        | ($open | map(select(.budget == $b))) as $g
        | if ($g | length) == 0 then empty else "| \($b) | \($g | length) |" end)
     , (if ($miscounted | length) == 0 then empty else
         ""
         , "> **\($miscounted | length) plan(s) will be miscounted.** The task headings are"
-        , "> `## Task N` or `# Task N`, not `### Task N`, so `classify-turns.sh` scores them"
-        , "> zero and the run gets the 50-turn floor however large the plan is:"
+        , "> `# Task N`, not `## Task N` / `### Task N`, so `classify-turns.sh` cannot"
+        , "> measure them and the run gets the blind 120-turn discovery budget:"
         , ""
         , ($miscounted | .[:$rows][] | "> - #\(.issue) — \(.loose_tasks) task(s) at the wrong heading level")
        end)

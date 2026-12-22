@@ -1115,6 +1115,111 @@ fi
 
 rm -rf "$df_dir"
 
+section "azdo_ensure_tag / tag self-heal — a missing tag definition is created, then the write retried once"
+
+# A work-item write that names a tag the project has no usable definition for
+# fails with TagDefinitionNotFoundException, and nothing is applied. The
+# Tagging API creates the definition with the same PAT. Live evidence and the
+# fixture's provenance: docs/ai-notes/2026-12-22-azdo-tag-definition-missing.md.
+et_dir="$(mktemp -d)"
+# shellcheck disable=SC2030,SC2031
+run_tags_seq() { # <fixture>... -- <function> [args...]
+  local fixtures=()
+  while [[ "$1" != "--" ]]; do fixtures+=("$FIXTURES/$1"); shift; done; shift
+  printf '%s\n' "${fixtures[@]}" > "$et_dir/seq.txt"
+  : > "$et_dir/body.txt"; : > "$et_dir/argv.txt"
+  (
+    export PATH="$MOCKS:$PATH"
+    export CURL_MOCK_SEQUENCE="$et_dir/seq.txt"
+    export CURL_MOCK_BODY_LOG="$et_dir/body.txt" CURL_MOCK_LOG="$et_dir/argv.txt"
+    export AZDO_ORG=contoso AZDO_PROJECT='Contoso Project' AZDO_REPO=my-repo
+    export AZURE_DEVOPS_EXT_PAT=not-a-real-token
+    # shellcheck disable=SC1090
+    source "$LIB"
+    "$@"
+  )
+}
+
+rc=0; run_tags_seq azdo-project.json azdo-tag-created.json -- azdo_ensure_tag ai-implement >/dev/null 2>&1 || rc=$?
+assert_eq "ensure_tag_created_exits_0" "0" "$rc"
+assert_eq "ensure_tag_resolves_the_project_by_encoded_name" "1" \
+  "$(grep -cF 'https://dev.azure.com/contoso/_apis/projects/Contoso%20Project?api-version=7.1' "$et_dir/argv.txt")"
+assert_eq "ensure_tag_posts_to_the_project_guid_scope" "1" \
+  "$(grep -cF -- '-X POST https://dev.azure.com/contoso/_apis/tagging/scopes/00000000-0000-4000-8000-0000000000aa/tags?api-version=7.1-preview.1' "$et_dir/argv.txt")"
+assert_eq "ensure_tag_sends_the_name" '{"name": "ai-implement"}' "$(tail -n1 "$et_dir/body.txt")"
+
+rc=0; run_tags_seq azdo-project.json azdo-tag-exists.json -- azdo_ensure_tag ai-implement >/dev/null 2>&1 || rc=$?
+assert_eq "ensure_tag_already_exists_is_success" "0" "$rc"
+
+rc=0; run_tags_seq azdo-project.json azdo-tag-create-denied.json -- azdo_ensure_tag ai-implement >/dev/null 2>&1 || rc=$?
+assert_eq "ensure_tag_other_error_exits_1" "1" "$rc"
+
+rc=0; run_tags_seq azdo-response-not-json.html -- azdo_ensure_tag ai-implement >/dev/null 2>&1 || rc=$?
+assert_eq "ensure_tag_unreadable_project_exits_1" "1" "$rc"
+assert_eq "ensure_tag_unreadable_project_sends_no_post" "0" "$(grep -c 'tagging' "$et_dir/argv.txt" || true)"
+
+rc=0; run_tags_seq azdo-project.json -- azdo_ensure_tag '' >/dev/null 2>&1 || rc=$?
+assert_eq "ensure_tag_empty_name_is_usage_error" "2" "$rc"
+
+# Self-heal in azdo_set_tags: PATCH fails, every tag in the set is ensured
+# (the error names only a GUID, not the tag), the IDENTICAL body is resent once.
+out=""; rc=0
+out=$(run_tags_seq azdo-tag-definition-missing.json azdo-project.json azdo-tag-created.json \
+        azdo-tag-exists.json azdo-set-tags-replaced.json -- azdo_set_tags 4 'alpha; beta' 12 2>/dev/null) || rc=$?
+assert_eq "set_tags_missing_definition_heals_exits_0" "0" "$rc"
+assert_eq "set_tags_missing_definition_heals_echoes_tags" "alpha" "$out"
+assert_eq "set_tags_heal_ensures_every_tag_in_the_set" '{"name": "alpha"},{"name": "beta"}' \
+  "$(sed -n '2p;3p' "$et_dir/body.txt" | paste -sd,)"
+if [[ "$(sed -n 1p "$et_dir/body.txt")" == "$(sed -n 4p "$et_dir/body.txt")" ]]; then
+  pass "set_tags_heal_resends_the_identical_body"
+else
+  fail "set_tags_heal_resends_the_identical_body" "$(cat "$et_dir/body.txt")"
+fi
+
+rc=0; err=$(run_tags_seq azdo-tag-definition-missing.json azdo-project.json azdo-tag-created.json \
+        azdo-tag-definition-missing.json -- azdo_set_tags 4 'alpha' 12 2>&1 >/dev/null) || rc=$?
+assert_eq "set_tags_still_missing_after_heal_exits_1" "1" "$rc"
+case "$err" in
+  *"add the tag once by hand"*) pass "set_tags_still_missing_names_the_manual_fix" ;;
+  *) fail "set_tags_still_missing_names_the_manual_fix" "$err" ;;
+esac
+assert_eq "set_tags_heals_at_most_once" "2" "$(grep -c 'wit/workitems' "$et_dir/argv.txt")"
+
+rc=0; run_tags_seq azdo-tag-definition-missing.json azdo-project.json azdo-tag-create-denied.json \
+  -- azdo_set_tags 4 'alpha' 12 >/dev/null 2>&1 || rc=$?
+assert_eq "set_tags_heal_cannot_create_exits_1" "1" "$rc"
+assert_eq "set_tags_heal_cannot_create_does_not_retry" "1" "$(grep -c 'wit/workitems' "$et_dir/argv.txt")"
+
+rc=0; run_tags_seq azdo-set-tags-rev-conflict.json -- azdo_set_tags 4 'alpha' 12 >/dev/null 2>&1 || rc=$?
+assert_eq "set_tags_rev_conflict_still_exits_64" "64" "$rc"
+assert_eq "set_tags_rev_conflict_makes_no_tagging_call" "0" "$(grep -c 'tagging' "$et_dir/argv.txt" || true)"
+
+# The same heal on create: a failed create creates nothing, so resending is safe.
+desc="$et_dir/description.md"; printf 'body\n' > "$desc"
+out=""; rc=0
+out=$(run_tags_seq azdo-tag-definition-missing.json azdo-project.json azdo-tag-created.json \
+        azdo-tag-created.json azdo-create-item.json -- azdo_create_markdown_item \
+        'User Story' 'T' 'Contoso Project\my-repo' 'enhancement; roadmap' "$desc" 2>/dev/null) || rc=$?
+assert_eq "create_item_missing_definition_heals_prints_id" "0 42" "$rc $out"
+if [[ "$(sed -n 1p "$et_dir/body.txt")" == "$(sed -n 4p "$et_dir/body.txt")" ]]; then
+  pass "create_item_heal_resends_the_identical_body"
+else
+  fail "create_item_heal_resends_the_identical_body" "$(cat "$et_dir/body.txt")"
+fi
+
+out=""; rc=0
+out=$(run_tags_seq azdo-create-item-error.json -- azdo_create_markdown_item \
+        'User Story' 'T' 'Contoso Project\my-repo' 'enhancement' "$desc" 2>/dev/null) || rc=$?
+assert_eq "create_item_other_error_makes_no_tagging_call" "1 0" "$rc $(grep -c 'tagging' "$et_dir/argv.txt" || true)"
+
+if grep -q 'not-a-real-token' "$et_dir/argv.txt"; then
+  fail "tag_heal_pat_not_in_argv" "found the PAT in argv"
+else
+  pass "tag_heal_pat_not_in_argv"
+fi
+
+rm -rf "$et_dir"
+
 # --- summary -------------------------------------------------------------
 
 printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"

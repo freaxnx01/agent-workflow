@@ -5,6 +5,218 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **pipeline:** an issue whose `## Implementation Plan` holds no countable
+  `## Task N` / `### Task N` headings now gets `UNPLANNED_MAX_TURNS` (120) instead of
+  the `max-turns` floor (50), with a reason that says the plan could not be measured.
+  `/gh:implement` refuses to dispatch such a plan, and `/ai-funnel` reports the
+  budget `classify-turns.sh` really picks (#297).
+
+## [2.13.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.0) - 2026-12-22
+
+### Added
+
+- **ai-stats:** Break down by dispatch lane/source and enrichment source (#850)
+- **azdo:** Create missing tag definitions and retry the write once
+
+### Fixed
+
+- **skills:** Gpu-resources checks every GPU browser, not just the primary (#988)
+- **opencode:** Surface a main-model 402 from opencode's log (#168) (#875)
+- **security:** Drop non-collaborator comments from the agent prompt (#995)
+- **autopilot:** Exit 126/127 stops the run instead of escalating every issue (#825) (#994)
+- **review:** Forward the dispatched pr-number through fromJSON (#999)
+- **implement:** End the workflow-guard plan section at enrich-owned headings (#998)
+- **ci:** Bump the pinned OpenCode installer checksum after reviewing the upstream diff (#1011)
+
+### Documentation
+
+- **review:** Add spec and plan for #981
+- **review:** Use file-list bullets in the #981 plan
+- **pipeline:** Add spec for #984 pre-agent setup script
+- **pipeline:** Add plan for #984 pre-agent setup script
+- **pipeline:** Add spec for #985 re-draft agent-readied PR
+- **pipeline:** Add plan for #985 re-draft agent-readied PR
+- **ideas:** Capture self-building agent-workflow from @v2 (#996)
+- **ideas:** Add the blank lines markdownlint requires around the new entry (#997)
+- **autopilot:** Add spec and plan for #991 Azure DevOps lane
+- **pipeline:** Re-scope the #835 spec to the Claude token scrub and add its plan
+
+## [2.12.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.12.0) - 2026-12-20
+
+### Added
+
+- **enrich:** Size budget per issue — label size and split oversized work before dispatch (#694) (#833)
+- **review:** Review-only re-run for an existing pipeline PR (#844)
+
+### Fixed
+
+- **self-fix:** Re-review the pushed SHA, not an API read-back (#738) (#834)
+- **pipeline:** Classify a Claude billing refusal as the claude_billing pause class (#836)
+- **tests:** Feed early-exiting readers a here-string, not a pipe (#841)
+- **opencode:** Refresh the pinned installer checksum for the v2 installer (#919)
+- **opencode:** Resolve every headless ask permission in the injected config (#525)
+- **opencode:** Self-fix runs get the headless permissions without a model (#525)
+- **opencode:** Recognise a rejected headless ask as its own subtype (#525)
+- **opencode:** Classify a rejected headless ask as permission_rejected, no retry (#525)
+- **opencode:** Report permission_rejected and keep it off the attempt cap (#525)
+- **opencode:** Count a rejected ask only when it ended the run (#525)
+
+### Documentation
+
+- **getting-started:** Add an Other forges section for Azure DevOps and Forgejo (#832)
+- **readme:** Link the Other forges section from Getting started (#837)
+- **issues:** Warn that sorting ids to drop WIP destroys the WIQL order (#635)
+- **ai-stats:** Add spec and plan for #843
+- **models:** Add spec and plan for #167
+- **opencode:** Add spec for #168
+- **opencode:** Add plan for #168
+- **opencode:** Drop changelog task — CHANGELOG is git-cliff generated
+- **advisor:** Add spike spec for #171
+- **epic:** Add draft spec for #179
+- **consumer-setup:** Add spec and plan for #189
+- **review:** Add draft spec for #191
+- **commands:** Add draft spec for #196
+- **commands:** Add draft spec for #200
+- **commands:** Add spec for git-sync vs commit+push check (#201)
+- **commands:** Add plan for git-sync vs commit+push check (#201)
+- **commands:** Add spec and plan for review naming clarity (#202)
+- **enrich:** Add spec and plan for lock review nits (#236)
+- **enrich:** Add blocked spec for lock manual verification (#245)
+- **enrich:** Add blocked spec for main review requirement (#246)
+- **enrich:** Add findings spec for redispatch timeout investigation (#247)
+- **enrich:** Add spec and plan for self-hosted runners (#248)
+- **enrich:** Add spec and plan for max-turns partial grade and retry (#250)
+- **enrich:** Add Modify lines to the #250 plan so the workflow-file scan sees them
+- **enrich:** Keep the #250 plan's headings below h2 so it inlines as one section
+- **enrich:** Add spec and plan for manual-verification-owed promotion (#263)
+- **enrich:** Add Modify lines to the #263 plan so the workflow-file scan sees them
+- **enrich:** Add spec and plan for /status-md snapshot command (#266)
+- **enrich:** Add spec for recording the plan baseline commit (#274)
+- **enrich:** Add plan for recording the plan baseline commit (#274)
+- **enrich:** Add spec and plan for zero-task plan budget (#297)
+- **enrich:** Add spec and plan for release tags only on main (#300)
+- **enrich:** Add spec and plan for correcting the closing-reference premise (#303)
+- **enrich:** List the workflow edit as a Modify line in the #303 plan
+- **enrich:** Add blocked findings spec for loop/graph gap analysis (#305)
+- **enrich:** Add spec and plan for the turn-linked agent wall-clock cap (#311)
+- **enrich:** List the workflow edit as a Modify line in the #311 plan
+- **enrich:** Add spec and plan for retiring pre-manifest command orphans (#315)
+- **enrich:** Add spec and plan for the out-of-harness contract variant (#320)
+- **enrich:** Add spec and plan for the attempt-cap reset marker (#321)
+- **enrich:** Add spec and plan for reviewing a non-draft pipeline PR (#322)
+- **enrich:** Add spec and plan for pipeline-ref skew preflight (#323)
+- **enrich:** List the workflow edits as Modify lines in the #323 plan
+- **enrich:** Add spec and plan for the Forgejo sort enum fix (#331)
+- **enrich:** Add spec and plan for the classifier heuristic scope fix (#333)
+- **enrich:** Add spec and plan for the plan task-heading contract (#334)
+- **enrich:** Add spec and plan for the review rollup check (#348)
+- **enrich:** Add spec and plan for the add-to-project token fix (#355)
+- **enrich:** List the workflow edit as a Modify line in the #355 plan
+- **enrich:** Add spec and plan for empty-run grading (#362)
+- **enrich:** Add spec and plan for the label-event trigger guard (#365)
+- **enrich:** Add spec and plan for the unfinished-review-job gate (#375)
+- **enrich:** List the workflow edit as a Modify line in the #375 plan
+- **enrich:** Add spec for the claude-implement shim lockstep fix (#379)
+- **enrich:** Add plan for the claude-implement shim lockstep fix (#379)
+- **enrich:** Keep the #379 plan free of H2 headings
+- **enrich:** Add spec and plan for truthful label-ensure failures (#383)
+- **enrich:** Add spec and plan for the closing-link merge gate (#385)
+- **enrich:** List the workflow edit as a Modify line in the #385 plan
+- **enrich:** Wire the #385 gate into agent-review.yml's envelope call too
+- **enrich:** Add spec and plan for contradicts-issue escalation (#388)
+- **enrich:** Make the #388 gate additive, never a reason not to escalate
+- **enrich:** Add spec and plan for diagnostics upload continue-on-error (#404)
+- **enrich:** List the workflow edit as a Modify line in the #404 plan
+- **enrich:** Keep the #404 plan free of level-2 headings so plan_section spans it
+- **enrich:** Add spec and plan for Windows bootstrap (#406)
+- **enrich:** Add spec and plan for timeout PR recovery (#437)
+- **enrich:** Add spec and plan for fleet inventory agent/model (#445)
+- **enrich:** Resolve #445 defaults from the stub's pinned reusable workflow
+- **enrich:** Add spec and plan for the unfinished-review marker (#446)
+- **enrich:** Add spec and plan for headless /enrich blockers (#455)
+- **enrich:** Add spec and plan for migrate trailing newline (#463)
+- **enrich:** Add spec for fleet instructions drift (#464)
+- **enrich:** Add spec and plan for prompt comment author filter (#468)
+- **enrich:** Add spec for autopilot per-issue enrich model (#486)
+- **enrich:** Add spec and plan for check-json on fixtures (#496)
+- **enrich:** Add spec and plan for markdownlint on docs/superpowers (#497)
+- **enrich:** Add spec for azdo sandbox WIP fixture (#502)
+- **enrich:** Add spec for opencode enrich runtime (#505)
+- **enrich:** Add spec and plan for review re-run verdict dedupe (#507)
+- **enrich:** Fix trailing newline in #507 plan
+- **enrich:** Add spec and plan for autopilot pipeline-App eligibility (#508)
+- **enrich:** Add spec for live enrich log via stream-json (#510)
+- **enrich:** Add plan for live enrich log via stream-json (#510)
+- **enrich:** Add spec and plan for headless Step 7 dispatch line (#511)
+- **enrich:** Add spec and plan for ruleset-protection eligibility (#512)
+- **enrich:** Add spec and plan for global per-run cap test (#513)
+- **enrich:** Avoid typos false positive in #513 spec and plan
+- **enrich:** Add spec and plan for plan-aware model triage (#516)
+- **enrich:** Add spec and plan for headless opencode permissions (#525)
+- **enrich:** Add spec and plan for Layer-2 completion gate (#530)
+- **enrich:** List #530 plan files so the workflow-write guard sees them
+- **enrich:** Add spec and plan for unique stub issue numbers (#531)
+- **enrich:** Add spec and plan for has-plan SIGPIPE fix (#532)
+- **enrich:** Add spec and plan for alarm trust-boundary tests (#537)
+- **enrich:** Add spec for public-repo test-job runner exception (#548)
+- **enrich:** Add plan for public-repo test-job runner exception (#548)
+- **enrich:** Add draft spec for agent token scoping (#554)
+- **enrich:** Add draft spec for role agent definitions (#560)
+- **enrich:** Add spec and plan for opencode external-dir rejection guards (#566)
+- **enrich:** Add spec and plan for size label glossary entry (#578)
+- **enrich:** Fix typo in #578 spec
+- **enrich:** Add spec and plan for parked label spelling (#579)
+- **enrich:** Add spec and plan for knowledge-bundle push trigger (#609)
+- **enrich:** List #609 plan files as Modify/Test lines
+- **enrich:** Add spec and plan for the overlap check (#620)
+- **enrich:** Add spec for agent fresh home and purge (#627)
+- **enrich:** Add plan for agent fresh home and purge (#627)
+- **enrich:** Add spec for agent branch names that shadow remote refs (#628)
+- **enrich:** Add plan for agent branch names that shadow remote refs (#628)
+- **enrich:** Add spec and plan for capping agent output while writing (#629)
+- **enrich:** Add spec and plan for recording the bundle collect checkout (#630)
+- **enrich:** Add spec and plan for the ADR-020 #592 amendment (#637)
+- **enrich:** Add spec for scoping the review jobs' App tokens (#638)
+- **enrich:** Fix line reference in #638 spec
+- **enrich:** Add plan for scoping the review jobs' App tokens (#638)
+- **enrich:** List modified files so the workflow-file scan sees them (#638)
+- **enrich:** Add spec for folding the stale changelog [Unreleased] block (#661)
+- **enrich:** Add plan for folding the stale changelog [Unreleased] block (#661)
+- **enrich:** Add spec for the /release-package PR flow (#662)
+- **enrich:** Add plan for the /release-package PR flow (#662)
+- **enrich:** Add spec for passing pipeline-repo in the milestone stub (#672)
+- **enrich:** Add plan for passing pipeline-repo in the milestone stub (#672)
+- **enrich:** Point the #672 plan at the full test runner
+- **enrich:** Add spec and plan for the ADR numbering check (#697)
+- **enrich:** Add spec and plan for the 20-minute review budget (#707)
+- **enrich:** List #707 plan files as Modify/Test lines
+- **enrich:** Add spec for the API-credit subscription fallback (#713)
+- **enrich:** Add plan for the API-credit subscription fallback (#713)
+- **enrich:** Add spec for the optional OAuth token (#714)
+- **enrich:** Add spec for the extended grep -q SIGPIPE guard (#728)
+- **enrich:** Add plan for the extended grep -q SIGPIPE guard (#728)
+- **enrich:** Spell the shebang regex without a typos hit (#728)
+- **enrich:** Add spec and plan for the default-branch push guard (#743)
+- **enrich:** Add spec and plan for the headless stopped-early guard (#775)
+- **enrich:** Add spec and plan for the diff-size backstop (#781)
+- **enrich:** Add spec and plan for the human-merge promote fix (#788)
+- **enrich:** List Create/Modify lines in the #788 plan
+- **enrich:** Add spec and plan for the autopilot host setup error (#825)
+- **enrich:** Add spec for agent secret and comment hardening (#835)
+- **enrich:** Add spec and plan for the plan_section end fix (#839)
+- **enrich:** Add spec and plan for review agent token and marker trust (#845)
+- **enrich:** Add spec and plan for clearing ai:review-blocked on approve (#846)
+- **enrich:** List Create/Modify lines in the #846 plan
+- **enrich:** Add spec and plan for agent-review test gaps (#847)
+- **enrich:** List Create/Modify lines in the #847 plan
+- **enrich:** Add spec and plan for review stub number input (#851)
+- **enrich:** Add spec and partial plan for app token expiry (#974)
+- **enrich:** Add spec and plan for runner shutdown during the agent step (#975)
+
 ## [2.11.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.11.0) - 2026-12-17
 
 ### Added
@@ -611,6 +823,11 @@ additions are the optional `NTFY_TOKEN` secret and the
 - **cheatsheet:** Collapse a double blank line (MD012)
 - **changelog:** Fold the #319 entry into the existing Fixed section
 
+<!-- A leftover from the v2.0.0 cut: this section sits between v2.0.0 and
+     v1.11.0 and holds content that shipped, so it is history, not the live
+     Unreleased section at the top of the file. Left as-is rather than
+     rewritten; the duplicate-heading rule is suppressed for this one heading. -->
+<!-- markdownlint-disable-next-line MD024 -->
 ## [Unreleased]
 
 ### Deprecated
