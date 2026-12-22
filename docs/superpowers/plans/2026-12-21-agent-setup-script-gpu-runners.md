@@ -32,7 +32,12 @@ tests), actionlint, shellcheck.
   - `2`: usage error (bad path, unset `GITHUB_WORKSPACE`).
   - otherwise: the script's own exit code.
 - The `implement` step has `timeout-minutes: 10`. Each review-job setup step
-  has `continue-on-error: true`.
+  has `continue-on-error: true` and `timeout-minutes: 5`, and both review jobs'
+  own cap goes from 45 to 50.
+- Docs rule, in these words in all three places (input description,
+  `docs/CONSUMER-SETUP.md`, `docs/RUNNER-REQUIREMENTS.md`): "Public repos must
+  not run the agent job on self-hosted runners". It is documentation only: add
+  no runtime check for it.
 - The script prelude is `set -euo pipefail` + `IFS=$'\n\t'`. No `eval`.
 - Do not change `runner-labels` in `.github/workflows/agent.yml` (this repo
   dogfoods on `ubuntu-latest`).
@@ -50,6 +55,9 @@ tests), actionlint, shellcheck.
   structural test (Task 2).
 - Self-fix must not run after a failed setup. Pin the `self_fix` gate in the
   structural test (Task 2).
+- A setup script that hangs in a review job must not cancel the job, which would
+  leave the issue with no verdict (#474). Pin the 5-minute step cap in the
+  structural test and the 50-minute job cap in `run-script-tests.sh` (Task 2).
 
 ---
 
@@ -129,6 +137,8 @@ tests), actionlint, shellcheck.
 - Modify: `.github/workflows/agent-implement.yml`
 - Modify: `.github/workflows/claude-implement.yml`
 - Create: `tests/run-agent-setup-workflow-tests.sh`
+- Modify: `tests/run-pipeline-alarm-tests.sh`
+- Modify: `tests/run-script-tests.sh`
 - Modify: `docs/CONSUMER-SETUP.md`
 - Modify: `docs/RUNNER-REQUIREMENTS.md`
 
@@ -155,16 +165,19 @@ tests), actionlint, shellcheck.
      `stub-claude`. It has `timeout-minutes: 10`.
   3. In each of `ai_review_ai_merge` and `ai_review_human_merge`:
      - `agent_setup` comes before `self_fix`;
-     - its `if` contains `inputs.self-fix`,
-       `steps.verdict.outputs.value == 'request_changes'` and
-       `inputs.agent-setup-script != ''`;
-     - it has `continue-on-error: true`;
-     - the `self_fix` `if` contains `steps.agent_setup.outcome != 'failure'`.
+     - split on `&&`, its `if` clauses minus `inputs.agent-setup-script != ''`
+       equal the `self_fix` clauses minus
+       `steps.agent_setup.outcome != 'failure'`, and both removed clauses are
+       present;
+     - it has `continue-on-error: true` and `timeout-minutes: 5`.
   4. Every `agent_setup` step:
      - `run` equals `bash .claude-pipeline/scripts/run-agent-setup.sh`;
      - `env` keys equal `{"AGENT_SETUP_SCRIPT"}`;
      - the env value is `${{ inputs.agent-setup-script }}`;
      - no env value contains `secrets.`, `GH_TOKEN` or `app_token`.
+  5. The sentence "Public repos must not run the agent job on self-hosted
+     runners" is in the input's description, `docs/CONSUMER-SETUP.md` and
+     `docs/RUNNER-REQUIREMENTS.md`. Collapse whitespace before comparing.
 
   Mutations, each asserting that its problem line appears only after the
   mutation:
@@ -173,12 +186,25 @@ tests), actionlint, shellcheck.
   - remove the pause clause;
   - add `GH_TOKEN: ${{ secrets.X }}` to the env;
   - drop the `self_fix` outcome gate;
-  - drop `continue-on-error`.
+  - drop `continue-on-error`;
+  - drop the review step's `timeout-minutes`;
+  - drop `steps.find_pr.outputs.found == 'true'` from a review setup `if`.
+
+  Then update two existing pins. They record an inventory this task changes on
+  purpose, so this is not weakening a test to make it pass:
+  - `tests/run-pipeline-alarm-tests.sh`: the count of
+    `steps.pause_gate.outputs.paused != 'true'` goes from 9 to 10; add "the
+    agent setup script (#984)" to the message.
+  - `tests/run-script-tests.sh`: `^    timeout-minutes: 45$` becomes
+    `^    timeout-minutes: 50$` (still 2 matches); the message says 50 minutes
+    (#474, #984).
 
 - [ ] **Step 2: Run to verify failure**
 
-  Run: `bash tests/run-agent-setup-workflow-tests.sh`
-  Expected: FAIL, reporting the missing input and steps.
+  Run each on its own: `bash tests/run-agent-setup-workflow-tests.sh`,
+  `bash tests/run-pipeline-alarm-tests.sh`, `bash tests/run-script-tests.sh`
+  Expected: all three FAIL: the missing input and steps, the count 9 instead of
+  10, and no job capped at 50.
 
 - [ ] **Step 3: Edit `agent-implement.yml`**
 
@@ -186,7 +212,8 @@ tests), actionlint, shellcheck.
     repo-relative path to a bash script run before the agent and before
     self-fix. It may export to `$GITHUB_ENV` (e.g. `PW_CDP_ENDPOINT`). It
     receives no secrets. It runs from the default-branch checkout. Example
-    `ci/start-gpu-chromium.sh`.
+    `ci/start-gpu-chromium.sh`. It ends with the docs rule sentence from Global
+    Constraints.
   - `implement`: insert the step "Run agent setup script" (`id: agent_setup`)
     directly before "Mark the agent step reached". Add a comment: pre-agent
     and trusted (#535); a failure lands in `implement_prefail` (#597).
@@ -194,6 +221,10 @@ tests), actionlint, shellcheck.
     before "Ensure OpenCode toolchain (self-fix)". Give it that step's `if`
     minus the opencode clause, plus the input clause. Add
     `&& steps.agent_setup.outcome != 'failure'` to the "Self-fix loop" `if`.
+    The two jobs differ: only `ai_review_ai_merge` has the `self_mod_guard`
+    clause.
+  - Both review jobs: raise the job's `timeout-minutes` from 45 to 50 and add
+    the 5-minute setup cap to the comment above it that explains the budget.
 
 - [ ] **Step 4: Edit `claude-implement.yml`**
 
@@ -210,26 +241,35 @@ tests), actionlint, shellcheck.
       pre-agent;
     - in review jobs, a failed setup skips self-fix and keeps the
       `request_changes` verdict;
-    - a stub snippet with `runner-labels`, `gate-runner-labels:
-      '["ubuntu-latest"]'` and `agent-setup-script`;
-    - the public-repo warning from `RUNNER-REQUIREMENTS.md`.
+    - the rule, first and in bold: the docs rule sentence from Global
+      Constraints. Reason in one line: the job runs an LLM with Bash and write
+      tokens on a machine that can reach the LAN;
+    - a stub snippet, introduced as "private repos only", with `runner-labels`,
+      `gate-runner-labels: '["ubuntu-latest"]'` and `agent-setup-script`;
+    - the sandbox (#835): with the env scrub on, agent subprocesses run in their
+      own PID namespace, so a restart command that uses `pkill` cannot reach a
+      browser the setup script started. Loopback access to the CDP port from
+      inside the sandbox is unverified; check it on the first run. Do not
+      suggest turning the scrub off.
   - `docs/RUNNER-REQUIREMENTS.md`: under "Provisioning self-hosted runners",
     add "Job-container runners". On a runner whose jobs run in a container
     image (e.g. an ephemeral GPU image), that image must satisfy
     `ensure-toolchain.sh`. That means `rg jq gh` are present, or apt works as
     the job user. It also needs the agent CLI prerequisites from "When
-    `AGENT=…`".
+    `AGENT=…`". In the section's opening paragraph, next to the ADR-001 caveat,
+    add the docs rule sentence.
 
 - [ ] **Step 6: Run tests and lint**
 
-  Run: `bash tests/run-agent-setup-workflow-tests.sh && bash tests/run-agent-isolation-tests.sh && bash tests/run-billing-label-workflow-tests.sh && actionlint .github/workflows/agent-implement.yml .github/workflows/claude-implement.yml`
+  Run: `bash tests/run-agent-setup-workflow-tests.sh && bash tests/run-agent-isolation-tests.sh && bash tests/run-billing-label-workflow-tests.sh && bash tests/run-subprocess-env-scrub-tests.sh && bash tests/run-pipeline-alarm-tests.sh && bash tests/run-script-tests.sh && shellcheck -x -e SC1091 tests/run-agent-setup-workflow-tests.sh && actionlint .github/workflows/agent-implement.yml .github/workflows/claude-implement.yml`
   Expected: all pass; actionlint prints nothing.
 
 - [ ] **Step 7: Commit**
 
   ```bash
   git add .github/workflows/agent-implement.yml .github/workflows/claude-implement.yml \
-    tests/run-agent-setup-workflow-tests.sh docs/CONSUMER-SETUP.md docs/RUNNER-REQUIREMENTS.md
+    tests/run-agent-setup-workflow-tests.sh tests/run-pipeline-alarm-tests.sh \
+    tests/run-script-tests.sh docs/CONSUMER-SETUP.md docs/RUNNER-REQUIREMENTS.md
   git commit -m "feat(pipeline): add agent-setup-script input for GPU runners (#984)"
   ```
 
