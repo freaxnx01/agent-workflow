@@ -19,8 +19,9 @@
 #
 # The marker is agent-authored text, so it is deliberately never evidence for
 # anything expensive: this class pauses nothing and escalates nothing, and the
-# worst a forged or echoed marker can do is fail its own run and spend one
-# retry. The first-line anchor is what keeps a run that merely *mentions* the
+# worst a forged or echoed marker can do is fail its own run, spend one retry,
+# and be booked as a non-start rather than an attempt — which MAX_NON_STARTS in
+# check-attempt-cap.sh still bounds. The first-line anchor is what keeps a run that merely *mentions* the
 # marker — an agent editing this repo's own prompt, say — from tripping it.
 #
 # The literal is duplicated in build-agent-prompt.sh, which has to print it to
@@ -87,8 +88,9 @@ fi
 
 # Patched in place rather than rewritten from scratch (unlike
 # detect-agent-timeout.sh, whose run left no result at all): this run did real
-# turns and spent real money, and post-run-report.sh and check-attempt-cap.sh
-# both read those numbers. The agent's own text is kept — it names the command
+# turns and spent real money, and the run report and its ADR-021 marker record
+# those numbers. The attempt cap does not charge them: it excuses the run on
+# the report's `token_expired` outcome line instead. The agent's own text is kept — it names the command
 # that failed, which is what the operator needs.
 tmp="$(mktemp)"
 trap 'rm -f "$tmp"' EXIT

@@ -1921,7 +1921,9 @@ retry model, which takes the pipeline as the single source of truth
    `counts` answers the cap's own question, so consumers need not re-implement
    it: `false` for a pause class, `false` for a non-start (`turns == 0` **and**
    `cost_usd == 0`, or the rejected headless ask of #525, which does turns and
-   spends money but is still not an attempt at the work), `true` otherwise. `attempt` is omitted when `counts` is
+   spends money but is still not an attempt at the work, or a pipeline-token
+   expiry of #974, `class` `token_expired`, which ends on the pipeline's own
+   credential), `true` otherwise. `attempt` is omitted when `counts` is
    `false`, because the cap computes its number before the agent runs and a
    non-start or pause would otherwise carry the same number as the next real
    run — this way every attempt number appears on exactly one marker. It is

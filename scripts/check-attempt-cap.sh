@@ -25,9 +25,12 @@
 #                      the work (#393) — or one whose outcome is
 #                      `failed: permission_rejected`, where opencode asked for a
 #                      permission a headless run cannot grant and the session
-#                      ended on a pipeline config gap (#525). They still need a
-#                      ceiling: a missing or invalid credential, or a permission
-#                      nobody adds, produces them indefinitely.
+#                      ended on a pipeline config gap (#525), or one whose
+#                      outcome opens `token_expired`, where the pipeline's own
+#                      App token expired mid-run (#974). They still need a
+#                      ceiling: a missing or invalid credential, a permission
+#                      nobody adds, or work that always outlives the token
+#                      produces them indefinitely.
 #   PARK_LABEL         Label applied when parking. Default "parked".
 #   DISPATCH_LABEL     Label removed when parking. Default "ai-implement".
 #   ISSUE_COMMENTS_JSON  Seam (tests): JSON array of {body}, skips the API call.
@@ -113,7 +116,13 @@ count_reports() {
         # no evidence about the plan. Matched on the Outcome line
         # post-run-report.sh writes for the class. Bounded like the others —
         # MAX_NON_STARTS still parks an issue whose permission never gets added.
-        or (.body | contains("**Outcome:** :x: failed: permission_rejected"));
+        or (.body | contains("**Outcome:** :x: failed: permission_rejected"))
+        # A pipeline-token expiry (#974) likewise: the agent stopped at the
+        # expired pipeline credential, not at the work. Two renderings
+        # (a pushed PR is graded, so it may read `stopped`), one prefix; the
+        # Outcome line must open a line of the report, so the words quoted
+        # elsewhere in the body excuse nothing.
+        or (.body | test("(^|\\n)\\*\\*Outcome:\\*\\* :(x|warning): (failed|stopped): token_expired "));
     [ .[]
       | select(.body | startswith("## ai-implement run"))
       | select((nonstart) == ($want_nonstart | . == 1)) ]
@@ -179,17 +188,23 @@ else
 
 **${non_starts} dispatches** never became an attempt at the work, which is the
 configured cap (\`MAX_NON_STARTS=${MAX_NON_STARTS}\`). Each of them either spent nothing,
-so it never reached the agent at all, or ended on a permission a headless run
-cannot grant (#525) — so this is not a problem with the issue.
+so it never reached the agent at all, ended on a permission a headless run
+cannot grant (#525), or stopped when the pipeline's own token expired (#974) —
+so this is not a problem with the issue.
 
-**Do not re-enrich.** The plan was never carried out. Read the outcome line of
-the run reports above and fix what it names:
+**Do not re-enrich.** The plan was never carried out to the end. Read the
+outcome line of the run reports above and fix what it names:
 
 - \`failed: permission_rejected\` — opencode asked for a permission nobody can
   answer in a pipeline run. Resolve it to \`allow\` or \`deny\` in agent-workflow's
   \`scripts/lib/opencode-permissions.sh\` (a consumer repo gets it through its
   \`pipeline-ref\`); the report points at the log line
   naming the permission. A redispatch without that change hits the same ask.
+- \`token_expired\` — the pipeline's App token (one hour) expired before the
+  agent finished, every time. The work needs longer than the token lives;
+  until the token is refreshed mid-run (#974 Part B), lower
+  \`claude-timeout-minutes\` below 60 or split the issue. Any work already
+  pushed is on the draft PR.
 - 0 turns and \$0.00 — the agent never started. Check, in the order these
   actually occur:
   1. The credential for the selected agent — \`CLAUDE_CODE_OAUTH_TOKEN\`, or

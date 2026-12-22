@@ -51,8 +51,8 @@ out="$(detect "$T/r1.json")"
 assert_eq "token-expired=true" "true" "$(field "$out" token-expired)"
 assert_eq "subtype rewritten" "error_token_expired" "$(jq -r .subtype "$T/r1.json")"
 assert_eq "now an error" "true" "$(jq -r .is_error "$T/r1.json")"
-# The run did real turns and spent real money; post-run-report.sh and
-# check-attempt-cap.sh read those numbers, so the patch must not blank them.
+# The run did real turns and spent real money; the run report and its ADR-021
+# marker record those numbers, so the patch must not blank them.
 assert_eq "turns preserved" "42" "$(jq -r .num_turns "$T/r1.json")"
 assert_eq "cost preserved" "7.28" "$(jq -r .total_cost_usd "$T/r1.json")"
 assert_eq "the agent's text is kept" "true" \

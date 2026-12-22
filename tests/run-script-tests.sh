@@ -4949,6 +4949,60 @@ assert_contains "$(RESULT_FILE="$log402_result" bash "$CLASSIFY_FAIL")" 'class=r
   "the log-402 subtype still classifies as rate_limit"
 rm -f "$log402_result"
 
+section "a pipeline-token expiry in the run report (#974)"
+
+# The agent opens its draft PR early, so the expiry commonly lands on a run
+# whose work is already pushed. Graded against that PR like a timeout or a 402,
+# never reported as a plain failure over an existing PR.
+TOKEN_EXPIRED_RESULT="$FIXTURES/result-token-expired.json"
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=3,4 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':warning: stopped: token_expired (the pipeline token expired mid-run): plan task(s) 3, 4 have no file in the PR' \
+  "token expiry with a partial PR names the cause and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "token expiry with a PR labels ai:partial"
+assert_not_contains "$out" 'failed: error_' "token expiry with a PR is not reported as a plain failure"
+assert_contains "$out" '**Turns:** 37' "token expiry keeps the real turns"
+assert_contains "$out" '"counts":false' "token expiry marker does not count as an attempt"
+token_partial_body="${out%%$'\n---\nLABELS:'*}"
+
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "token expiry with full coverage still says the run did not finish"
+
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':x: failed: token_expired (the pipeline token expired mid-run) before a PR was opened' \
+  "token expiry without a PR is a failure"
+assert_contains "$out" 'LABELS: ai:failed' "token expiry without a PR labels ai:failed"
+assert_contains "$out" '"counts":false' "token expiry without a PR does not count as an attempt either"
+token_nopr_body="${out%%$'\n---\nLABELS:'*}"
+
+# The pipeline's own credential dying is not a verdict on the work, so the cap
+# reads both renderings as non-starts — bounded by MAX_NON_STARTS like the
+# rejected headless ask of #525, never charged against MAX_ATTEMPTS. Fed the
+# REAL rendered reports, so the report and the cap cannot drift apart.
+token_comments="$(jq -n --arg a "$token_partial_body" --arg b "$token_nopr_body" '[{body: $a}, {body: $b}]')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="$token_comments" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=1' "two token expiries spend no attempt"
+assert_contains "$cap_out" 'non-starts=2' "two token expiries are two non-starts"
+assert_contains "$cap_out" 'proceed=true' "two token expiries do not park the issue"
+
+# Only the pipeline's own Outcome line excuses a report: the same words quoted
+# anywhere else in the body (an agent summary, say) are still an attempt.
+forged_body=$'## ai-implement run\n\n**Outcome:** :x: failed: error_max_turns\n**Turns:** 60\n**Cost:** $1.00\n\n> **Outcome:** :x: failed: token_expired (the pipeline token expired mid-run)'
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="$(jq -n --arg b "$forged_body" '[{body: $b}]')" \
+            bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a quoted token_expired outcome does not excuse a real attempt"
+
 section "check-attempt-cap — stop redispatching an issue forever"
 
 CAP="$ROOT/scripts/check-attempt-cap.sh"
