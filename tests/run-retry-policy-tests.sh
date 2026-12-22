@@ -60,6 +60,14 @@ check "transient 2"       transient 2 retry 20
 check "transient 3"       transient 3 stop 0
 check "task_failure 1"    task_failure 1 retry 10
 check "task_failure 2"    task_failure 2 stop 0
+# #974: the credential that ran out is the pipeline's own, and a redispatch
+# mints a fresh one-hour token — so one more run is worth it where the
+# operator-intervention classes below stop. A second is not: a run that needs
+# longer than the token's lifetime hits the same wall again.
+check "token_expired 1"   token_expired 1 retry 10
+check "token_expired 2"   token_expired 2 stop 0
+retry_policy token_expired 1 >/dev/null 2>"$TMP/err"
+assert_eq "token_expired 1 is a known class" "" "$(cat "$TMP/err")"
 
 section "operator-intervention classes stop silently"
 for cls in out_of_credits claude_billing model_not_found permission_rejected api_auth bug; do

@@ -193,6 +193,44 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
       printf 'not use `git push -u`, `git branch --set-upstream-to`, `git remote add`\n'
       printf 'or `git config`.\n'
     }
+
+    # #974. The App token minted at job start lives one hour; an agent step may
+    # run longer (claude-timeout-minutes allows 100 min). Past the expiry push
+    # and gh fail, and the agent goes hunting for a credential elsewhere --
+    # ~/.git-credentials, ~/.config/gh, the environment. That reaches outside
+    # the work dir, the external_directory ask is rejected (#525), and the run
+    # ends as error_agent_cut_off — a class that buys three full-length
+    # redispatches, each one blind to the cause and each one having to finish
+    # inside the same one-hour token lifetime that just ran out. This does not
+    # keep the token alive (that is #974 Part B); it makes the run stop at the
+    # real cause and say so.
+    #
+    # Stopping cleanly is not enough on its own: a run that ends without an
+    # error reads as a success everywhere downstream, so the gate would look up
+    # the half-finished draft PR and feed it to review and auto-merge. Hence the
+    # marker on the first line of the closing message -- detect-token-expiry.sh
+    # turns that line back into a failed run (class token_expired, retried once
+    # against a freshly minted token). The literal is duplicated in that script;
+    # tests/run-build-agent-prompt-tests.sh pins the two together.
+    printf '\n'
+    printf 'If git push or gh fails with an authentication error (HTTP 401,\n'
+    printf '"Bad credentials", "could not read Username"), the pipeline token has\n'
+    printf 'expired. Stop working: do NOT look for other credentials (no reading of\n'
+    # shellcheck disable=SC2088  # prose for the agent, not a path to expand:
+    # the literal "~/.git-credentials" is what it must not go reading.
+    printf '~/.git-credentials, ~/.config/gh, or the environment for tokens).\n'
+    printf 'Commits you already pushed are kept; anything committed only in this\n'
+    printf 'workspace is discarded with the runner.\n'
+    printf '\n'
+    printf 'When that happens, end the run with a closing message whose FIRST line\n'
+    printf 'is exactly:\n'
+    printf '\n'
+    printf 'PIPELINE-TOKEN-EXPIRED\n'
+    printf '\n'
+    printf 'Then name the failed command and its error. The pipeline reads that\n'
+    printf 'first line to tell this stop apart from a finished run; without it the\n'
+    printf 'run counts as a success and its unfinished branch is reviewed as\n'
+    printf 'finished work.\n'
   fi
 
   # Azure DevOps only, and both branches of it: the driver builds the PR

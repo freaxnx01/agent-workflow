@@ -102,6 +102,44 @@ assert_contains "$p" "git push origin HEAD:<branch>"  "prompt names the plain pu
 assert_contains "$p" "--head <branch>"                "prompt names gh pr create --head"
 assert_contains "$p" "git config may be read-only"    "prompt says git config may be read-only"
 
+section "auth failure — stop, do not hunt for credentials (#974)"
+
+# The pipeline App token is valid for one hour; an agent step may run longer
+# (claude-timeout-minutes allows up to 100 min). Past the expiry, `git push` and
+# `gh` fail with 401 / "could not read Username", and the agent goes looking for
+# a credential elsewhere — ~/.git-credentials, ~/.config/gh, the environment.
+# That reaches outside the work dir, the external_directory ask is rejected
+# (#525), and the run ends as error_agent_cut_off — three more full-length
+# redispatches, none of them told what went wrong. The rule makes it stop at the
+# real cause and say so, and the marker below is how the pipeline hears it.
+p="$(build)"
+assert_contains "$p" "authentication error" "github prompt names the auth-failure case"
+assert_contains "$p" "do NOT look for other credentials" "github prompt forbids the credential hunt"
+assert_contains "$p" "name the failed command" "github prompt asks for the error in the closing message"
+
+# Only pushed commits survive: verify-or-recover-pr.sh salvages an UNCOMMITTED
+# worktree, so work the agent committed locally and could not push dies with the
+# runner. The prompt must not promise otherwise at the one moment that promise
+# is wrong.
+assert_contains "$p" "Commits you already pushed are kept" "github prompt qualifies what survives"
+assert_not_contains "$p" "Your commits are kept" "github prompt does not promise unpushed commits survive"
+
+# The stop is clean, and a clean run reads as a success everywhere downstream
+# (#974): the gate would look up the half-finished draft PR and feed it to
+# review and auto-merge. detect-token-expiry.sh is what turns the marker back
+# into a failed run, so the literal the prompt prints and the literal that
+# script matches have to be the same one. Pinned end to end rather than by
+# eyeball, because a rename in one file alone is silent.
+marker="$(awk '/FIRST line/ { seen = 1 } seen && /^[A-Z][A-Z0-9-]+$/ { print; exit }' <<<"$p")"
+assert_equals "$marker" "PIPELINE-TOKEN-EXPIRED" "github prompt names the stop marker"
+
+expiry_result="$tmp/token-expiry-result.json"
+jq -n --arg r "$marker"$'\ngit push -u origin fix/42 failed: HTTP 401 Bad credentials.' \
+  '{type:"result", subtype:"success", is_error:false, num_turns:12,
+    total_cost_usd:1.5, session_id:"s", result:$r}' > "$expiry_result"
+detect_out="$(RESULT_FILE="$expiry_result" bash "$HERE/../scripts/detect-token-expiry.sh")"
+assert_contains "$detect_out" "token-expired=true" "detect-token-expiry.sh recognises the marker the prompt prints"
+
 section "the contract now reaches the agent (#393)"
 
 assert_contains "$p" "TDD Required"                         "contract comment is included"
@@ -382,6 +420,11 @@ assert_contains "$az_tail" 'PR description'  "azdo says the closing message beco
 assert_contains "$az_tail" '3500 characters' "azdo states the length budget"
 # On GitHub the agent writes the PR body itself, so there is no budget to state.
 assert_not_contains "$gh_tail" '3500 characters' "github states no closing-message budget"
+
+# The auth-failure rule (#974) is GitHub-only: on Azure DevOps the agent either
+# has no remote at all (pipeline mode) or pushes with a credential the driver
+# owns, so there is no App-token expiry for it to recognise.
+assert_not_contains "$az_tail" "do NOT look for other credentials" "azdo prompt has no GitHub auth-failure rule"
 
 # PROMPT_PUSH=0: in a pipeline run the agent works in its own workspace behind
 # the user boundary (#591), seeded from a bundle. There is no remote there, so

@@ -51,7 +51,7 @@ fail() {
 CASES=(
   success success-full high-context failed-max-turns failed-no-pr partial
   unverifiable salvaged checks-blocked paused model-not-found
-  permission-rejected
+  permission-rejected token-expired token-expired-pr
 )
 
 declare -A CASE_RESULT=(
@@ -67,6 +67,8 @@ declare -A CASE_RESULT=(
   [paused]=result-rate-limit.json
   [model-not-found]=result-opencode-model-not-found.json
   [permission-rejected]=result-opencode-permission-rejected.json
+  [token-expired]=result-token-expired.json
+  [token-expired-pr]=result-token-expired.json
 )
 
 declare -A CASE_ENV=(
@@ -99,6 +101,16 @@ AGENT=opencode'
   [permission-rejected]='FAILURE_CLASS=permission_rejected
 MODEL=z-ai/glm-5.3
 AGENT=opencode'
+  [token-expired]='FAILURE_CLASS=token_expired
+MODEL=claude-sonnet-5
+AGENT=claude
+PR_PRESENT=false'
+  [token-expired-pr]='FAILURE_CLASS=token_expired
+MODEL=claude-sonnet-5
+AGENT=claude
+PR_PRESENT=true
+PLAN_COVERAGE=partial
+MISSING_TASKS=2,3'
 )
 
 # render_case <name> [EXTRA=VALUE ...] — the full RENDER_ONLY stdout for a case.
@@ -261,6 +273,27 @@ assert_jq "$json" '.turns == 1'                     "permission-rejected — tur
 assert_jq "$json" '.cost_usd == 0.002024'           "permission-rejected — cost_usd"
 assert_jq "$json" '.counts == false'                "permission-rejected — counts is false despite the non-zero turns and cost"
 assert_jq "$json" 'has("attempt") | not'            "permission-rejected — no attempt on a non-start"
+
+# #974: a pipeline-token expiry is a non-start like #525 — real turns and cost,
+# but the run ended on the pipeline's own credential. Both renderings, because
+# a pushed PR is graded and reads `stopped` rather than `failed`.
+json="$(marker_json "$(render_case token-expired ATTEMPT=3 RETRY_ATTEMPT=1 RETRY_DECISION=retry)")"
+assert_jq "$json" '.class == "token_expired"'          "token-expired — class"
+assert_jq "$json" '.subtype == "error_token_expired"'  "token-expired — subtype"
+assert_jq "$json" '.decision == "retry"'               "token-expired — decision"
+assert_jq "$json" '.status == "ai:failed"'             "token-expired — status without a PR"
+assert_jq "$json" '.turns == 37'                       "token-expired — turns kept"
+assert_jq "$json" '.cost_usd == 4.12'                  "token-expired — cost_usd kept"
+assert_jq "$json" '.counts == false'                   "token-expired — counts is false despite the non-zero turns and cost"
+assert_jq "$json" 'has("attempt") | not'               "token-expired — no attempt on a non-start"
+
+json="$(marker_json "$(render_case token-expired-pr ATTEMPT=3 PR_NUMBER=42)")"
+assert_jq "$json" '.class == "token_expired"'      "token-expired-pr — class"
+assert_jq "$json" '.status == "ai:partial"'        "token-expired-pr — status with a pushed PR"
+assert_jq "$json" '.pr == 42'                      "token-expired-pr — pr"
+assert_jq "$json" '.plan_coverage == "partial"'    "token-expired-pr — plan_coverage"
+assert_jq "$json" '.counts == false'               "token-expired-pr — counts is false"
+assert_jq "$json" 'has("attempt") | not'           "token-expired-pr — no attempt on a non-start"
 
 json="$(marker_json "$(render_case partial)")"
 assert_jq "$json" '.status == "ai:partial"'      "partial — status"

@@ -62,6 +62,10 @@
 #                       way — a main-model 402 lands mid-run, usually after the
 #                       draft PR is open, so an existing PR makes it ai:partial
 #                       rather than a plain failure.
+#                       `error_token_expired` (#974) is graded the same way
+#                       again, its outcome opening `token_expired`; that prefix
+#                       makes the run a non-start for run_counts and
+#                       check-attempt-cap.sh, turns and cost notwithstanding.
 #   MISSING_TASKS       Comma-separated plan task numbers; read when partial.
 #   PLAN_COVERAGE_REASON
 #                       Why coverage could not be checked; read when unverifiable.
@@ -549,6 +553,26 @@ elif [[ "$SUBTYPE" == "error_provider_payment_required" ]]; then
     STATUS_TEXT="failed: ${refusal_text} before a PR was opened"
     STATUS_LABEL='ai:failed'
   fi
+elif [[ "$SUBTYPE" == "error_token_expired" ]]; then
+  # #974: the pipeline App token expired mid-run and the agent stopped at the
+  # refused push. Same shape as the 402 above — the draft PR is usually open —
+  # so the same grading. Both renderings open with `token_expired`, which is
+  # what run_counts and check-attempt-cap.sh key their non-start rule on: the
+  # pipeline's own credential dying is not an attempt at the work.
+  expiry_text='token_expired (the pipeline token expired mid-run)'
+  if [[ "${PR_PRESENT:-}" == "true" ]]; then
+    STATUS_EMOJI=':warning:'
+    STATUS_LABEL='ai:partial'
+    case "$PLAN_COVERAGE" in
+      partial)  STATUS_TEXT="stopped: ${expiry_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      complete) STATUS_TEXT="stopped: ${expiry_text}: every plan task has a file in the PR, but the run did not finish" ;;
+      *)        STATUS_TEXT="stopped: ${expiry_text}: work was pushed to the PR; plan coverage unverifiable" ;;
+    esac
+  else
+    STATUS_EMOJI=':x:'
+    STATUS_TEXT="failed: ${expiry_text} before a PR was opened"
+    STATUS_LABEL='ai:failed'
+  fi
 elif [[ "$IS_ERROR" == "true" || "$SUBTYPE" == error_* ]]; then
   STATUS_EMOJI=':x:'
   STATUS_TEXT="failed: ${SUBTYPE}"
@@ -614,6 +638,14 @@ run_counts() {
   # disagree: the class alone is not enough, because a pause or a pre-agent
   # failure takes the branch above it and never writes this line.
   if [[ "${STATUS_EMOJI} ${STATUS_TEXT}" == ':x: failed: permission_rejected' ]]; then
+    printf 'false'
+    return 0
+  fi
+  # #974: a pipeline-token expiry, keyed on the rendered outcome for the same
+  # reason as the line above. The run did turns and spent money, but it ended
+  # on the pipeline's own credential, so it is a non-start — bounded by
+  # MAX_NON_STARTS, never charged against MAX_ATTEMPTS.
+  if [[ "${STATUS_EMOJI} ${STATUS_TEXT}" =~ ^:(x|warning):\ (failed|stopped):\ token_expired\  ]]; then
     printf 'false'
     return 0
   fi
