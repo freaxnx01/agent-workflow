@@ -1,0 +1,26 @@
+[
+  {
+    "*": "allow",
+    "doom_loop": "ask",
+    "external_directory": {
+      "*": "ask",
+      "/home/runner/.local/share/opencode/*": "allow",
+      "/tmp/opencode/*": "allow"
+    },
+    "question": "deny",
+    "plan_enter": "deny",
+    "plan_exit": "deny",
+    "repo_clone": "deny",
+    "repo_overview": "deny",
+    "read": {
+      "*": "allow",
+      "*.env": "ask",
+      "*.env.*": "ask",
+      "*.env.example": "allow"
+    }
+  },
+  {
+    "question": "allow",
+    "plan_enter": "allow"
+  }
+]

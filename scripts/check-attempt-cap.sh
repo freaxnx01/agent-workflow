@@ -22,8 +22,12 @@
 #   MAX_NON_STARTS     Non-start reports tolerated before parking. Default 5.
 #                      A non-start is a run report stating 0 turns AND $0.00 —
 #                      it never reached the agent, so it is not an attempt at
-#                      the work (#393). They still need a ceiling: a missing or
-#                      invalid credential produces them indefinitely.
+#                      the work (#393) — or one whose outcome is
+#                      `failed: permission_rejected`, where opencode asked for a
+#                      permission a headless run cannot grant and the session
+#                      ended on a pipeline config gap (#525). They still need a
+#                      ceiling: a missing or invalid credential, or a permission
+#                      nobody adds, produces them indefinitely.
 #   PARK_LABEL         Label applied when parking. Default "parked".
 #   DISPATCH_LABEL     Label removed when parking. Default "ai-implement".
 #   ISSUE_COMMENTS_JSON  Seam (tests): JSON array of {body}, skips the API call.
@@ -102,7 +106,14 @@ count_reports() {
       ( [ (.body | capture("Turns:\\*\\* (?<t>[0-9]+)") | .t | tonumber) ] ) as $t
       | ( [ (.body | capture("Cost:\\*\\* \\$(?<c>[0-9.]+)") | .c | tonumber) ] ) as $c
       | ( ($t | length) == 1 and ($c | length) == 1
-          and $t[0] == 0 and $c[0] == 0 );
+          and $t[0] == 0 and $c[0] == 0 )
+        # A rejected headless ask (#525) is a non-start too, even though the run
+        # did turns and spent money: opencode asked for a permission nobody
+        # could grant and the session ended on a pipeline config gap, which is
+        # no evidence about the plan. Matched on the Outcome line
+        # post-run-report.sh writes for the class. Bounded like the others —
+        # MAX_NON_STARTS still parks an issue whose permission never gets added.
+        or (.body | contains("**Outcome:** :x: failed: permission_rejected"));
     [ .[]
       | select(.body | startswith("## ai-implement run"))
       | select((nonstart) == ($want_nonstart | . == 1)) ]
@@ -164,19 +175,27 @@ PARK
 )"
 else
   park_body="$(cat <<PARK
-## ai-implement parked — the run never started
+## ai-implement parked — the run never reached the work
 
-**${non_starts} dispatches** ended with 0 turns and \$0.00, which is the configured
-cap (\`MAX_NON_STARTS=${MAX_NON_STARTS}\`). A run that spends nothing never reached the
-agent, so this is not a problem with the issue.
+**${non_starts} dispatches** never became an attempt at the work, which is the
+configured cap (\`MAX_NON_STARTS=${MAX_NON_STARTS}\`). Each of them either spent nothing,
+so it never reached the agent at all, or ended on a permission a headless run
+cannot grant (#525) — so this is not a problem with the issue.
 
-**Do not re-enrich.** The plan was never read. Check, in the order these
-actually occur:
+**Do not re-enrich.** The plan was never carried out. Read the outcome line of
+the run reports above and fix what it names:
 
-1. The credential for the selected agent — \`CLAUDE_CODE_OAUTH_TOKEN\`, or
-   \`OPENROUTER_API_KEY\` when the run resolves to opencode.
-2. An \`agent:\` override on this issue pointing at an agent whose key is absent.
-3. The runner toolchain — see \`docs/RUNNER-REQUIREMENTS.md\`.
+- \`failed: permission_rejected\` — opencode asked for a permission nobody can
+  answer in a pipeline run. Resolve it to \`allow\` or \`deny\` in agent-workflow's
+  \`scripts/lib/opencode-permissions.sh\` (a consumer repo gets it through its
+  \`pipeline-ref\`); the report points at the log line
+  naming the permission. A redispatch without that change hits the same ask.
+- 0 turns and \$0.00 — the agent never started. Check, in the order these
+  actually occur:
+  1. The credential for the selected agent — \`CLAUDE_CODE_OAUTH_TOKEN\`, or
+     \`OPENROUTER_API_KEY\` when the run resolves to opencode.
+  2. An \`agent:\` override on this issue pointing at an agent whose key is absent.
+  3. The runner toolchain — see \`docs/RUNNER-REQUIREMENTS.md\`.
 
 The run reports above record which agent and model each attempt resolved to.
 PARK

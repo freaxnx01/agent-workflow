@@ -15,7 +15,8 @@
 #
 # Output (stdout two lines; the same keys to GITHUB_OUTPUT when set):
 #   class=success | out_of_credits | claude_billing | model_not_found |
-#         rate_limit | api_auth | transient | task_failure | agent_timeout | bug
+#         permission_rejected | rate_limit | api_auth | transient |
+#         task_failure | agent_timeout | bug
 #   pause=true | false   — true exactly for a pause class
 #                          (scripts/lib/pause-reasons.sh), so a caller does not
 #                          hard-code the pause list (#797)
@@ -31,6 +32,10 @@
 #                    (#797) — pauses the whole pipeline, no retry
 #   - model_not_found → the model id is not on OpenRouter's list — operator
 #                    fixes the id; no retry, not an attempt, one ntfy push
+#   - permission_rejected → opencode asked for a permission a headless run
+#                    cannot grant and the rejected ask ended the session (#525)
+#                    — the injected permission config misses a key, so no retry
+#                    can succeed; not an attempt, no pause, no alert
 #   - rate_limit   → 429 / quota exceeded, a provider 402 the budget check
 #                    did not confirm, or a 402 with no provider host whose text
 #                    does not read as a billing exhaustion (#168) — retry
@@ -142,6 +147,15 @@ reads_as_billing_exhaustion() {
 # which is the right default for an outcome we cannot name.
 if [[ "$is_error" != "true" && "$subtype" != error_* ]]; then
   class=success
+elif [[ "$subtype" == "error_permission_rejected" ]]; then
+  # opencode asked for a permission a headless run cannot grant, the ask was
+  # rejected, and the session ended (#525). Keyed on the structural subtype
+  # adapt-opencode-result.sh derives from opencode-written channels only, never
+  # on result text (#521). Placed BEFORE error_agent_cut_off, whose stream shape
+  # this one shares: as `transient` it bought three retries that each died the
+  # same way. Not a pause and not a verdict on the issue — the injected
+  # permission config is missing a key, which is an operator fix.
+  class=permission_rejected
 elif [[ "$subtype" == "error_agent_cut_off" ]]; then
   # opencode stopped after a tool-calls step, before the model answered
   # (#558). adapt-opencode-result.sh emits this subtype only for a stream with

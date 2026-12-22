@@ -12,8 +12,12 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
 
 ## Background
 
-- **GPU browser (local sessions):** an always-on Chrome in a homelab container with a
-  CDP relay (Vega 11 iGPU). Its endpoint is `PW_CDP_ENDPOINT`, exported by direnv.
+- **GPU browsers (local sessions):** always-on Chromes in homelab containers, each with a
+  CDP relay. direnv exports every endpoint as a `PW_CDP_ENDPOINT*` variable: the primary
+  `PW_CDP_ENDPOINT` (cirrus, Vega 11) plus one per further host, e.g.
+  `PW_CDP_ENDPOINT_FUTRO` (UHD 600) and `PW_CDP_ENDPOINT_ZIMA` (HD 500). `PW_CDP_FALLBACKS`
+  is the comma-separated order the tests fall back in. Never hard-code the list: read
+  whatever `PW_CDP_ENDPOINT*` variables direnv exports, so a new host shows up by itself.
 - **Linux CI runners** (label `gpu-browser`, plus one per host): `gpu-cirrus` (Vega 11),
   `gpu-odroid` (Intel UHD), `gpu-futro` (UHD 600). Always on.
 - **Windows CI runners** (label `gpu-windows`): `gpu-desktop-1..3` on the maintainer's
@@ -24,8 +28,8 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
 - GitHub only through `direnv exec <public-root> gh ...` (the PAT lives in direnv; a
   plain `gh` uses a forbidden fallback login). On 401 / "Bad credentials": stop and
   report; never use another credential.
-- Read the endpoint with `direnv exec <public-root> printenv PW_CDP_ENDPOINT`. Never
-  print the IP into a repo file, issue, PR or chat reply: show it as `<endpoint>`.
+- Read the endpoints with `direnv exec <public-root> env | grep '^PW_CDP_ENDPOINT'`. Never
+  print an IP into a repo file, issue, PR or chat reply: show the variable name instead.
 - Convert all times to Europe/Zurich (`TZ=Europe/Zurich date -d ...`).
 - Every probe is best effort: a failing probe is a table cell ("unreachable",
   "unknown"), not an abort.
@@ -34,7 +38,9 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
 
 ## What to collect
 
-1. **GPU browser.** `curl -s -m5 <endpoint>/json/version` gives reachable or not and
+1. **GPU browsers, one row per `PW_CDP_ENDPOINT*` variable.** Also say whether it is in
+   `PW_CDP_FALLBACKS` (and at which position). Per endpoint:
+   `curl -s -m5 <endpoint>/json/version` gives reachable or not and
    the Chrome version. If reachable, use Playwright (`connect_over_cdp`, python3 with the
    user's Playwright install; not `-I`, isolated mode hides user site-packages) to open a page and read
    `WEBGL_debug_renderer_info` UNMASKED_RENDERER from a `webgl2` context on a canvas.
@@ -65,7 +71,8 @@ One table, a row per resource, then at most three lines of flags:
 
 | Resource | Kind | State | Detail |
 |---|---|---|---|
-| GPU browser | local CDP | up / unreachable | Chrome version, renderer (GPU or SOFTWARE), WebGPU: not checked |
+| GPU browser `PW_CDP_ENDPOINT` | local CDP (primary) | up / unreachable | Chrome version, renderer (GPU or SOFTWARE), WebGPU: not checked |
+| GPU browser `PW_CDP_ENDPOINT_FUTRO` | local CDP (fallback 1) | up / unreachable | same |
 | gpu-cirrus-... | Linux runner | online, idle | labels |
 | last Tests run | nightly / PR | success / failure | date (Zurich), jobs per runner |
 

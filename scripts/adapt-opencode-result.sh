@@ -57,6 +57,20 @@
 #   error_agent_cut_off, is_error true, a fixed result naming the model.
 #   classify-failure.sh retries it as transient. Earlier tool-calls steps are
 #   normal — only the last one counts.
+#   A REJECTED HEADLESS ASK takes precedence over the cut-off (#525). opencode
+#   asks whenever a permission resolves to `ask`; nobody answers in a pipeline
+#   run, so the ask counts as rejected and the session ends — which otherwise
+#   looks exactly like a cut-off and gets retried three times. It is recognised
+#   as either a `tool_use` whose `.part.state.error` EQUALS one of opencode's
+#   two rejection strings, or an error event named PermissionRejectedError /
+#   QuestionRejectedError (or carrying one of those strings). Equality, not
+#   `contains`: a tool that quotes the sentence in its output has not been
+#   rejected. Only opencode-written channels are read — never `.result` or a
+#   `text` event, which the model itself fills (#521). Another error event
+#   alongside the rejection wins, so the provider evidence the classifier needs
+#   is never hidden. Subtype error_permission_rejected, is_error true, a fixed
+#   result naming the rejected tool and the model; classify-failure.sh gives it
+#   its own class and no retry.
 #
 # Log evidence (#168): opencode has been seen to refuse a provider call with
 # HTTP 402 (OpenRouter: no credits / key limit reached) and write it ONLY to
@@ -204,6 +218,28 @@ jq -s -c \
   (map(select(.type == "step_finish"))) as $steps |
   (map(select(.type == "text")))        as $texts |
   (map(.timestamp // empty))            as $ts    |
+  # opencode 1.15.13s own rejection strings and error names, verbatim.
+  (["The user rejected permission to use this specific tool call.",
+    "The user dismissed this question"])                  as $rej_msgs |
+  (["PermissionRejectedError", "QuestionRejectedError"])  as $rej_names |
+  # A rejected tool call counts only in the final step, and only when that step
+  # ended cut off (reason "tool-calls", the shape $cut reads below): an earlier
+  # rejection the model recovered from is not what ended the run.
+  ([ to_entries[] | select(.value.type == "step_start") | .key ] | last // -1) as $last_start |
+  ((($steps | last | .part.reason?) // "tool-calls") == "tool-calls") as $last_cut |
+  ([ to_entries[] | select(.key > $last_start) | .value
+     | select(.type == "tool_use")
+     | select(.part.state.status? == "error")
+     | select(.part.state.error? as $e | $rej_msgs | any(. == $e))
+     | select($last_cut) ]) as $rej_tools |
+  ([ $errs[] | . as $ev
+     | select(($ev.error.name?         as $n | $rej_names | any(. == $n))
+              or ($ev.error.data.message? as $m | $rej_msgs | any(. == $m))) ]) as $rej_errs |
+  # A rejection is the outcome only when nothing else failed: another error
+  # event carries evidence the classifier needs, so it wins.
+  ((($rej_tools | length) > 0 or ($rej_errs | length) > 0)
+   and (($errs | length) == ($rej_errs | length)))        as $rejected |
+  (($rej_tools | first | .part.tool?) // "unknown")       as $rej_tool |
   (($errs | length) == 0
    and (($steps | last | .part.reason?) // "") == "tool-calls") as $cut |
   ([ $errs[] | .error
@@ -215,11 +251,12 @@ jq -s -c \
    + "Top up credits or raise the key limit. Model: " + $model) as $log_msg |
   {
     type: "result",
-    subtype: (if ($errs | length) > 0 then "error_during_execution"
+    subtype: (if $rejected then "error_permission_rejected"
+              elif ($errs | length) > 0 then "error_during_execution"
               elif $cut then "error_agent_cut_off"
               elif $log402 then "error_provider_payment_required"
               else "success" end),
-    is_error: ((($errs | length) > 0) or $cut or $log402),
+    is_error: ((($errs | length) > 0) or $cut or $rejected or $log402),
     duration_ms: (if ($ts | length) > 0 then (($ts | max) - ($ts | min)) else 0 end),
     num_turns: ($steps | length),
     total_cost_usd: ([ $steps[] | (.part.cost // 0) ] | add // 0),
@@ -236,7 +273,10 @@ jq -s -c \
                      | ascii_downcase),
     session_id: ((.[0].sessionID // null) // ("opencode-" + ($model | gsub("/"; "-")))),
     result: (
-      if $cut
+      if $rejected
+      then "OpenCode asked for a permission in a headless run and the ask was rejected; the run ended. Tool: "
+           + $rej_tool + ". Model: " + $model
+      elif $cut
       then "OpenCode stopped after a tool-calls step, before the model answered (agent loop cut off). Model: " + $model
       elif $log402 then $log_msg
       else

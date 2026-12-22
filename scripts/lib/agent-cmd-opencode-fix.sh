@@ -13,8 +13,12 @@
 # MODEL is optional; prefixed with openrouter/ unless already prefixed,
 # same rule as the implement job's Run OpenCode step.
 #
-# When MODEL is set, the id is also declared to opencode through
-# OPENCODE_CONFIG_CONTENT (scripts/opencode-model-config.sh, #518).
+# OPENCODE_CONFIG_CONTENT is always injected. With a MODEL it is
+# scripts/opencode-model-config.sh, which declares the id (#518) and carries the
+# headless permission block; without one it is
+# scripts/opencode-permission-config.sh, the block alone — a self-fix run left
+# on opencode's defaults dies on the first `ask` just like an implement run
+# (#525).
 #
 # EXPERIMENTAL (see #58): reuses the same unverified opencode agentic-edit
 # surface as the implement job's OpenCode path — not new risk, but not
@@ -34,14 +38,19 @@ case "$oc_model" in
   *) oc_model="openrouter/${oc_model}" ;;
 esac
 
+scripts_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
 args=(run --format json --print-logs)
 if [[ -n "$oc_model" ]]; then
   args+=(--model "$oc_model")
   # Same injection as the implement job's Run OpenCode step (#518): without it
   # a model newer than the pinned opencode's bundled catalog resolves only when
   # the catalog download wins a race against startup.
-  OPENCODE_CONFIG_CONTENT="$(MODEL="$oc_model" bash "$(dirname "${BASH_SOURCE[0]}")/../opencode-model-config.sh")"
-  export OPENCODE_CONFIG_CONTENT
+  OPENCODE_CONFIG_CONTENT="$(MODEL="$oc_model" bash "$scripts_dir/opencode-model-config.sh")"
+else
+  # No model to declare, but the permissions still have to reach opencode (#525).
+  OPENCODE_CONFIG_CONTENT="$(bash "$scripts_dir/opencode-permission-config.sh")"
 fi
+export OPENCODE_CONFIG_CONTENT
 
 opencode "${args[@]}" -- "$(cat "$prompt")" > "${RUNNER_TEMP:-/tmp}/self-fix-agent-output.log" 2>&1
