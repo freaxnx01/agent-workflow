@@ -1,85 +1,93 @@
-# Subscription usage in agent/model routing — draft design
+# Subscription usage in `/route` — design
 
-Issue: #192. Status: **draft, blocked on D1** (headless `/enrich`, 2026-12-18).
-No implementation plan yet. Write one once D1–D3 are decided.
+Issue: #192. Status: approved by the operator decision of 2026-12-22
+([comment](https://github.com/freaxnx01/agent-workflow/issues/192#issuecomment-7945404347)).
+This replaces the draft of 2026-12-18, which was blocked on the usage source.
 
 ## Problem
 
-Agent and model choice is driven by task shape only:
+`/route` recommends a route, an agent and a model from the shape of the work
+only. Weekly Claude subscription usage of 90% with the reset days away gets the
+same advice as usage of 5%. The operator can see usage in Claude Code's `/usage`
+view, but nothing in `/route` asks for it or acts on it.
 
-- `scripts/classify-agent.sh` picks `claude | opencode` from labels, the retry
-  escalation and `DEFAULT_AGENT`. It is called from `.github/workflows/agent-implement.yml:739`.
-- `scripts/classify-task.sh` picks the model from labels and a keyword heuristic.
-  It is called from `.github/workflows/agent-implement.yml:796`.
-- `/route` Step 4b (`commands/route.md:73-101`) recommends `agent:*` and
-  `model:*` labels by task shape.
+## Decisions
 
-None of them knows how much of the weekly Claude subscription quota is already
-used. Usage at 78% with a reset days away is routed exactly like usage at 5%.
+- **D1, usage source: option C.** The pipeline gets no automatic usage source.
+  The operator reads `/usage` and states the figure; `/route` shows it back.
+  Throttling dispatch on usage belongs to freaxnx01/bridge#371.
+- **D2, thresholds.** Pressure is `high` at 80% or more used with the reset more
+  than 48 hours away, or at 95% or more used whatever the reset.
+- **D3, effect.** High pressure prefers OpenCode and does not escalate to Opus.
+  It never defers an issue.
 
-## What already exists (scope boundary)
+D2 and D3 apply to `/route` output only.
 
-The **reactive** side is covered. When the limit is actually hit:
+## Goals and non-goals
 
-- `scripts/classify-failure.sh:109` classifies the refusal as `claude_billing`.
-- `scripts/lib/pause-reasons.sh:33` pauses the pipeline.
-- The autopilot stops on exit 76 (`scripts/autopilot.sh:338-342`, `scripts/lib/agent-cmd-enrich.sh:36-76`).
+- Goal: `/route` states the usage it was given and adjusts its recommendation
+  under high pressure.
+- Goal: no reading means exactly today's recommendation.
+- Non-goal: `classify-agent.sh`, `classify-task.sh`, the workflows and the
+  autopilot. The issue's original wording asks for `classify-task.sh`; D1
+  supersedes that.
+- Non-goal: reading a credential, calling a usage endpoint, storing a reading.
+- Non-goal: Forgejo and Azure DevOps sections. Forgejo offers one local route and
+  no model choice; Azure DevOps has no model step.
 
-This design covers only the **proactive** side: shifting routing *before* the
-limit is reached.
+## Design
 
-The closest precedent for a proactive check is `scripts/check-openrouter-budget.sh`.
-It reads a budget, emits `verdict=ok|warn|exhausted|unknown`, and treats
-`unknown` as a normal outcome rather than an error.
+### Threshold function
 
-## Proposed shape (pending D1)
+`scripts/lib/usage-pressure.sh` holds the thresholds and one pure function:
+`usage_pressure_for <used-percent> <hours-to-reset>` prints `ok`, `high` or
+`unknown` and returns 0. The session extracts the two numbers from what the
+operator typed. Bash does not parse text such as "resets Jul 31, 10am", because
+GNU `date` rejects it and it carries no year.
 
-1. **Reader.** A new `scripts/check-claude-usage.sh` modelled on
-   `check-openrouter-budget.sh`. It emits `weekly_pct`, `resets_at` and
-   `verdict=ok|high|unknown`. The source depends on D1.
-2. **Policy.** A pure function: `(weekly_pct, hours_to_reset) → pressure`
-   (`none | high`). The thresholds are D2.
-3. **Routing hook.** On `pressure=high`:
-   - `classify-agent.sh` prefers `opencode` over `claude` (D3). This applies
-     only when no `agent:*` label is set and an OpenRouter key is available.
-   - `classify-task.sh` does not escalate to Opus off keywords.
-   - Explicit labels always win.
-   - The retry escalation to Claude is unchanged.
-4. **`/route` Step 4b.** Shows the current usage line, and under `high` pressure
-   recommends the OpenCode row for every task shape except "Ambiguous / high-stakes".
-5. **Fail-open.** An `unknown` verdict means routing is unchanged. An unreadable
-   usage source must never block or reroute a dispatch.
+| Input | Result |
+|---|---|
+| used at least 95, reset known or empty | `high` |
+| used 80 to 94, reset more than 48 h away | `high` |
+| used 80 to 94, reset at most 48 h away | `ok` |
+| used 80 to 94, reset empty | `unknown` |
+| used below 80, reset known or empty | `ok` |
+| used empty or malformed | `unknown` |
+| reset malformed or negative (a reading from before the reset) | `unknown` |
 
-## Open decisions
+Decimals are truncated and a trailing `%` on the percentage is accepted.
 
-- **D1 — usage source** (⛔ one-way door). The options are below.
-  - **A.** The undocumented OAuth usage endpoint, called with
-    `CLAUDE_CODE_OAUTH_TOKEN` (the one Claude Code's `/usage` view reads).
-    - It is automatic and accurate.
-    - It sends the subscription credential to an endpoint with no stability
-      promise.
-    - It can break silently on any CLI release.
-  - **B.** An operator-maintained value, such as a repo or org Actions
-    variable `CLAUDE_WEEKLY_USAGE` (`<pct>@<iso-reset>`), set by hand or by a
-    host-local job.
-    - No credential is involved.
-    - It goes stale between updates.
-    - It adds a new consumer-facing input to the `@v1` reusable workflow.
-  - **C.** No automatic source. Usage awareness is limited to `/route`
-    Step 4b, where the interactive operator reads `/usage` and states it.
-    - No pipeline change.
-    - The unattended `ai-implement` and autopilot lanes stay blind.
-- **D2 — thresholds** (`[low]`). The proposal is `high` when
-  `weekly_pct ≥ 80` and the reset is more than 48 h away, or `weekly_pct ≥ 95`
-  regardless of the reset. The repo has no data to calibrate this.
-- **D3 — what "high" changes** (`[low]`). The proposal is to prefer OpenCode
-  and suppress the Opus escalation. Deferring non-urgent issues is left out:
-  that is a dispatch-scheduling concern (the autopilot), not a classifier output.
+### `/route`, GitHub section
 
-## Testing (once decided)
+A new Step 3b sits between the assessment and the route table, because usage
+affects the route (Step 4) as well as the model (Step 4b). It runs only for
+issues that passed the readiness gate.
 
-- Layer-1 fixtures for the reader: `ok`, `high`, `unknown`, and a malformed
-  response.
-- Classifier fixtures: `pressure=high` combined with no label, an `agent:`
-  label, a `model:` label, no OpenRouter key, and attempt 2.
-- A mock for the external source (`tests/mocks/`).
+- It uses a figure the operator already gave in the session, and otherwise asks
+  once. No answer, or "skip", is `unknown`.
+- Under `high`:
+  - Small or mechanical work goes to `/gh:implement` with OpenCode rather than
+    `/gh:assign <N> claude`.
+  - `model:opus` is not recommended; `model:sonnet` takes its place.
+  - The Step 4b caveat no longer moves work to Claude unless it is ambiguous,
+    high-stakes or a large refactor.
+- Unchanged under `high`: ambiguous, high-stakes and large-refactor work stays on
+  Claude; the check that the repo can run OpenCode still falls back to Claude
+  Sonnet; work that needs the operator's machine stays on `/work`; an `agent:*`
+  or `model:*` label already on the issue wins.
+- Under `ok` or `unknown` nothing changes.
+- Step 5 always prints a usage line.
+
+## Approaches considered
+
+- **A. OAuth usage endpoint.** Automatic, but sends the subscription credential
+  to an undocumented endpoint. Rejected by the operator.
+- **B. An Actions variable kept by hand.** No credential, but goes stale and
+  widens the `@v1` workflow interface. Rejected by the operator.
+- **C. The operator states it in `/route`.** Chosen. The unattended lanes stay
+  blind to usage, which bridge covers.
+
+## Testing
+
+A Layer-1 runner covers every row of the table, both boundaries included, and
+asserts the `/route` text. There is no external source, so no mock is needed.
