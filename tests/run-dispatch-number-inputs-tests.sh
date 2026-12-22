@@ -81,6 +81,12 @@ assert_clean "string and boolean inputs are not reported"
 check < <(printf '%s      other: ${{ inputs.pr-number-suffix }}\n' "$DISPATCH")
 assert_clean "a different input whose name extends a number input is not reported"
 
+# Some repos quote the trigger key — `"on":` — to dodge YAML 1.1 truthiness.
+# The quoted form must still reach the `on` subtree, or the checker passes a
+# genuinely broken caller.
+check < <(printf '%s      pr-number: ${{ inputs.pr-number }}\n' "${DISPATCH/#on:/\"on\":}")
+assert_gap "forwards number input 'pr-number'" "a quoted \"on\": key is read like the bare one"
+
 check < "$ROOT/.github/workflows/agent.yml"
 assert_clean "a caller without workflow_dispatch is clean"
 

@@ -21,6 +21,11 @@
 # String and boolean inputs are not affected, and a `with:` on a step (rather
 # than on a job) feeds an action, whose inputs are strings anyway.
 #
+# Known gap — the `with:` value must be a scalar on the key's own line. A value
+# written as a block or folded scalar (`pr-number: >` then the expression on the
+# next line) reads as empty here and is never flagged. Nobody writes a PR number
+# that way, but a clean exit is not proof for a caller that does.
+#
 # Output: one line per finding,
 #   <key>: forwards number input '<name>' as a string — wrap it in fromJSON()
 # Exit codes: 0 no finding; 1 at least one finding; 2 bad arguments / unreadable file.
@@ -36,6 +41,8 @@ usage_error() { printf 'error: %s\n' "$1" >&2; exit 2; }
 # stack down to its own indent and pushes itself, so `skey[1]/skey[2]/...` is
 # the path of the current key. List items (`- uses: ...`) are not keys, so a
 # step's `with:` keeps `steps` on the stack and never looks like a job's.
+# A key may be quoted — repos write `"on":` to dodge YAML 1.1 truthiness — so
+# surrounding quotes are stripped before the key joins the path.
 # The number inputs are only known once `on:` has been read, so the `with:`
 # values are collected and matched at END.
 findings() {
@@ -49,9 +56,9 @@ findings() {
       sub(/^[[:space:]]+/, "", line); sub(/[[:space:]]+$/, "", line)
 
       while (depth > 0 && sind[depth] >= ind) depth--
-      if (line !~ /^[A-Za-z0-9_.-]+:([[:space:]]|$)/) next
+      if (line !~ /^["'\'']?[A-Za-z0-9_.-]+["'\'']?:([[:space:]]|$)/) next
 
-      key = line; sub(/:.*/, "", key)
+      key = line; sub(/:.*/, "", key); gsub(/^["'\'']|["'\'']$/, "", key)
       val = line; sub(/^[^:]*:[[:space:]]*/, "", val)
       depth++; sind[depth] = ind; skey[depth] = key
 
