@@ -667,11 +667,13 @@ jobs:
           ALLOW_SHARED_GATE_RUNNER: ${{ inputs.allow-shared-gate-runner }}
         run: bash .claude-pipeline/scripts/check-gate-runner-isolation.sh
 
-      # Fill the four variables the read paths already prefer, from ONE forge
-      # call, before any classifier runs. classify-agent/task/turns,
+      # Fill the variables the read paths already prefer, from ONE forge call,
+      # before any classifier runs. classify-agent/task/turns,
       # build-agent-prompt and check-attempt-cap each check their own variable
       # first and fall back to `gh` only when it is unset -- so populating them
       # here makes the read path forge-agnostic without touching those scripts.
+      # It also exports PROMPT_FORGE, so build-agent-prompt's comment-author
+      # filter keys on the forge that actually shaped the payload (#468).
       # forge.sh returns 2 on a forge it has no adapter for, which fails the step
       # rather than leaving the variables empty: an empty ISSUE_LABELS is
       # indistinguishable from "this issue carries no labels", and every
