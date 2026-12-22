@@ -48,7 +48,7 @@
 #      and returns non-zero without the process ever taking the signal (a
 #      clean, no-write closed stdout still exits 0 either way)
 #   2  usage error
-#   3  missing dependency (with enrich_runtime=sdk also node or the runner's node_modules)
+#   3  missing dependency (enrich_runtime=cli also claude; sdk also node or the runner's node_modules)
 #   4  config invalid or unreadable, enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY,
 #      or an invalid host.conf billing value (#824)
 #   5  GH_TOKEN is not set (or empty) — launched without direnv, the .envrc is
@@ -186,6 +186,14 @@ require_sdk_runtime() {
   command -v node >/dev/null 2>&1 || die 'missing dependency: node (enrich_runtime=sdk)' 3
   [[ -d "$SDK_RUNNER_DIR/node_modules/@anthropic-ai/claude-agent-sdk" ]] \
     || die "missing dependency: run 'npm ci' in $SDK_RUNNER_DIR (enrich_runtime=sdk)" 3
+}
+
+# With the CLI wrapper, a `claude` the unit's PATH cannot see fails every
+# issue with exit 127 (#825). Refuse the run before any write instead.
+require_cli_runtime() {
+  [[ "$ENRICH_CMD" == "$CLI_ENRICH_CMD" ]] || return 0
+  command -v claude >/dev/null 2>&1 \
+    || die 'missing dependency: claude (enrich_runtime=cli) — a systemd --user unit needs ~/.local/bin on PATH (see docs/AUTOPILOT.md, "Setup")' 3
 }
 
 # The host's billing label and its opposite (#824), resolved once at startup
@@ -511,6 +519,7 @@ main() {
 
   resolve_enrich_cmd
   (( DRY_RUN )) || require_sdk_runtime
+  (( DRY_RUN )) || require_cli_runtime
   resolve_billing_labels
   (( DRY_RUN )) && log "billing label: ${BILLING_LABEL:-none}"
 

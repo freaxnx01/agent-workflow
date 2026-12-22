@@ -107,6 +107,10 @@ case "$out" in
   *"set -euo pipefail"*) fail "help stops at the header (no code leaked)" "help was: $out" ;;
   *) pass "help stops at the header (no code leaked)" ;;
 esac
+case "$out" in
+  *"enrich_runtime=cli also claude"*) pass "help lists claude under exit 3" ;;
+  *) fail "help lists claude under exit 3" "help was: $out" ;;
+esac
 
 section "the disable flag"
 
@@ -1091,6 +1095,30 @@ resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=sdk; re
 assert_eq "sdk resolves to the SDK wrapper" "$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh" "$resolved"
 resolved="$(ENRICH_CMD='' bash -c 'source "$1"; AUTOPILOT_ENRICH_RUNTIME=cli; resolve_enrich_cmd; printf %s "$ENRICH_CMD"' _ "$DRIVER")"
 assert_eq "cli resolves to the CLI wrapper" "$ROOT/scripts/lib/agent-cmd-enrich.sh" "$resolved"
+
+# require_cli_runtime (#825): with the CLI wrapper, a real run refuses up
+# front (exit 3) when `claude` is not on PATH — the systemd --user unit case.
+# tests/mocks/ holds a `claude` stub, so these call the function on the
+# sourced driver with PATH set *after* sourcing.
+# shellcheck disable=SC2016  # expanded by the inner bash
+rc=0; err="$(bash -c 'source "$1"; ENRICH_CMD="$CLI_ENRICH_CMD"; PATH=/nonexistent; require_cli_runtime' _ "$DRIVER" 2>&1)" || rc=$?
+assert_eq "cli runtime without claude on PATH exits 3" "3" "$rc"
+case "$err" in
+  *"missing dependency: claude"*) pass "the missing-claude error names claude" ;;
+  *) fail "the missing-claude error names claude" "stderr was: $err" ;;
+esac
+mkdir -p "$TMPDIR_T/only-claude"
+printf '#!/bin/sh\nexit 0\n' > "$TMPDIR_T/only-claude/claude"
+chmod +x "$TMPDIR_T/only-claude/claude"
+# shellcheck disable=SC2016
+rc=0; bash -c 'source "$1"; ENRICH_CMD="$CLI_ENRICH_CMD"; PATH="$2"; require_cli_runtime' _ "$DRIVER" "$TMPDIR_T/only-claude" >/dev/null 2>&1 || rc=$?
+assert_eq "cli runtime with claude on PATH passes" "0" "$rc"
+# shellcheck disable=SC2016
+rc=0; bash -c 'source "$1"; ENRICH_CMD="$SDK_ENRICH_CMD"; PATH=/nonexistent; require_cli_runtime' _ "$DRIVER" >/dev/null 2>&1 || rc=$?
+assert_eq "the sdk runtime does not need claude" "0" "$rc"
+# shellcheck disable=SC2016
+rc=0; bash -c 'source "$1"; ENRICH_CMD=/some/override; PATH=/nonexistent; require_cli_runtime' _ "$DRIVER" >/dev/null 2>&1 || rc=$?
+assert_eq "an ENRICH_CMD override does not need claude" "0" "$rc"
 
 section "the host's billing label rides on the dispatch (#824)"
 

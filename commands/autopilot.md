@@ -46,7 +46,8 @@ dispatch` takes them from there. Pass `--max <n>` and
 - `1` — a SIGPIPE after the run had already written something (a clean,
   no-write SIGPIPE still exits `0`)
 - `2` — usage error
-- `3` — a missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`)
+- `3` — a missing dependency (`gh`, `jq`, `git`, `flock`, `timeout`; `claude`
+  with `enrich_runtime=cli`)
 - `4` — the config or `host.conf` is invalid or unreadable
 - `5` — `GH_TOKEN` is not set. Start the session (or the driver) under
   `direnv exec` for the directory whose `.envrc` exports it; the driver never
