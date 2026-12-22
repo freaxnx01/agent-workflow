@@ -27,7 +27,7 @@
 - `#1` versus `#12`: removing `#1` must leave `#12` in place (Task 1 test).
 - An epic body edited in the web UI uses CRLF: untouched lines stay byte-identical (Task 1 test).
 - The body has another checklist, or a fenced example of `## Children`: neither is read or changed (Task 1 tests).
-- A failed Forgejo read (error JSON or empty output) must not be PATCHed back as an empty body (Task 2 contract test on the guard).
+- A failed Forgejo read (error JSON or empty output) must not be written back as an empty body (Task 2 contract test on the guard).
 - An epic opened by the repo owner must not enter the autopilot lane (Task 3 test).
 
 ---
