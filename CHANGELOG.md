@@ -5,6 +5,36 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.13.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.0) - 2026-12-22
+
+### Added
+
+- **ai-stats:** Break down by dispatch lane/source and enrichment source (#850)
+- **azdo:** Create missing tag definitions and retry the write once
+
+### Fixed
+
+- **skills:** Gpu-resources checks every GPU browser, not just the primary (#988)
+- **opencode:** Surface a main-model 402 from opencode's log (#168) (#875)
+- **security:** Drop non-collaborator comments from the agent prompt (#995)
+- **autopilot:** Exit 126/127 stops the run instead of escalating every issue (#825) (#994)
+- **review:** Forward the dispatched pr-number through fromJSON (#999)
+- **implement:** End the workflow-guard plan section at enrich-owned headings (#998)
+- **ci:** Bump the pinned OpenCode installer checksum after reviewing the upstream diff (#1011)
+
+### Documentation
+
+- **review:** Add spec and plan for #981
+- **review:** Use file-list bullets in the #981 plan
+- **pipeline:** Add spec for #984 pre-agent setup script
+- **pipeline:** Add plan for #984 pre-agent setup script
+- **pipeline:** Add spec for #985 re-draft agent-readied PR
+- **pipeline:** Add plan for #985 re-draft agent-readied PR
+- **ideas:** Capture self-building agent-workflow from @v2 (#996)
+- **ideas:** Add the blank lines markdownlint requires around the new entry (#997)
+- **autopilot:** Add spec and plan for #991 Azure DevOps lane
+- **pipeline:** Re-scope the #835 spec to the Claude token scrub and add its plan
+
 ## [2.12.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.12.0) - 2026-12-20
 
 ### Added
