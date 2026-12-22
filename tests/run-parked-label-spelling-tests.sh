@@ -44,7 +44,6 @@ fail() {
 ok() { local name="$1" detail="$2"; shift 2; if "$@"; then pass "$name"; else fail "$name" "$detail"; fi; }
 # no <name> <detail> <command...> — pass when the command fails
 no() { local name="$1" detail="$2"; shift 2; if "$@"; then fail "$name" "$detail"; else pass "$name"; fi; }
-has() { [[ "$1" == *"$2"* ]]; }
 
 # fail_closed — the stubs reject a call they do not recognise, but the extracted
 # command text runs without errexit, so that rejection would otherwise leave RC
@@ -226,6 +225,10 @@ json_numbers() {
 subst() { sed -e 's/<n>/42/g' -e 's/<reason>/waiting on vendor/g' -e 's/<milestone>/v1.2 · goal/g'; }
 # unscoped — the doc's own "omit the milestone flag" form of a scoped fence.
 unscoped() { sed -e '/-f ms=/d' -e '/--milestone "<resolved title>"/d'; }
+# wipstate — the Forgejo fences of /issues and /parked list stash the WIP issue
+# numbers in a fixed `/tmp/fj_wip.txt`; move it under $WORK so a run neither
+# clobbers a developer's own file nor races a second runner.
+wipstate() { sed -e "s|/tmp/fj_wip.txt|$WORK/fj_wip.txt|g"; }
 
 # gh_listing <name> <expected numbers> <extractor> <code> — a GitHub list fence.
 gh_listing() {
@@ -251,7 +254,7 @@ fj_listing() {
 gh_listing "/issues — GitHub" 1,4,5,8 json_numbers \
   "$(fence "$CMDS/issues.md" GitHub 2 | unscoped)"
 fj_listing "/issues — Forgejo" 1,4,5,8 \
-  "$(blocks "$CMDS/issues.md" Forgejo Approach)"
+  "$(blocks "$CMDS/issues.md" Forgejo Approach | wipstate)"
 gh_listing "/queue — GitHub" 1,4,5,8 json_numbers \
   "$(fence "$CMDS/queue.md" GitHub 1)"
 fj_listing "/queue — Forgejo" 1,4,5,8 \
@@ -270,7 +273,7 @@ fj_listing "/milestone triage — Forgejo" 1,4,5,8 \
 gh_listing "/parked list — GitHub" 2,3 numbers \
   "$(blocks "$CMDS/parked.md" GitHub list)"
 fj_listing "/parked list — Forgejo" 2,3 \
-  "$(blocks "$CMDS/parked.md" Forgejo list 1)"
+  "$(blocks "$CMDS/parked.md" Forgejo list 1 | wipstate)"
 gh_listing "/roadmap list — GitHub" 6,7 numbers \
   "$(blocks "$CMDS/roadmap.md" GitHub list)"
 fj_listing "/roadmap list — Forgejo" 6,7 \

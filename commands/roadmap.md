@@ -85,6 +85,14 @@ Reading the names first is what makes this work on a repo that spells the label
 `🗺️ roadmap` (#579): the removal is whatever the issue actually carries. Quote
 `"$name"` — an unquoted emoji label word-splits and the removal silently misses.
 
+Report from the step-2 read-back. If any roadmap label is still present, say the
+removal failed and stop — do not offer routing. An empty `names` is not proof
+that the issue carried no roadmap label: the name read runs in a process
+substitution, so its exit status is lost and a failed `gh issue view` (expired
+token, network, rate limit) also yields zero names. The read-back is what tells
+the two apart — no roadmap label in it means the issue carried none, one still
+in it means the read failed.
+
 If milestone assignment fails (including unknown milestone), print open milestones
 and stop. No fuzzy matching, no silent creation:
 
@@ -256,6 +264,12 @@ print(i["number"], ",".join([l["name"] for l in i.get("labels") or []]), sep="\t
 
 Same rule as the GitHub section: read the names first, remove what the issue
 actually carries, and quote `"$name"` so an emoji label stays one argument (#579).
+
+Report from the step-2 read-back, with the same rule: if any roadmap label is
+still present, say the removal failed and stop. An empty `names` can equally be
+a failed `tea api` read — the process substitution hides its exit status — so
+let the read-back decide: no roadmap label in it means the issue carried none,
+one still in it means the read failed.
 
 If milestone assignment fails or read-back still shows no milestone, stop and do not
 remove the label. `tea milestones issues add` replaces the milestone, so the

@@ -80,7 +80,7 @@ runs and reports.
   `scripts/autopilot.sh:403` (`issue_label_state … 'parked'`). Of these,
   `autopilot-candidates.sh` matters most: a `🧊 parked` issue that also carries
   `needs-enrichment` is an autopilot candidate. `scripts/issue-intake.sh:53`
-  already lists both spellings. Follow-up issue recommended.
+  already lists both spellings. Tracked as #1014.
 - **Prose-only gates** read by an agent, not by code: `commands/gh/implement.md`,
   `commands/gh/assign.md`, `commands/route.md`, `commands/enrich.md`.
 - Case-insensitive matching (`Parked`) — no repo is known to use it.
