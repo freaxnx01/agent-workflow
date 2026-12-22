@@ -789,6 +789,10 @@ additions are the optional `NTFY_TOKEN` secret and the
 - **cheatsheet:** Collapse a double blank line (MD012)
 - **changelog:** Fold the #319 entry into the existing Fixed section
 
+<!-- The stranded second [Unreleased] block (#661): hand entries belong under
+     the top-level one, and this is the one `just release` keeps re-stranding.
+     Drop this comment with the block when #661 folds it. -->
+<!-- markdownlint-disable-next-line MD024 -->
 ## [Unreleased]
 
 ### Deprecated
