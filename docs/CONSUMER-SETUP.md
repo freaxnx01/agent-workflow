@@ -486,7 +486,8 @@ jobs:
       PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
       PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
     with:
-      pr-number: ${{ inputs.pr-number }}
+      # A CLI/API dispatch delivers the number as a string; agent-review.yml's input is type: number (#851).
+      pr-number: ${{ fromJSON(inputs.pr-number) }}
       runner-labels: '["ubuntu-latest"]'
       pipeline-ref: v2
       ai-review-human-merge: true
@@ -498,6 +499,7 @@ Mirror the lane inputs (`ai-review-human-merge` / `ai-review-ai-merge`), `runner
 gh workflow run agent-review.yml -f pr-number=N
 ```
 
+- **In agent-workflow itself** the stub is `review.yml` — `gh workflow run review.yml -f pr-number=N`. `agent-review.yml` is `workflow_call` only, so dispatching it directly returns 422.
 - **What it refuses:** fork PRs, closed or non-draft (ready) PRs, authors outside the allowlist, and PRs that do not close exactly one issue. A refusal is an `::error::` annotation on a green run, not a red one.
 - **The PR must be a draft:** an already-promoted (ready) PR is refused as "not a draft". Convert it back first (`gh pr ready N --undo`), then dispatch.
 - **Repeat dispatches are free:** a second dispatch for a head that already carries a usable review posts nothing and re-runs nothing; the run ends green with a `::notice::` and a step-summary line saying so. To get a new review, push a commit to the PR; otherwise promote or merge it by hand.
