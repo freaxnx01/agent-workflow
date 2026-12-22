@@ -586,6 +586,11 @@ Claude-path labels (`model:opus` / `model:sonnet` / `model:haiku` / `model:fable
 
 - The secret is declared `required: false` at the workflow boundary; consumers that never set `agent: opencode` don't need to provide it.
 - Inside the runner, the OpenCode step (added in #10) reads it via `${{ secrets.OPENROUTER_API_KEY }}`. The value is never logged: `set +x` is applied around any line that interpolates it, and the GitHub Actions runtime auto-masks secret values in log output by default.
+- **Only on the owner's personal-account repos.** opencode's shell tool can read
+  `OPENROUTER_API_KEY`: the Claude subprocess scrub (#835) does not cover it, and
+  isolating it is tracked in
+  [#1007](https://github.com/freaxnx01/agent-workflow/issues/1007). The key is a personal key, so repos of any other
+  account must never be given `OPENROUTER_API_KEY` and must run `agent: claude`.
 
 > **Troubleshooting — `ProviderModelNotFoundError` / "Model not found: openrouter/…".**
 > This is almost always a **missing `OPENROUTER_API_KEY`**, not a bad model id.
