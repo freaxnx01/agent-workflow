@@ -88,6 +88,39 @@ assert_eq "a file line without backticks is read whole" "1" \
   "$(printf '%s\n' '- Create: scripts/plain.sh' | plan_file_count)"
 assert_eq "an empty plan has 0 files" "0" "$(plan_file_count < /dev/null)"
 
+# files_in <want> <label> <line>... — the plan made of these lines counts <want> files.
+files_in() {
+  local want="$1" label="$2"
+  shift 2
+  assert_eq "$label" "$want" "$(printf '%s\n' "$@" | plan_file_count)"
+}
+
+files_in 3 "bare bullets under a Files line count" \
+  '**Files:**' '- `a/one.sh`' '- `a/two.sh:3-9` (new)' '- a/three.sh'
+files_in 2 "a blank line between the Files line and its list is fine" \
+  '**Files:**' '' '- `a/one.sh`' '- `a/two.sh`'
+files_in 2 "backticked paths on the Files line count, other tokens do not" \
+  '**Files:** `a/one.sh` (`some_function`), `two.md`'
+files_in 1 "a Files label with a parenthetical counts" '**Files (per concept):** `a/one.sh`'
+files_in 0 "a none line that mentions a path counts 0" '**Files:** none (see `a/one.sh`)'
+files_in 1 "the block ends at a blank line after the list" \
+  '**Files:**' '- `a/one.sh`' '' '- `not/listed.sh`'
+files_in 1 "the block ends at a heading" \
+  '**Files:**' '- `a/one.sh`' "$h Notes" '- `not/listed.sh`'
+files_in 1 "the block ends at a checkbox step" \
+  '**Files:**' '- `a/one.sh`' '- [ ] `not/listed.sh`' '- `not/either.sh`'
+files_in 1 "steps after a one-line Files entry do not count" \
+  '**Files:** `a/one.sh`' '' '- [ ] **Step 1:** run `tests/x.sh`' '- `not/listed.sh`'
+files_in 2 "read-only and prose bullets are skipped without ending the block" \
+  '**Files:**' '- `a/one.sh`' '- Read: `r/no.sh`' '- **Do not modify:** `n/no.sh`' \
+  '- source `lib/no.sh` first' '- `a/two.sh`'
+files_in 1 "a write verb with a parenthetical counts inside the block" \
+  '**Files:**' '- Modify (docs only): `a/one.md`'
+files_in 1 "the same path in a Files list and on a Modify line counts once" \
+  '**Files:** `a/one.sh`' '' '- Modify: `a/one.sh:10`'
+files_in 1 "a Files block inside a fence does not count" \
+  '**Files:** `a/one.sh`' '```markdown' '**Files:**' '- `b/two.sh`' '```'
+
 section "plan_size_for"
 
 assert_eq "2 tasks, 5 files → s" "s" "$(plan_size_for 2 5)"
@@ -125,6 +158,14 @@ for spec in "1 3 s" "4 10 m" "9 4 l" "2 31 l"; do
   got="$(plan_size_for "$(plan_task_count < "$WORK/plan.md")" "$(plan_file_count < "$WORK/plan.md")")"
   assert_eq "plan with $t tasks and $f files → $want" "$want" "$got"
 done
+
+{
+  printf '%s Task 1: a\n\n**Files:**\n' "$h"
+  for (( i = 1; i <= 30; i++ )); do printf -- '- `scripts/f%d.sh`\n' "$i"; done
+  printf '\n%s Task 2: b\n\n**Files:** none (verification only)\n' "$h"
+} > "$WORK/plan.md"
+assert_eq "2 tasks with 30 paths under a Files line → l" "l" \
+  "$(plan_size_for "$(plan_task_count < "$WORK/plan.md")" "$(plan_file_count < "$WORK/plan.md")")"
 
 section "label colours and descriptions"
 
