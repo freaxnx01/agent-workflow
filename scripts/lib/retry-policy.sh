@@ -61,9 +61,11 @@ retry_policy() {
       # fresh one-hour token, so the same work gets a clean run. Once, on the
       # task_failure budget — a run that needs more than the token's lifetime
       # hits the same wall on the second pass, and #974 Part B is the real fix.
-      # Attempt 2 also escalates the agent (classify-agent.sh), as it does for
-      # every retrying class; the model was not the problem here, but a
-      # per-class carve-out is not worth the second table.
+      # On the GitHub path the retry does not escalate the agent:
+      # check-attempt-cap.sh books a token_expired report as a non-start, so
+      # classify-agent.sh sees the same attempt number as before the expiry. The
+      # <attempt> argument here is the redispatch counter, which does go up; that
+      # is why a second expiry stops.
       if (( attempt < max_task + 1 )); then
         decision=retry
         delay=10
