@@ -147,11 +147,12 @@ assert_contains "$p" "authentication error" "github prompt names the auth-failur
 assert_contains "$p" "do NOT look for other credentials" "github prompt forbids the credential hunt"
 assert_contains "$p" "name the failed command" "github prompt asks for the error in the closing message"
 
-# Only pushed commits survive: verify-or-recover-pr.sh salvages an UNCOMMITTED
-# worktree, so work the agent committed locally and could not push dies with the
-# runner. The prompt must not promise otherwise at the one moment that promise
-# is wrong.
-assert_contains "$p" "Commits you already pushed are kept" "github prompt qualifies what survives"
+# #1026: after the agent the pipeline mints a fresh token and pushes the
+# commits the agent could not push (push-agent-commits.sh), so a token expiry
+# no longer ends the work: the agent keeps committing locally and stops pushing.
+assert_contains "$p" "keep working and commit each finished task locally" "github prompt keeps the agent committing"
+assert_contains "$p" "the pipeline pushes your commits" "github prompt says the pipeline pushes"
+assert_not_contains "$p" "discarded with the runner" "github prompt no longer says local commits are lost"
 assert_not_contains "$p" "Your commits are kept" "github prompt does not promise unpushed commits survive"
 
 # The stop is clean, and a clean run reads as a success everywhere downstream

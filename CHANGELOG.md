@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PIPELINE-TOKEN-EXPIRED` marker in a code fence or ends it with `.` or `,`.
   Before, such a run counted as a success and its unfinished draft went to
   review (#1023).
+- **pipeline:** an agent run longer than the one-hour App token no longer loses
+  work: after the agent, the pipeline mints a fresh token, pushes the agent's
+  unpushed commits and opens or updates the draft PR with it (#1026).
 
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 
