@@ -115,13 +115,23 @@ else:
 # a revision that forwarded the empty string would 422 every default mint.
 VERIFIED_APP_TOKEN_SHA = "fee1f7d63c2ff003460e3d139729b119787bc349"
 WANT_MINTS = {
-    "implement": {
+    # Keyed by (job, step id): the implement job holds two mints (#1026), and a
+    # lookup that took the first mint in a job would never look at the second.
+    ("implement", "app_token"): {
         "permission-contents": "write",
         "permission-pull-requests": "write",
         "permission-issues": "write",
         "permission-workflows": "${{ inputs.app-token-workflows-write && 'write' || '' }}",
     },
-    "implement_gate": {
+    # #1026: minted after the agent, read by the push and verify steps only. No
+    # issues: write — they push and open a draft PR, and forge_pr_create_draft
+    # adds no labels.
+    ("implement", "post_agent_token"): {
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+        "permission-workflows": "${{ inputs.app-token-workflows-write && 'write' || '' }}",
+    },
+    ("implement_gate", "app_token"): {
         "permission-contents": "read",
         "permission-issues": "write",
         "permission-pull-requests": "read",
@@ -129,31 +139,82 @@ WANT_MINTS = {
         "permission-statuses": "read",
     },
 }
-for job_name, want in WANT_MINTS.items():
+def is_mint(step): return "create-github-app-token" in (step.get("uses") or "")
+for (job_name, step_id), want in WANT_MINTS.items():
+    label = f"{job_name}/{step_id}"
     steps = jobs[job_name].get("steps") or []
-    mint = next((s for s in steps if "create-github-app-token" in (s.get("uses") or "")), None)
+    mint = next((s for s in steps if is_mint(s) and s.get("id") == step_id), None)
     if mint is None:
-        problems.append(f"{job_name}: no create-github-app-token step (#592 F8)")
+        problems.append(f"{label}: no create-github-app-token step (#592 F8)")
         continue
     got = {key: str(value).strip() for key, value in (mint.get("with") or {}).items()
            if key.startswith("permission-")}
     if not got:
-        problems.append(f"{job_name}: mint is unscoped (#592 F8)")
+        problems.append(f"{label}: mint is unscoped (#592 F8)")
     elif got != want:
-        problems.append(f"{job_name}: mint scope is {got}, want {want} (#592 F8)")
+        problems.append(f"{label}: mint scope is {got}, want {want} (#592 F8)")
     # A scoped mint 422s on a permission the installation does not hold, so it
     # must never be fatal: in implement_gate that would end the run with no
     # verdict and no report, which is the #597 class. Readers fall back to
     # `github.token`.
     if mint.get("continue-on-error") is not True:
-        problems.append(f"{job_name}: mint must be continue-on-error — a 422 from a "
+        problems.append(f"{label}: mint must be continue-on-error — a 422 from a "
                         "permission the installation lacks would otherwise kill the job (#592)")
     if VERIFIED_APP_TOKEN_SHA not in (mint.get("uses") or ""):
-        problems.append(f"{job_name}: mint pins {mint.get('uses')!r}, not the verified "
+        problems.append(f"{label}: mint pins {mint.get('uses')!r}, not the verified "
                         f"{VERIFIED_APP_TOKEN_SHA}. `permission-workflows: ''` relies on the "
                         "action skipping empty permission-* inputs — re-read "
                         "lib/get-permissions-from-inputs.js in the new revision, then update "
                         "VERIFIED_APP_TOKEN_SHA in this file (#592 F8)")
+# A mint nobody listed would escape every check above.
+for job_name in sorted({job for job, _ in WANT_MINTS}):
+    for s in jobs[job_name].get("steps") or []:
+        if is_mint(s) and (job_name, s.get("id")) not in WANT_MINTS:
+            problems.append(f"{job_name}: unlisted mint {s.get('id')!r} (#592 F8)")
+
+# #1026: the fresh token is minted strictly after the last agent step, and only
+# the post-agent push and verify steps read it. An agent step that saw it would
+# hold a credential that outlives its own. AGENT matches neither the Agent SDK
+# runner nor the stub, so the agent steps are also named by id here: the order
+# check must not pass only because OpenCode happens to sit last in the file.
+import json
+IMPL_AGENT_IDS = {"claude_run", "claude_sdk_run", "opencode_run", "stub_run"}
+POST_TOKEN_READERS = {"push_commits", "verify_pr"}
+def is_impl_agent(step):
+    return (step.get("id") in IMPL_AGENT_IDS or "run-agent-sdk.mjs" in text(step)
+            or any(m in text(step) for m in AGENT))
+impl_job = jobs["implement"]
+missing_ids = IMPL_AGENT_IDS - {s.get("id") for s in impl_steps}
+if missing_ids:
+    problems.append(f"implement: agent step ids {sorted(missing_ids)} not found, "
+                    "update IMPL_AGENT_IDS (#1026)")
+last_agent_at = max((i for i, s in enumerate(impl_steps) if is_impl_agent(s)), default=None)
+post_at = next((i for i, s in enumerate(impl_steps) if s.get("id") == "post_agent_token"), None)
+if post_at is not None and last_agent_at is not None and post_at < last_agent_at:
+    problems.append("implement: post_agent_token is minted before the agent step "
+                    f"'{impl_steps[last_agent_at].get('name')}' (#1026)")
+for i, s in enumerate(impl_steps):
+    rest = {k: v for k, v in s.items() if k != "id"}
+    if "post_agent_token" not in json.dumps(rest):
+        continue
+    if s.get("id") not in POST_TOKEN_READERS:
+        problems.append(f"implement: '{s.get('name')}' mentions post_agent_token; only "
+                        f"{sorted(POST_TOKEN_READERS)} may read it (#1026)")
+    elif post_at is None or i < post_at:
+        problems.append(f"implement: '{s.get('name')}' reads post_agent_token before it is minted (#1026)")
+for key in ("env", "outputs"):
+    if "post_agent_token" in json.dumps(impl_job.get(key) or {}):
+        problems.append(f"implement: job-level {key} mentions post_agent_token (#1026)")
+# The App private key reaches the agent's job only as a mint's `private-key`.
+for s in impl_steps:
+    rest = dict(s)
+    if is_mint(s):
+        rest["with"] = {k: v for k, v in (s.get("with") or {}).items() if k != "private-key"}
+    if "PIPELINE_APP_PRIVATE_KEY" in json.dumps(rest):
+        problems.append(f"implement: '{s.get('name')}' exposes PIPELINE_APP_PRIVATE_KEY "
+                        "outside a mint's private-key (#592 F8, #1026)")
+if "PIPELINE_APP_PRIVATE_KEY" in json.dumps({k: impl_job.get(k) for k in ("env", "outputs")}):
+    problems.append("implement: job-level env/outputs expose PIPELINE_APP_PRIVATE_KEY (#592 F8, #1026)")
 print("\n".join(problems))
 PY
 }
@@ -237,6 +298,82 @@ for mutator in mutate_drop_runner_check mutate_unscope_gate_mint \
     fail "$mutator is caught by the guard" "the mutated workflow passed the check"
   else
     pass "$mutator is caught by the guard"
+  fi
+done
+
+# ─── #1026: the post-agent mint ──────────────────────────────────────────────
+# yaml_edit <path> <python> — runs <python> with `wf`, `steps` (the implement
+# job's) and `step(id)` bound, then re-serializes the YAML. That drops the
+# comments; the guard reads structure only.
+yaml_edit() {
+  python3 - "$1" "$2" <<'EDIT'
+import sys, copy, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+steps = wf["jobs"]["implement"]["steps"]
+def step(step_id): return next(s for s in steps if s.get("id") == step_id)
+exec(sys.argv[2])
+yaml.safe_dump(wf, open(sys.argv[1], "w"))
+EDIT
+}
+# move_post_mint_before <path> <step id>
+move_post_mint_before() {
+  yaml_edit "$1" "m = step('post_agent_token'); steps.remove(m); steps.insert(steps.index(step('$2')), m)"
+}
+# shellcheck disable=SC2016  # the ${{ }} below are workflow expressions, not shell
+{
+mutate_post_mint_issues() { yaml_edit "$1" 'step("post_agent_token")["with"]["permission-issues"] = "write"'; }
+mutate_post_mint_fatal() { yaml_edit "$1" 'del step("post_agent_token")["continue-on-error"]'; }
+mutate_post_mint_before_agent() { move_post_mint_before "$1" claude_run; }
+mutate_post_mint_before_sdk() { move_post_mint_before "$1" claude_sdk_run; }
+# Still after every step AGENT matches, but before the stub: the order check
+# must not rest on OpenCode sitting last.
+mutate_post_mint_before_stub() { move_post_mint_before "$1" stub_run; }
+mutate_agent_reads_post_token() {
+  yaml_edit "$1" 'step("claude_run")["env"]["GIT_PUSH_TOKEN"] = "${{ steps.post_agent_token.outputs.token }}"'
+}
+mutate_sdk_reads_post_token() {
+  yaml_edit "$1" 'step("claude_sdk_run")["env"]["GH_TOKEN"] = "${{ steps.post_agent_token.outputs.token || github.token }}"'
+}
+mutate_agent_if_reads_post_token() {
+  yaml_edit "$1" 'step("opencode_run")["if"] += " && steps.post_agent_token.outcome != \"x\""'
+}
+mutate_job_env_post_token() {
+  yaml_edit "$1" 'wf["jobs"]["implement"].setdefault("env", {})["FRESH"] = "${{ steps.post_agent_token.outputs.token }}"'
+}
+mutate_agent_gets_private_key() {
+  yaml_edit "$1" 'step("claude_sdk_run")["env"]["APP_KEY"] = "${{ secrets.PIPELINE_APP_PRIVATE_KEY }}"'
+}
+mutate_unlisted_mint() {
+  yaml_edit "$1" 'm = copy.deepcopy(step("post_agent_token")); m["id"] = "extra_token"; steps.insert(steps.index(step("verify_pr")), m)'
+}
+mutate_drop_post_mint() { yaml_edit "$1" 'steps.remove(step("post_agent_token"))'; }
+}
+
+# Each #1026 mutator must be caught for its own reason, not because the
+# re-serialized copy broke some other check or the guard crashed.
+POST_MINT_MUTATORS=(
+  "mutate_post_mint_issues|implement/post_agent_token: mint scope is"
+  "mutate_post_mint_fatal|implement/post_agent_token: mint must be continue-on-error"
+  "mutate_post_mint_before_agent|post_agent_token is minted before the agent step"
+  "mutate_post_mint_before_sdk|post_agent_token is minted before the agent step"
+  "mutate_post_mint_before_stub|post_agent_token is minted before the agent step 'Stub Claude run"
+  "mutate_agent_reads_post_token|'Run Claude Code' mentions post_agent_token"
+  "mutate_sdk_reads_post_token|'Run Claude Agent SDK' mentions post_agent_token"
+  "mutate_agent_if_reads_post_token|'Run OpenCode' mentions post_agent_token"
+  "mutate_job_env_post_token|job-level env mentions post_agent_token"
+  "mutate_agent_gets_private_key|'Run Claude Agent SDK' exposes PIPELINE_APP_PRIVATE_KEY"
+  "mutate_unlisted_mint|unlisted mint 'extra_token'"
+  "mutate_drop_post_mint|implement/post_agent_token: no create-github-app-token step"
+)
+for entry in "${POST_MINT_MUTATORS[@]}"; do
+  mutator="${entry%%|*}"; want="${entry#*|}"
+  cp "$WF" "$T/mutated.yml"
+  "$mutator" "$T/mutated.yml"
+  out="$(check_workflow "$T/mutated.yml" 2>&1 || true)"
+  if [[ "$out" == *"$want"* ]]; then
+    pass "$mutator is caught by the guard"
+  else
+    fail "$mutator is caught by the guard" "want a problem containing: $want | got: ${out:-<clean>}"
   fi
 done
 

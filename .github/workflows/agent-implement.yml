@@ -1245,6 +1245,43 @@ jobs:
           echo "result-file=$out" >> "$GITHUB_OUTPUT"
           echo "execution-file=$EXECUTION_FILE" >> "$GITHUB_OUTPUT"
 
+      - name: Mint a fresh App token for the post-agent steps
+        # #1026: the token from "Mint pipeline App token" lives one hour, and an
+        # agent step may run longer (claude-timeout-minutes allows 100 min). By
+        # now it may have expired, so the push and verify steps below get a
+        # fresh one. It is minted here, strictly after the last agent step, and
+        # no agent step may read it (#592 F8): the agent gets no credential it
+        # did not hold before. tests/run-agent-isolation-tests.sh enforces both.
+        # Gated on agent_reached, not on a result file: an agent that hit its
+        # wall-clock timeout leaves none, and its commits still need a push.
+        id: post_agent_token
+        if: ${{ always() && env.PIPELINE_APP_ID != '' && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run }}
+        # Same rule as the first mint: a 422 must not end the job. Readers fall
+        # back to the first App token, then github.token.
+        continue-on-error: true
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ secrets.PIPELINE_APP_ID }}
+          private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+          # Push and open a draft PR, nothing more: no issues: write
+          # (forge_pr_create_draft adds no labels), never actions.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: ${{ inputs.app-token-workflows-write && 'write' || '' }}
+
+      - name: Push the agent's unpushed commits
+        # #1026: commits the agent made after its token expired. Runs before
+        # "Verify or recover PR" and whatever that script decides, so they reach
+        # an existing draft PR's branch, and a branch never pushed is created.
+        # Never forced, never the default branch or a detached HEAD; auth is a
+        # per-process override, .git/config is not written.
+        id: push_commits
+        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GIT_PUSH_TOKEN: ${{ steps.post_agent_token.outputs.token }}
+        run: bash .claude-pipeline/scripts/push-agent-commits.sh
+
       - name: Export result for the gate
         # #535 / ADR-020: everything from here on is evidence. implement_gate
         # makes every decision from these outputs on its own runner.
@@ -1263,7 +1300,10 @@ jobs:
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           IS_ERROR: ${{ steps.export_result.outputs.is-error }}
-          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          # #1026: the fresh token first, as the first one may have expired. A
+          # failed fresh mint degrades to the first App token, then github.token.
+          GH_TOKEN: ${{ steps.post_agent_token.outputs.token || steps.app_token.outputs.token || github.token }}
+          GIT_PUSH_TOKEN: ${{ steps.post_agent_token.outputs.token }}
           # #478: without it find-pipeline-pr.sh only accepts github-actions[bot],
           # misses an App-authored PR, and pr-number comes back empty.
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}

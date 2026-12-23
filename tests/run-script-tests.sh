@@ -4722,6 +4722,32 @@ verify_pr_block="$(awk '/^        id: verify_pr$/{on=1} on&&/^      - name: /{on
 assert_contains "$verify_pr_block" 'AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}' \
   "verify_pr step passes pipeline-author-allowlist (#478)"
 
+# #1026: verify runs past the first token's one-hour life, so it takes the
+# fresh token for git and prefers it for gh. A failed fresh mint falls back to
+# the first App token, then github.token.
+# shellcheck disable=SC2016  # literal GitHub Actions expressions, not shell
+assert_contains "$verify_pr_block" 'GIT_PUSH_TOKEN: ${{ steps.post_agent_token.outputs.token }}' \
+  "verify_pr step passes the fresh token to git (#1026)"
+# shellcheck disable=SC2016
+assert_contains "$verify_pr_block" 'GH_TOKEN: ${{ steps.post_agent_token.outputs.token || steps.app_token.outputs.token || github.token }}' \
+  "verify_pr step prefers the fresh token for gh (#1026)"
+# The push step runs before verify, whatever verify then decides, and its if:
+# does not read the result file: a wall-clock timeout leaves none, and its
+# commits must still be pushed.
+push_commits_block="$(awk '/^        id: push_commits$/{on=1} on&&/^      - name: /{on=0} on' "$ROOT/.github/workflows/agent-implement.yml")"
+assert_contains "$push_commits_block" 'push-agent-commits.sh' "push_commits step runs push-agent-commits.sh (#1026)"
+push_line="$(grep -n '^        id: push_commits$' "$ROOT/.github/workflows/agent-implement.yml" | cut -d: -f1 || true)"
+verify_line="$(grep -n '^        id: verify_pr$' "$ROOT/.github/workflows/agent-implement.yml" | cut -d: -f1 || true)"
+if [[ -n "$push_line" && -n "$verify_line" ]] && (( push_line < verify_line )); then
+  pass "push_commits sits before verify_pr (#1026)"
+else
+  fail "push_commits sits before verify_pr (#1026)" "push_commits at ${push_line:-none}, verify_pr at ${verify_line:-none}"
+fi
+push_if="$(grep '^        if:' <<<"$push_commits_block" || true)"
+assert_contains "$push_if" "steps.agent_reached.outputs.reached == 'true'" "push_commits is gated on agent_reached (#1026)"
+assert_contains "$push_if" "always()" "push_commits runs after a failed or timed-out agent step (#1026)"
+assert_not_contains "$push_if" 'result-file' "push_commits does not depend on the result file (#1026)"
+
 # #1026: git in verify runs with the fresh token. A stub git first on PATH logs
 # the GIT_CONFIG_COUNT it was started with and fails; it never execs the real
 # git, so no case reaches a network remote. BRANCH_REMOTE_EXISTS is unset so
@@ -5827,7 +5853,9 @@ assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secre
   "all five jobs declare PIPELINE_APP_ID at job level"
 
 # self-fix pushes; it must not be handed the ambient token.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'GH_TOKEN: ..{ steps.app_token' || true)" "17" \
+# #1026: verify_pr's GH_TOKEN now starts with the post-agent mint and falls
+# back to app_token, so it is counted by either first token.
+assert_equals "$(printf '%s' "$wf430_exec" | grep -cE 'GH_TOKEN: ..\{ steps\.(app_token|post_agent_token)' || true)" "17" \
   "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge (#482, #535, #752, #1554)"
 
 section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
