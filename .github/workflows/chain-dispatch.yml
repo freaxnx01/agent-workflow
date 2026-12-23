@@ -127,8 +127,9 @@ on:
 permissions:
   contents: read
 
+# Stub runs pass fixed numbers, so their group also carries the ref (#1028).
 concurrency:
-  group: chain-dispatch-${{ github.repository }}-${{ inputs.closed-pr-number }}
+  group: chain-dispatch-${{ github.repository }}-${{ inputs.closed-pr-number }}${{ inputs.stub-mode && format('-{0}', github.ref) || '' }}
   cancel-in-progress: false
 
 jobs:
