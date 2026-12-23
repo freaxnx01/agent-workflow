@@ -20,8 +20,13 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
   whatever `PW_CDP_ENDPOINT*` variables direnv exports, so a new host shows up by itself.
 - **Linux CI runners** (label `gpu-browser`, plus one per host): `gpu-cirrus` (Vega 11),
   `gpu-odroid` (Intel UHD), `gpu-futro` (UHD 600). Always on.
-- **Windows CI runners** (label `gpu-windows`): `gpu-desktop-1..3` on the maintainer's
-  desktop (RX 7700 XT). Online only while that PC is on.
+- **Windows CI runners** (label `gpu-windows`): `gpu-desktop-1..N` (N set at install,
+  max 4) on the maintainer's desktop (RX 7700 XT), one service each. Online only while
+  that PC is on. Each job starts its own Chromium on debug port `9222 + i`, so between
+  jobs no Chromium is expected.
+- **SSH to that desktop (optional):** if `~/.ssh/config` has a `Host enterprise` entry,
+  the session can read the PC directly (admin PowerShell 7, key-only). Without the entry,
+  the Windows rows come from the GitHub API alone; say so, don't ask for access.
 
 ## Guardrails
 
@@ -65,6 +70,47 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
    whose browser jobs were all skipped or cancelled tells nothing about the GPU pool:
    step back to the newest run where GPU runners took jobs, and say which run you used.
 
+4. **Windows desktop over SSH** (only if `ssh -G enterprise` resolves to a configured
+   host: `grep -q '^Host enterprise' ~/.ssh/config`). Read-only. Multi-line scripts must
+   go as `-EncodedCommand` (piping a script into `pwsh -Command -` stops after the first
+   multi-line pipeline, and nested quotes break through ssh):
+
+   ```bash
+   cat > "$tmp/probe.ps1" <<'EOF'
+   $ErrorActionPreference = 'SilentlyContinue'
+   "--- services"
+   Get-Service actions.runner.* | ForEach-Object { "{0} {1} {2}" -f ($_.Name -replace '^actions\.runner\.[^.]+\.', ''), $_.Status, $_.StartType }
+   "--- chrome"
+   Get-CimInstance Win32_Process -Filter "Name = 'chrome.exe' OR Name = 'chrome-headless-shell.exe'" |
+     Where-Object { $_.CommandLine -match '--remote-debugging-port=(\d+)' } |
+     ForEach-Object {
+       $port = [regex]::Match($_.CommandLine, '--remote-debugging-port=(\d+)').Groups[1].Value
+       $v = try { (Invoke-RestMethod -TimeoutSec 3 "http://127.0.0.1:$port/json/version").Browser } catch { 'no answer' }
+       "{0} port {1} pid {2} {3}" -f $_.Name, $port, $_.ProcessId, $v
+     }
+   "--- gpu"
+   Get-CimInstance Win32_VideoController | ForEach-Object { "{0} driver {1}" -f $_.Name, $_.DriverVersion }
+   "--- mem"
+   $os = Get-CimInstance Win32_OperatingSystem
+   "free {0:N1} / {1:N1} GB" -f ($os.FreePhysicalMemory / 1MB), ($os.TotalVisibleMemorySize / 1MB)
+   "--- disk"
+   "C: free {0:N0} GB" -f ((Get-PSDrive C).Free / 1GB)
+   "--- uptime"
+   ((Get-Date) - $os.LastBootUpTime).ToString('d\.hh\:mm')
+   EOF
+   enc=$(iconv -f utf-8 -t utf-16le "$tmp/probe.ps1" | base64 -w0)
+   ssh -o BatchMode=yes -o ConnectTimeout=5 enterprise "pwsh -NoProfile -NonInteractive -EncodedCommand $enc"
+   ```
+
+   Per instance: service state and start type (`Stopped` on all = paused with
+   `install-runner.ps1 -Pause`, e.g. while gaming). Per running Chromium: binary
+   (`chrome-headless-shell.exe` is the one that can screenshot WebGPU from a service),
+   port (which instance: port − 9222) and version; a Chromium on a port while that
+   runner is idle is a leftover the pre-job hook should have killed: flag it. Plus GPU
+   and driver, free RAM (a Chromium peaks at 2–4.5 GB, so under ~5 GB free with jobs
+   running explains timeouts), free disk and uptime. SSH unreachable while the GitHub
+   API says online is worth a flag (sshd stopped or firewall), not an error.
+
 ## Output
 
 One table, a row per resource, then at most three lines of flags:
@@ -74,6 +120,8 @@ One table, a row per resource, then at most three lines of flags:
 | GPU browser `PW_CDP_ENDPOINT` | local CDP (primary) | up / unreachable | Chrome version, renderer (GPU or SOFTWARE), WebGPU: not checked |
 | GPU browser `PW_CDP_ENDPOINT_FUTRO` | local CDP (fallback 1) | up / unreachable | same |
 | gpu-cirrus-... | Linux runner | online, idle | labels |
+| gpu-desktop-1 | Windows runner | online, idle; service Running | Chromium: none / headless-shell :9223, version |
+| Windows desktop | host (SSH) | reachable / not configured | GPU + driver, RAM free, disk free, uptime |
 | last Tests run | nightly / PR | success / failure | date (Zurich), jobs per runner |
 
 ## Optional: OOM kills of the GPU browser (only when the user asks)
