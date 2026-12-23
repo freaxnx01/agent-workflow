@@ -118,6 +118,42 @@ for line in \
   assert_eq "prose '$line' → subtype untouched" "success" "$(jq -r .subtype "$T/neg.json")"
 done
 
+section "a leading fence line is skipped and . or , may follow the marker"
+# shellcheck disable=SC2016  # backticks are markdown, not a command substitution
+for text in \
+  $'```\nPIPELINE-TOKEN-EXPIRED\n```\ngit push failed: HTTP 401' \
+  $'```text\n\nPIPELINE-TOKEN-EXPIRED\n```' \
+  $'~~~\nPIPELINE-TOKEN-EXPIRED\n~~~' \
+  '```PIPELINE-TOKEN-EXPIRED```' \
+  $'```PIPELINE-TOKEN-EXPIRED\ngit push failed' \
+  'PIPELINE-TOKEN-EXPIRED.' \
+  'PIPELINE-TOKEN-EXPIRED, git push failed: HTTP 401' \
+  '**PIPELINE-TOKEN-EXPIRED.** git push failed: HTTP 401'; do
+  clean_result "$T/fence.json" "$text"
+  out="$(detect "$T/fence.json")"
+  assert_eq "$(printf '%q' "$text") → token-expired=true" "true" "$(field "$out" token-expired)"
+done
+
+# Decided in #1023: accepted. It has the syntax of a real stop, and a false match
+# costs one retry while a miss sends unfinished work to review.
+# shellcheck disable=SC2016  # backticks are markdown, not a command substitution
+clean_result "$T/tick.json" '`PIPELINE-TOKEN-EXPIRED`: new marker added to the prompt.'
+out="$(detect "$T/tick.json")"
+assert_eq "backticked marker followed by prose → token-expired=true" "true" "$(field "$out" token-expired)"
+
+section "only one fence line is skipped, and a file name is not the marker"
+# shellcheck disable=SC2016  # backticks are markdown, not a command substitution
+for text in \
+  $'```sh\ngit push\n```\nPIPELINE-TOKEN-EXPIRED' \
+  $'```\n```\nPIPELINE-TOKEN-EXPIRED' \
+  '```' \
+  'PIPELINE-TOKEN-EXPIRED.md added'; do
+  clean_result "$T/nofence.json" "$text"
+  out="$(detect "$T/nofence.json")"
+  assert_eq "$(printf '%q' "$text") → token-expired=false" "false" "$(field "$out" token-expired)"
+  assert_eq "$(printf '%q' "$text") → subtype untouched" "success" "$(jq -r .subtype "$T/nofence.json")"
+done
+
 section "a mention anywhere but the first line is not the marker"
 # This repo's own prompt carries the literal, so an agent editing
 # build-agent-prompt.sh ends its run talking about PIPELINE-TOKEN-EXPIRED. That
