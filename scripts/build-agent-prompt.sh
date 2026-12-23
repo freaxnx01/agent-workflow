@@ -194,6 +194,23 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
       printf 'or `git config`.\n'
     }
 
+    # #1020: these names are in .git/info/exclude (exclude-sandbox-placeholders.sh),
+    # so `git add -A` skips a real new file there without a word. The list is
+    # duplicated here; tests/run-build-agent-prompt-tests.sh pins the two together.
+    cat <<'EOF'
+
+`git add -A` skips these paths when they are new, because the sandbox leaves
+empty placeholder files there: `.bash_profile`, `.bashrc`, `.gitconfig`,
+`.gitmodules`, `.mcp.json`, `.profile`, `.ripgreprc`, `.zprofile`, `.zshrc`,
+`.claude/settings.json`, `.claude/settings.local.json`. Plain files named
+`.claude`, `.claude/agents`, `.claude/commands`, `.idea`, `.vscode` or
+`scripts` are skipped too; real directories of those names are not.
+When the task creates one of these files, write it with your file-editing
+tool, not from the shell, and then stage it by name in a separate command:
+`git add -f <path>`. Never do this for an empty file you did not write.
+If git refuses the file, name it in the PR body as missing.
+EOF
+
     # #974. The App token minted at job start lives one hour; an agent step may
     # run longer (claude-timeout-minutes allows 100 min). Past the expiry push
     # and gh fail, and the agent goes hunting for a credential elsewhere --

@@ -10,6 +10,12 @@ the scope is cut:
 - **opencode / `OPENROUTER_API_KEY` isolation: split off** into #1007. This spec
   only states the constraint that keeps the residual acceptable (Design item 5).
 
+**Corrected by #1024:** there is no env-only fallback. Without a usable
+bubblewrap and socat the CLI aborts or refuses every Bash call, so a probe step
+decides the value: '1' where the sandbox works, otherwise '0' with a warning
+that the token is exposed. Where this spec says the steps set a literal '1',
+read "the probed value".
+
 What is left is **part A: keep the Claude OAuth token (`CLAUDE_CODE_OAUTH_TOKEN`
 and its `_TEAM` / `_PERSONAL` variants) and `ANTHROPIC_API_KEY` out of the
 subprocesses of every Claude step on the GitHub path.**
@@ -46,8 +52,8 @@ From the Claude Code CHANGELOG and the strings of the installed CLI (2.1.355):
   secrets such as `GITHUB_TOKEN` or `NPM_TOKEN`", so `GH_TOKEN` stays reachable
   and `gh` / `git push` keep working.
 - **2.1.98** added PID-namespace isolation of subprocesses on Linux when the scrub
-  is set. That needs bubblewrap; without it the scrub is best-effort env stripping
-  only. Without PID isolation, a subprocess running as the same user can still
+  is set. That needs bubblewrap; without it CLI 2.1.270 aborts at startup (#1024).
+  Without PID isolation, a subprocess running as the same user can still
   read the parent's `/proc/<pid>/environ`, so the env scrub alone does not put the
   token out of reach.
 - With the scrub on, the CLI forces permission mode `default`. Tools must then be
@@ -95,8 +101,8 @@ restricts unprivileged user namespaces through AppArmor. The step runs with
      security sysctl. When `bwrap` is missing, it emits a `::warning::` that
      subprocesses run without PID isolation, pointing at
      `docs/RUNNER-REQUIREMENTS.md`.
-   - Never fails the job: every path exits 0. A failed install leaves the scrub
-     working best-effort, as upstream does.
+   - Never fails the job: every path exits 0. After a failed install the probe
+     turns the scrub off (#1024).
 3. **Structural guard.** `tests/run-subprocess-env-scrub-tests.sh` loads
    `agent-implement.yml` and `agent-review.yml` with PyYAML. It finds every step
    whose `env:` or `with:` references `CLAUDE_CODE_OAUTH_TOKEN` (any variant) or
@@ -165,8 +171,9 @@ flow: a release PR plus a tag push.
 
 - On GitHub-hosted runners, each Claude job spends a few seconds on `apt-get`
   before the agent starts.
-- On self-hosted runners without `bwrap`, the scrub is env-only. A warning says so
-  on every run until the runner image gains bubblewrap. That gap belongs to the
+- On self-hosted runners without a usable `bwrap` and `socat`, the scrub is off and
+  the token is exposed to agent subprocesses. A warning says so on every run until
+  the runner image gains both. That gap belongs to the
   runner toolchain contract, not to this change.
 - The scrub forces permission mode `default`. A future step that relies on
   `bypassPermissions` together with the scrub would prompt and stall headless.
