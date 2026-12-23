@@ -15,7 +15,10 @@
 # (IS_ERROR=true) is still owned by the existing handling.
 #
 # Required env: ISSUE_NUMBER. Optional: REPO (default $GITHUB_REPOSITORY),
-# DEFAULT_BRANCH, IS_ERROR (default false), GH_TOKEN/ambient.
+# DEFAULT_BRANCH, IS_ERROR (default false), GH_TOKEN/ambient, GIT_PUSH_TOKEN
+# (#1026: the App token minted after the agent; git — ls-remote and the salvage
+# push — uses it through a per-process override, never .git/config. Empty:
+# git keeps the header checkout persisted).
 # Seams (tests): PIPELINE_PRS_JSON, BRANCH, BRANCH_REMOTE_EXISTS, BRANCH_AHEAD,
 #                WORKTREE_DIRTY, SALVAGE_APPLY.
 #
@@ -42,11 +45,15 @@ source "$_VRP_HERE/lib/forge.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=scripts/lib/gh-retry.sh disable=SC1091  # hook runs without -x; SC1091 is conventionally suppressed
 source "$HERE/lib/gh-retry.sh"
+# shellcheck source=scripts/lib/git-fresh-auth.sh
+source "$HERE/lib/git-fresh-auth.sh"
 
 if [[ -z "${ISSUE_NUMBER:-}" ]]; then
   printf 'error: ISSUE_NUMBER must be set\n' >&2
   exit 2
 fi
+# #1026: the first App token may be past its one-hour life by now.
+git_fresh_auth_export "${GIT_PUSH_TOKEN:-}"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
 IS_ERROR="${IS_ERROR:-false}"
 

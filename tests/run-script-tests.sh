@@ -4634,7 +4634,9 @@ VERIFY="$ROOT/scripts/verify-or-recover-pr.sh"
 
 verify_run() {
   local go log; go="$(mktemp)"; log="$(mktemp)"
-  GITHUB_OUTPUT="$go" GH_MOCK_LOG="$log" PATH="$MOCKS:$PATH" "$@" bash "$VERIFY" >/dev/null 2>&1 || true
+  # SALVAGE_APPLY=0 sits before "$@", so a case's own `env SALVAGE_APPLY=…`
+  # still wins: no case can commit or push from the CI checkout (#1026).
+  SALVAGE_APPLY=0 GITHUB_OUTPUT="$go" GH_MOCK_LOG="$log" PATH="$MOCKS:$PATH" "$@" bash "$VERIFY" >/dev/null 2>&1 || true
   printf 'LOG<<%s>>\n' "$(tr '\n' ';' < "$log")"
   cat "$go"; rm -f "$go" "$log"
 }
@@ -4719,6 +4721,30 @@ verify_pr_block="$(awk '/^        id: verify_pr$/{on=1} on&&/^      - name: /{on
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
 assert_contains "$verify_pr_block" 'AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}' \
   "verify_pr step passes pipeline-author-allowlist (#478)"
+
+# #1026: git in verify runs with the fresh token. A stub git first on PATH logs
+# the GIT_CONFIG_COUNT it was started with and fails; it never execs the real
+# git, so no case reaches a network remote. BRANCH_REMOTE_EXISTS is unset so
+# the ls-remote probe runs through it.
+fresh_git_dir="$(mktemp -d)"; fresh_git_log="$fresh_git_dir/git.log"
+# shellcheck disable=SC2016  # the stub expands at run time, not here
+printf '#!/usr/bin/env bash\nprintf "GIT_CONFIG_COUNT=%%s\\n" "${GIT_CONFIG_COUNT:-}" >> "%s"\nexit 1\n' \
+  "$fresh_git_log" > "$fresh_git_dir/git"
+chmod +x "$fresh_git_dir/git"
+verify_run env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=main \
+  PIPELINE_PRS_JSON='[]' BRANCH=ai/issue-42 BRANCH_AHEAD=true WORKTREE_DIRTY=false \
+  GIT_PUSH_TOKEN=tok PATH="$fresh_git_dir:$MOCKS:$PATH" >/dev/null
+assert_contains "$(cat "$fresh_git_log" 2>/dev/null)" 'GIT_CONFIG_COUNT=3' \
+  "verify_pr uses the fresh token for git (#1026)"
+: > "$fresh_git_log"
+verify_run env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=main \
+  PIPELINE_PRS_JSON='[]' BRANCH=ai/issue-42 BRANCH_AHEAD=true WORKTREE_DIRTY=false \
+  PATH="$fresh_git_dir:$MOCKS:$PATH" >/dev/null
+assert_contains "$(cat "$fresh_git_log" 2>/dev/null)" 'GIT_CONFIG_COUNT=' \
+  "verify_pr without a fresh token still reaches git (control, #1026)"
+assert_not_contains "$(cat "$fresh_git_log" 2>/dev/null)" 'GIT_CONFIG_COUNT=3' \
+  "verify_pr without a fresh token adds no override (#1026)"
+rm -rf "$fresh_git_dir"
 
 # Missing required env → exit 2.
 ec="$(run_capture_ec env REPO=o/r IS_ERROR=false bash "$VERIFY")"
