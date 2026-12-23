@@ -31,9 +31,7 @@
 #   RUNNER_ENVIRONMENT                set by Actions: github-hosted | self-hosted
 #   GITHUB_ENV, GITHUB_OUTPUT         set by Actions; skipped when unset.
 #
-# Exit codes: 0 for every decision. Non-zero only when writing $GITHUB_ENV or
-# $GITHUB_OUTPUT fails; that is safe, because the step has continue-on-error and
-# the Claude steps fall back to '0' when the scrub output is missing.
+# Exit codes: always 0.
 set -euo pipefail
 IFS=$'\n\t'
 

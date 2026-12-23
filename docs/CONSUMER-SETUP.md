@@ -216,12 +216,15 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
      `.claude/settings.local.json`
    - only as a plain file, a real directory of that name is staged normally:
      `.claude`, `.claude/agents`, `.claude/commands`, `.idea`, `.vscode`, `scripts`
-   - any other untracked, empty file without a write bit. Each one is printed to the
-     run log as `sandbox placeholder excluded from git: <path>`.
+   - any other untracked, empty file without a write bit — a placeholder by that
+     test alone. Each one is printed to the run log, the first time it is excluded,
+     as `sandbox placeholder excluded from git: <path>`.
 
-   Trade-off: a genuinely new, untracked file on one of these paths is hidden from
-   `git add -A` as well. The agent prompt says so and tells the agent to stage it by
-   name with `git add -f`. A tracked file is never affected.
+   Trade-off: the two fixed lists apply no such test, so a genuinely new, untracked
+   file on one of their paths is hidden from `git add -A` as well. The agent prompt
+   says so and tells the agent to stage it by name with `git add -f`, and the script
+   prints a `::warning::` for every fixed-list path that holds a real file rather
+   than a placeholder. A tracked file is never affected.
 
 ## 1. Minimum stub
 

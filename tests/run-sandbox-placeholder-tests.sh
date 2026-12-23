@@ -124,6 +124,34 @@ assert_equals "$(grep -c 'gitkeep' <<< "$log" || true)" "0" "a writable empty fi
 excluded="$(cat "$R7/.git/info/exclude")"
 assert_line "$excluded" "/pkg/ro.py" "the swept path is in the exclude file"
 assert_equals "$(grep -c 'sandbox placeholder' <<< "$excluded" || true)" "0" "no log text in the exclude file"
+# The script runs before every `git add`; the log reports a new exclusion, not a state.
+log="$(bash "$EXCLUDE" "$R7" 2>&1 >/dev/null)"
+assert_equals "$(grep -c 'sandbox placeholder' <<< "$log" || true)" "0" "a re-run does not repeat the log"
+
+printf 'exclude script — a real file on the fixed list is warned about\n'
+R8="$T/real-file"; make_repo "$R8"
+printf 'x\n' > "$R8/.gitmodules"                             # real, new, hidden by the list
+placeholder "$R8/.bashrc"                                    # a placeholder on the same list
+mkdir -p "$R8/scripts"; printf 'x\n' > "$R8/scripts/run.sh"  # a real directory of a listed name
+out="$(bash "$EXCLUDE" "$R8" 2>&1)"
+assert_line "$out" \
+  "::warning::.gitmodules is excluded from git but is not a sandbox placeholder -- stage it with: git add -f .gitmodules" \
+  "a real file on the fixed list is warned about"
+assert_equals "$(grep -c '\.bashrc' <<< "$out" || true)"  "0" "a placeholder on the fixed list is not warned about"
+assert_equals "$(grep -c 'scripts' <<< "$out" || true)"   "0" "a real directory of a listed name is not warned about"
+assert_equals "$(grep -c '\.mcp\.json' <<< "$out" || true)" "0" "a tracked file on the fixed list is not warned about"
+printf '{"x":1}\n' > "$R8/.mcp.json"
+out="$(bash "$EXCLUDE" "$R8" 2>&1)"
+assert_equals "$(grep -c '\.mcp\.json' <<< "$out" || true)" "0" "an edit to a tracked file on the list is not warned about"
+git -C "$R8" add -f .gitmodules
+out="$(bash "$EXCLUDE" "$R8" 2>&1)"
+assert_equals "$(grep -c '\.gitmodules' <<< "$out" || true)" "0" "a force-staged file is no longer warned about"
+# A repo that ignores one of the names itself means it; `git add -f` is wrong there.
+R9="$T/self-ignored"; make_repo "$R9"
+printf '/.ripgreprc\n' > "$R9/.gitignore"
+printf 'x\n' > "$R9/.ripgreprc"
+out="$(bash "$EXCLUDE" "$R9" 2>&1)"
+assert_equals "$(grep -c '\.ripgreprc' <<< "$out" || true)" "0" "a file the repo's own .gitignore covers is not warned about"
 
 printf 'docs — CONSUMER-SETUP item 8 lists every excluded path\n'
 git init --quiet "$T/names"
