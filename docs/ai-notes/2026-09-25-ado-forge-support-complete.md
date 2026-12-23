@@ -51,7 +51,17 @@ Entry point: **`scripts/implement-azdo.sh`**. Shape is
 ADO changes can be verified. Credentials: `direnv exec ~/repos/ado/personal …`.
 Preserved fixtures, each chosen to prove something:
 
-- Work items **1–4** — linked-PR, `parked`, `roadmap`, and a plain control
+- Work items **1–4**: the not-WIP case, `parked`, `roadmap`, and a plain control.
+  Item 1 is linked **only to abandoned PRs**, so `/issues` must still list it.
+  It was retitled in #502 because its PRs had all been abandoned.
+- Work item **24** and PR **30** (branch `fixture/active-pr`, repo
+  `agent-workflow-sandbox`) are the WIP case. PR 30 is **active** and linked to
+  item 24, so `azdo_active_pr_work_items` returns exactly `24` and `/issues`
+  drops it (#502). **Never complete or abandon PR 30.** If it closes,
+  the helper returns empty again, which looks the same as a broken query.
+  The active draft PRs in the separate `practice` repo don't count: the helper
+  is scoped to the `agent-workflow-sandbox` repo. That scoping also showed that
+  `az repos pr list --status active` does include drafts.
 - Work item **6** — the write probe for `azdo_set_description` / the lock round
   trip (#488). Its description, tags and comments are expected to churn; the
   other four must not. (It is **6**, not 5: id 5 was not returned by a
