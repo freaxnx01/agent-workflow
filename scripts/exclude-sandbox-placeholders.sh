@@ -18,6 +18,8 @@
 #      of that name is still staged.
 #   2. A sweep: every untracked, empty regular file with no write bit —
 #      for names a newer CLI adds to the list. Run it before each `git add`.
+#      Each path it excludes is logged to stderr, so a real file dropped this
+#      way shows in the run log (#1020).
 #
 # Usage: exclude-sandbox-placeholders.sh [repo-dir]   (default: cwd)
 # Exit codes: always 0 — a failure here must never block the run.
@@ -50,6 +52,8 @@ swept_patterns() {
     [[ -f "$path" && ! -L "$path" && ! -s "$path" ]] || continue
     mode="$(stat -c '%a' -- "$path")"
     (( (8#$mode & 8#222) == 0 )) || continue
+    # stderr: stdout is the pattern list and goes into the exclude file.
+    printf 'sandbox placeholder excluded from git: %q\n' "$path" >&2
     printf '/%s\n' "$path"
   done < <(git ls-files --others --exclude-standard -z)
 }

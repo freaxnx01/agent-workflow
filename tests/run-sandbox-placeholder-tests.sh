@@ -111,6 +111,29 @@ dups="$(sort "$R/.git/info/exclude" | uniq -d | grep -v '^#' || true)"
 assert_equals "$dups" "" "running it again adds no duplicate lines"
 assert_equals "$(git -C "$R" ls-files .gitignore)" "" "nothing is written to a tracked .gitignore"
 
+printf 'exclude script — every swept path is logged\n'
+R7="$T/log"; make_repo "$R7"
+mkdir -p "$R7/pkg"
+placeholder "$R7/pkg/ro.py"
+placeholder "$R7/with"$'\n'"::error::newline"
+: > "$R7/.gitkeep"
+log="$(bash "$EXCLUDE" "$R7" 2>&1 >/dev/null)"
+assert_line "$log" "sandbox placeholder excluded from git: pkg/ro.py" "a swept path is logged on stderr"
+assert_equals "$(grep -c '^::' <<< "$log" || true)" "0" "a newline in a name starts no workflow command"
+assert_equals "$(grep -c 'gitkeep' <<< "$log" || true)" "0" "a writable empty file is not logged"
+excluded="$(cat "$R7/.git/info/exclude")"
+assert_line "$excluded" "/pkg/ro.py" "the swept path is in the exclude file"
+assert_equals "$(grep -c 'sandbox placeholder' <<< "$excluded" || true)" "0" "no log text in the exclude file"
+
+printf 'docs — CONSUMER-SETUP item 8 lists every excluded path\n'
+git init --quiet "$T/names"
+bash "$EXCLUDE" "$T/names" >/dev/null 2>&1
+item8="$(awk '/^8\. /{p=1} /^## /{p=0} p' "$ROOT/docs/CONSUMER-SETUP.md")"
+while IFS= read -r name; do
+  # shellcheck disable=SC2015  # the || branch is the intended failure report, not an if/else
+  [[ "$item8" == *"\`$name\`"* ]] && pass "item 8 lists $name" || fail "item 8 lists $name"
+done < <(sed -n 's#^/##p' "$T/names/.git/info/exclude")
+
 printf 'exclude script — not a git repo\n'
 mkdir -p "$T/plain"
 rc=0; out="$(bash "$EXCLUDE" "$T/plain" 2>&1)" || rc=$?

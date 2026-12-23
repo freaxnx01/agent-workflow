@@ -207,12 +207,21 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
    see `docs/RUNNER-REQUIREMENTS.md`. With the scrub on: inside the agent session `git push -u` pushes but then
    errors on the upstream write, and `git branch --set-upstream-to`,
    `git remote add` and `git config` fail. Plain `git push origin HEAD:<branch>`
-   and `gh pr create --head <branch>` work, and the prompt says so. bubblewrap also leaves empty read-only placeholder files
-   (`.bashrc`, `.mcp.json`, `.vscode`, …) in the checkout.
+   and `gh pr create --head <branch>` work, and the prompt says so.
+   bubblewrap also leaves empty read-only placeholder files in the checkout.
    `scripts/exclude-sandbox-placeholders.sh` lists them in `.git/info/exclude`,
-   so no `git add` stages them. Trade-off: a genuinely new, untracked root
-   `.gitmodules`, `.mcp.json` or shell rc file is hidden from `git add -A` as
-   well; stage it by name with `git add -f`.
+   so no `git add` stages them:
+   - files: `.bash_profile`, `.bashrc`, `.gitconfig`, `.gitmodules`, `.mcp.json`,
+     `.profile`, `.ripgreprc`, `.zprofile`, `.zshrc`, `.claude/settings.json`,
+     `.claude/settings.local.json`
+   - only as a plain file, a real directory of that name is staged normally:
+     `.claude`, `.claude/agents`, `.claude/commands`, `.idea`, `.vscode`, `scripts`
+   - any other untracked, empty file without a write bit. Each one is printed to the
+     run log as `sandbox placeholder excluded from git: <path>`.
+
+   Trade-off: a genuinely new, untracked file on one of these paths is hidden from
+   `git add -A` as well. The agent prompt says so and tells the agent to stage it by
+   name with `git add -f`. A tracked file is never affected.
 
 ## 1. Minimum stub
 
