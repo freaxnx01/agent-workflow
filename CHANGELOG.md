@@ -12,6 +12,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **ci:** Layer-2 test runs of different PRs no longer cancel each other. The
   called workflows' concurrency groups were keyed on fixed stub numbers; in stub
   runs they now also carry the ref. Real runs are unchanged (#1028).
+- **pipeline:** an expired-token stop is now detected when the agent puts the
+  `PIPELINE-TOKEN-EXPIRED` marker in a code fence or ends it with `.` or `,`.
+  Before, such a run counted as a success and its unfinished draft went to
+  review (#1023).
 
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 
