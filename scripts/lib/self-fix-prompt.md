@@ -13,4 +13,13 @@ concerns describe — no unrelated refactors, no speculative changes.
 
 {{CONCERNS}}
 
+`git add -A` skips these paths when they are new, because the sandbox leaves
+empty placeholder files there: `.bash_profile`, `.bashrc`, `.gitconfig`,
+`.gitmodules`, `.mcp.json`, `.profile`, `.ripgreprc`, `.zprofile`, `.zshrc`,
+`.claude/settings.json`, `.claude/settings.local.json`, and plain files named
+`.claude`, `.claude/agents`, `.claude/commands`, `.idea`, `.vscode` or
+`scripts`. When a concern needs you to create one of them, write it with your
+file-editing tool and stage it with `git add -f <path>`; the calling script
+commits what is staged. Never do this for an empty file you did not write.
+
 When done, stop. Do not commit or push — the calling script handles that.

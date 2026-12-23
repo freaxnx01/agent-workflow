@@ -102,6 +102,26 @@ assert_contains "$p" "git push origin HEAD:<branch>"  "prompt names the plain pu
 assert_contains "$p" "--head <branch>"                "prompt names gh pr create --head"
 assert_contains "$p" "git config may be read-only"    "prompt says git config may be read-only"
 
+section "sandbox-excluded paths need git add -f (#1020)"
+
+# The names come from the exclude file the script really writes, so a name added
+# there and not here fails.
+xrepo="$tmp/exclude-names"
+git init --quiet "$xrepo"
+bash "$HERE/../scripts/exclude-sandbox-placeholders.sh" "$xrepo" >/dev/null 2>&1
+mapfile -t hidden < <(sed -n 's#^/##p' "$xrepo/.git/info/exclude")
+assert_equals "$(( ${#hidden[@]} >= 17 ))" "1" "the exclude file yields the hidden names"
+
+fix_prompt="$(cat "$HERE/../scripts/lib/self-fix-prompt.md")"
+for name in "${hidden[@]}"; do
+  assert_contains "$p"          "\`$name\`" "implement prompt names $name"
+  assert_contains "$fix_prompt" "\`$name\`" "self-fix prompt names $name"
+done
+assert_contains "$p"          "git add -f <path>"      "implement prompt gives the staging command"
+assert_contains "$fix_prompt" "git add -f <path>"      "self-fix prompt gives the staging command"
+assert_contains "$p"          "not from the shell"     "implement prompt says not to write these from the shell"
+assert_contains "$p"          "name it in the PR body" "implement prompt says to report a refused file"
+
 section "auth failure — stop, do not hunt for credentials (#974)"
 
 # The pipeline App token is valid for one hour; an agent step may run longer

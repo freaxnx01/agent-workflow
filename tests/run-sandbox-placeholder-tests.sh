@@ -143,6 +143,20 @@ assert_line "$(grep -x 'fixed=true' <<< "$out" || true)" "fixed=true" "a real ed
 files="$(git -C "$R3" show --name-only --format= HEAD)"
 assert_equals "$files" "file.txt" "the fix commit holds the edit and no placeholder"
 
+printf 'self-fix — a file staged with git add -f is committed\n'
+R3F="$T/selffix-force"; git init --quiet -b main "$R3F"
+git -C "$R3F" config user.email t@e.com; git -C "$R3F" config user.name t
+printf 'hello\n' > "$R3F/file.txt"; git -C "$R3F" add -A; git -C "$R3F" commit --quiet -m init
+{
+  printf '#!%s\nset -euo pipefail\n' "$BASH"
+  printf 'printf "{}\\n" > .mcp.json\ngit add -f .mcp.json\n'
+} > "$T/agent-force"
+chmod +x "$T/agent-force"
+out="$(WORK_DIR="$R3F" SKIP_CLONE=1 SKIP_PUSH=1 REPO=o/r HEAD_REF=fix ITERATION=1 \
+       FIX_AGENT_CMD="$T/agent-force" bash "$SELF_FIX_PR" 99 "$CONCERNS" 2>&1)" || true
+assert_equals "$(git -C "$R3F" show --name-only --format= HEAD)" ".mcp.json" \
+  "the fix commit holds the force-staged .mcp.json"
+
 printf 'self-fix — placeholders alone are no change\n'
 R4="$T/selffix-noop"; git init --quiet -b main "$R4"
 git -C "$R4" config user.email t@e.com; git -C "$R4" config user.name t
