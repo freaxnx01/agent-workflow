@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **ci:** Layer-2 test runs of different PRs no longer cancel each other. The
+  called workflows' concurrency groups were keyed on fixed stub numbers; in stub
+  runs they now also carry the ref. Real runs are unchanged (#1028).
+
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 
 ### Security

@@ -143,8 +143,9 @@ on:
 permissions:
   contents: read
 
+# Stub runs pass fixed numbers, so their group also carries the ref (#1028).
 concurrency:
-  group: agent-review-${{ github.repository }}-${{ inputs.pr-number }}
+  group: agent-review-${{ github.repository }}-${{ inputs.pr-number }}${{ inputs.stub-review-verdict != '' && format('-{0}', github.ref) || '' }}
   cancel-in-progress: false
 
 jobs:
