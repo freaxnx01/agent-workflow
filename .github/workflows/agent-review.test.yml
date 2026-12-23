@@ -9,10 +9,8 @@ name: agent-review-test
 # on it with cancel-in-progress: false, and GitHub keeps only one pending run
 # per group, so callers sharing a number would cancel each other.
 #
-# The numbers 9101–9106 are fixed, so concurrent runs of this test (two PRs,
-# or a PR plus a manual dispatch) share these callee concurrency groups too:
-# a third concurrent run can cancel another run's pending callee. Re-run the
-# cancelled one; it is a collision, not a failure of the workflow under test.
+# The numbers 9101–9106 are fixed, but in stub runs the callee's group also
+# carries the ref, so runs of different PRs do not collide (#1028).
 
 on:
   workflow_dispatch:
