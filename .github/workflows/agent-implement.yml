@@ -459,8 +459,11 @@ on:
 permissions:
   contents: read
 
+# Stub runs (agent-implement.test.yml) pass fixed issue numbers, so their group
+# also carries the ref. Otherwise one PR's test run cancels another's (#1028).
+# Real runs get no suffix and stay exclusive per issue.
 concurrency:
-  group: claude-implement-${{ github.repository }}-${{ inputs.issue-number }}
+  group: claude-implement-${{ github.repository }}-${{ inputs.issue-number }}${{ inputs.dry-run && inputs.stub-claude && format('-{0}', github.ref) || '' }}
   cancel-in-progress: true
 
 jobs:

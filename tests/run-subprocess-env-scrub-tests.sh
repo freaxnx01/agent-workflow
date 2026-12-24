@@ -4,8 +4,9 @@
 # hands a Claude credential to an agent takes CLAUDE_CODE_SUBPROCESS_ENV_SCRUB
 # from its job's "Decide subprocess env scrub" probe (id scrub_probe), never a
 # literal: with a literal 1 the CLI aborts on a runner without bubblewrap. The
-# step must run after both "Set up subprocess isolation" and the probe, the
-# probe must not be able to fail the job, and every conjunct of the probe's
+# step must run after both "Set up subprocess isolation" and the probe — and the
+# probe itself must run after the setup step, or every GitHub-hosted run would
+# decide scrub=0. The probe must not be able to fail the job, and every conjunct of the probe's
 # `if:` must also be in the Claude step's `if:`, so no gate skips the probe
 # while the Claude step runs.
 #
@@ -58,6 +59,8 @@ for path in sys.argv[1:]:
                 seen_setup = True
                 continue
             if step.get("id") == PROBE:
+                if not seen_setup:
+                    problems.append(f"{label}:{job_name}:{PROBE}: no '{SETUP}' step before the probe")
                 probe = step
                 continue
             env, with_ = step.get("env") or {}, step.get("with") or {}
@@ -115,6 +118,17 @@ expect_delta "a missing probe step in implement is caught" "$(check "$m" "$REVIE
 
 m="$(mutate "$IMPL" 't=re.sub(r"\n\s*CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: .*", "", t)')"
 expect_delta "scrub removed from every implement step is caught" "$(check "$m" "$REVIEW")" "Self-fix loop (human-merge optional self-fix pass): CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is not"
+
+# Both steps stay before the Claude step, so only the order rule can catch this.
+m="$(mutate "$IMPL" '
+import yaml
+d = yaml.safe_load(t)
+s = d["jobs"]["implement"]["steps"]
+i = [x.get("name") for x in s].index("Set up subprocess isolation")
+j = [x.get("id") for x in s].index("scrub_probe")
+s[i], s[j] = s[j], s[i]
+t = yaml.safe_dump(d)')"
+expect_delta "a probe that runs before the setup step is caught" "$(check "$m" "$REVIEW")" "implement:scrub_probe: no 'Set up subprocess isolation' step before the probe"
 
 # The ai_review_ai_merge probe gets the setup step's stub-review-verdict gate, which
 # the self-fix step does not have.

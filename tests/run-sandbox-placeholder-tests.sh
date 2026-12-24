@@ -111,6 +111,57 @@ dups="$(sort "$R/.git/info/exclude" | uniq -d | grep -v '^#' || true)"
 assert_equals "$dups" "" "running it again adds no duplicate lines"
 assert_equals "$(git -C "$R" ls-files .gitignore)" "" "nothing is written to a tracked .gitignore"
 
+printf 'exclude script — every swept path is logged\n'
+R7="$T/log"; make_repo "$R7"
+mkdir -p "$R7/pkg"
+placeholder "$R7/pkg/ro.py"
+placeholder "$R7/with"$'\n'"::error::newline"
+: > "$R7/.gitkeep"
+log="$(bash "$EXCLUDE" "$R7" 2>&1 >/dev/null)"
+assert_line "$log" "sandbox placeholder excluded from git: pkg/ro.py" "a swept path is logged on stderr"
+assert_equals "$(grep -c '^::' <<< "$log" || true)" "0" "a newline in a name starts no workflow command"
+assert_equals "$(grep -c 'gitkeep' <<< "$log" || true)" "0" "a writable empty file is not logged"
+excluded="$(cat "$R7/.git/info/exclude")"
+assert_line "$excluded" "/pkg/ro.py" "the swept path is in the exclude file"
+assert_equals "$(grep -c 'sandbox placeholder' <<< "$excluded" || true)" "0" "no log text in the exclude file"
+# The script runs before every `git add`; the log reports a new exclusion, not a state.
+log="$(bash "$EXCLUDE" "$R7" 2>&1 >/dev/null)"
+assert_equals "$(grep -c 'sandbox placeholder' <<< "$log" || true)" "0" "a re-run does not repeat the log"
+
+printf 'exclude script — a real file on the fixed list is warned about\n'
+R8="$T/real-file"; make_repo "$R8"
+printf 'x\n' > "$R8/.gitmodules"                             # real, new, hidden by the list
+placeholder "$R8/.bashrc"                                    # a placeholder on the same list
+mkdir -p "$R8/scripts"; printf 'x\n' > "$R8/scripts/run.sh"  # a real directory of a listed name
+out="$(bash "$EXCLUDE" "$R8" 2>&1)"
+assert_line "$out" \
+  "::warning::.gitmodules is excluded from git but is not a sandbox placeholder -- stage it with: git add -f .gitmodules" \
+  "a real file on the fixed list is warned about"
+assert_equals "$(grep -c '\.bashrc' <<< "$out" || true)"  "0" "a placeholder on the fixed list is not warned about"
+assert_equals "$(grep -c 'scripts' <<< "$out" || true)"   "0" "a real directory of a listed name is not warned about"
+assert_equals "$(grep -c '\.mcp\.json' <<< "$out" || true)" "0" "a tracked file on the fixed list is not warned about"
+printf '{"x":1}\n' > "$R8/.mcp.json"
+out="$(bash "$EXCLUDE" "$R8" 2>&1)"
+assert_equals "$(grep -c '\.mcp\.json' <<< "$out" || true)" "0" "an edit to a tracked file on the list is not warned about"
+git -C "$R8" add -f .gitmodules
+out="$(bash "$EXCLUDE" "$R8" 2>&1)"
+assert_equals "$(grep -c '\.gitmodules' <<< "$out" || true)" "0" "a force-staged file is no longer warned about"
+# A repo that ignores one of the names itself means it; `git add -f` is wrong there.
+R9="$T/self-ignored"; make_repo "$R9"
+printf '/.ripgreprc\n' > "$R9/.gitignore"
+printf 'x\n' > "$R9/.ripgreprc"
+out="$(bash "$EXCLUDE" "$R9" 2>&1)"
+assert_equals "$(grep -c '\.ripgreprc' <<< "$out" || true)" "0" "a file the repo's own .gitignore covers is not warned about"
+
+printf 'docs — CONSUMER-SETUP item 8 lists every excluded path\n'
+git init --quiet "$T/names"
+bash "$EXCLUDE" "$T/names" >/dev/null 2>&1
+item8="$(awk '/^8\. /{p=1} /^## /{p=0} p' "$ROOT/docs/CONSUMER-SETUP.md")"
+while IFS= read -r name; do
+  # shellcheck disable=SC2015  # the || branch is the intended failure report, not an if/else
+  [[ "$item8" == *"\`$name\`"* ]] && pass "item 8 lists $name" || fail "item 8 lists $name"
+done < <(sed -n 's#^/##p' "$T/names/.git/info/exclude")
+
 printf 'exclude script — not a git repo\n'
 mkdir -p "$T/plain"
 rc=0; out="$(bash "$EXCLUDE" "$T/plain" 2>&1)" || rc=$?
@@ -142,6 +193,20 @@ out="$(WORK_DIR="$R3" SKIP_CLONE=1 SKIP_PUSH=1 REPO=o/r HEAD_REF=fix ITERATION=1
 assert_line "$(grep -x 'fixed=true' <<< "$out" || true)" "fixed=true" "a real edit is still committed"
 files="$(git -C "$R3" show --name-only --format= HEAD)"
 assert_equals "$files" "file.txt" "the fix commit holds the edit and no placeholder"
+
+printf 'self-fix — a file staged with git add -f is committed\n'
+R3F="$T/selffix-force"; git init --quiet -b main "$R3F"
+git -C "$R3F" config user.email t@e.com; git -C "$R3F" config user.name t
+printf 'hello\n' > "$R3F/file.txt"; git -C "$R3F" add -A; git -C "$R3F" commit --quiet -m init
+{
+  printf '#!%s\nset -euo pipefail\n' "$BASH"
+  printf 'printf "{}\\n" > .mcp.json\ngit add -f .mcp.json\n'
+} > "$T/agent-force"
+chmod +x "$T/agent-force"
+out="$(WORK_DIR="$R3F" SKIP_CLONE=1 SKIP_PUSH=1 REPO=o/r HEAD_REF=fix ITERATION=1 \
+       FIX_AGENT_CMD="$T/agent-force" bash "$SELF_FIX_PR" 99 "$CONCERNS" 2>&1)" || true
+assert_equals "$(git -C "$R3F" show --name-only --format= HEAD)" ".mcp.json" \
+  "the fix commit holds the force-staged .mcp.json"
 
 printf 'self-fix — placeholders alone are no change\n'
 R4="$T/selffix-noop"; git init --quiet -b main "$R4"

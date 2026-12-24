@@ -102,6 +102,36 @@ assert_contains "$p" "git push origin HEAD:<branch>"  "prompt names the plain pu
 assert_contains "$p" "--head <branch>"                "prompt names gh pr create --head"
 assert_contains "$p" "git config may be read-only"    "prompt says git config may be read-only"
 
+section "sandbox-excluded paths need git add -f (#1020)"
+
+# The names come from the exclude file the script really writes. Both sets are
+# compared whole, in both directions: a name added to the script's lists and not
+# to a prompt fails here, and so does a name a prompt still advertises after it
+# left the lists -- including one that moved from the lists to the sweep, which
+# this fixture (a fresh checkout, no placeholder files) would stop covering.
+xrepo="$tmp/exclude-names"
+git init --quiet "$xrepo"
+bash "$HERE/../scripts/exclude-sandbox-placeholders.sh" "$xrepo" >/dev/null 2>&1
+hidden="$(sed -n 's#^/##p' "$xrepo/.git/info/exclude" | sort -u)"
+assert_contains "$hidden" ".mcp.json" "the exclude file yields the hidden names"
+
+# The paragraph opened by the `git add -A` sentence, up to the blank line that
+# ends it; every backticked token in it without a space is one of the names
+# (which drops `git add -A` and `git add -f <path>` from the same paragraph).
+# shellcheck disable=SC2016  # the backticks are Markdown in the prompt, not expansions
+advertised() {
+  awk '/`git add -A` skips these paths/{p=1} p&&/^$/{exit} p' |
+    grep -o '`[^` ]*`' | tr -d '`' | sort -u
+}
+
+fix_prompt="$(cat "$HERE/../scripts/lib/self-fix-prompt.md")"
+assert_equals "$(advertised <<< "$p")"          "$hidden" "implement prompt names exactly the hidden paths"
+assert_equals "$(advertised <<< "$fix_prompt")" "$hidden" "self-fix prompt names exactly the hidden paths"
+assert_contains "$p"          "git add -f <path>"      "implement prompt gives the staging command"
+assert_contains "$fix_prompt" "git add -f <path>"      "self-fix prompt gives the staging command"
+assert_contains "$p"          "not from the shell"     "implement prompt says not to write these from the shell"
+assert_contains "$p"          "name it in the PR body" "implement prompt says to report a refused file"
+
 section "auth failure — stop, do not hunt for credentials (#974)"
 
 # The pipeline App token is valid for one hour; an agent step may run longer

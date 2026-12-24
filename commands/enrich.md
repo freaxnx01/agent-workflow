@@ -507,7 +507,8 @@ outside fenced blocks count:
 
 - **tasks**: `## Task N` / `### Task N` headings, the `classify-turns.sh` contract
 - **files**: distinct paths on the file-list lines (`Create:`, `Modify:`,
-  `Edit:`, `Delete:`, `Rename:`, `Test:`)
+  `Edit:`, `Delete:`, `Rename:`, `Test:`), on a `**Files:**` line, and in the
+  bullet list under it
 
 | Size | Rule |
 |---|---|

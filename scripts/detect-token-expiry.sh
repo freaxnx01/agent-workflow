@@ -13,7 +13,8 @@
 # auto-merge as finished work.
 #
 # This script is what tells the two apart. The agent announces the stop with a
-# marker as the FIRST line of its closing message; on a match the result is
+# marker on the first non-blank line of its closing message — after an optional
+# opening code fence, which an agent adds often enough to matter (#1023). On a match the result is
 # relabelled `error_token_expired` + `is_error:true`, which is the shape every
 # consumer downstream already reads as a failed run.
 #
@@ -74,13 +75,30 @@ fi
 # it complies to the letter — so the line may open with a heading, bullet or
 # quote prefix, wrap the literal in emphasis, and carry the error after it. What
 # keeps prose out is the TRAILER: after the literal comes the end of the line, a
-# colon, an opening parenthesis or a spaced dash, never a plain word. "Added
-# the PIPELINE-TOKEN-EXPIRED marker" fails the anchor and "PIPELINE-TOKEN-EXPIRED
-# marker added" fails the trailer. The dashes are an alternation, not a bracket:
-# a multibyte character in a bracket breaks under LC_ALL=C.
+# colon, an opening parenthesis, a spaced dash, or a `.` or `,` followed by a
+# space or the end of the line — never a plain word. "Added the
+# PIPELINE-TOKEN-EXPIRED marker" fails the anchor and "PIPELINE-TOKEN-EXPIRED
+# marker added" fails the trailer; requiring the space after the `.` is what
+# keeps the file name PIPELINE-TOKEN-EXPIRED.md out. Emphasis may close after
+# the punctuation, as in "**PIPELINE-TOKEN-EXPIRED.**". The dashes are an
+# alternation, not a bracket: a multibyte character in a bracket breaks under
+# LC_ALL=C.
+#
+# One leading fence line is skipped, so a marker the agent put inside a code
+# block still counts (#1023). Only one: a run that edits this repo mentions the
+# marker further down its own text, and searching the whole message would trip
+# on that. The language tag is lowercase only, so that ```PIPELINE-TOKEN-EXPIRED
+# — a marker glued to the fence — is not mistaken for a tagged fence and skipped.
+#
+# A backticked marker followed by a colon and prose is accepted on purpose
+# (#1023): it has the same syntax as a real stop, and where a false match costs
+# one retry booked as a non-start, a miss sends unfinished work to review.
 lead='^[[:space:]]*((#{1,6}|[-*+>])[[:space:]]+)?[`*_]*'
-trail='[`*_]*[[:space:]]*($|:|\(|(-|–|—)([[:space:]]|$))'
-first_line="$(jq -r '(.result // "") | split("\n") | map(select(test("\\S"))) | .[0] // ""' "$RESULT_FILE")"
+# shellcheck disable=SC2016  # literal backticks in a regex, not a command substitution
+trail='[`*_]*[[:space:]]*($|:|\(|[.,][`*_]*([[:space:]]|$)|(-|–|—)([[:space:]]|$))'
+first_line="$(jq -r '(.result // "") | split("\n") | map(select(test("\\S")))
+  | if (.[0] // "") | test("^\\s*(`{3,}|~{3,})\\s*[a-z0-9]*\\s*$") then .[1] else .[0] end
+  | . // ""' "$RESULT_FILE")"
 if [[ ! "$first_line" =~ ${lead}${MARKER}${trail} ]]; then
   emit false
   exit 0
