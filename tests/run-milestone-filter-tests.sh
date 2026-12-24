@@ -369,6 +369,55 @@ ok "step 5 resolves through azdo_iteration_dates" "not in the section" \
 no "step 5 no longer lists raw first-level paths" "still in the section" \
   has "$az_section" 'children[].{name:name,path:path}'
 
+# ============================================================================
+# /triage
+# ============================================================================
+
+section "/triage — arguments"
+check_args triage
+
+section "/triage — GitHub"
+run "$(fence "$CMDS/triage.md" GitHub 2 | scope_title 'v1.2 · goal')"
+ok "runs cleanly" "$OUT" test "$RC" -eq 0
+# One bracket per argument: joining them with a space would render the correctly
+# quoted "$title" and a word-split $title identically, and a milestone title
+# with a space is exactly where that breaks.
+ok "passes the resolved title as ONE argument" "$(cat "$LOG")" \
+  grep -qF -- '[--milestone] [v1.2 · goal]' "$LOG"
+
+run "$(fence "$CMDS/triage.md" GitHub 2 | unscoped)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+no "unscoped passes no --milestone at all" "$(cat "$LOG")" grep -qF -- '[--milestone]' "$LOG"
+ok "unscoped lists every issue" "got: $(numbers "$OUT")" test "$(numbers "$OUT")" = "1,2,3,4"
+
+section "/triage — Azure DevOps"
+# The fence derives the closed states first, so two different az calls: one map
+# per resource. `--resource wiql` and `workitemtypes` cannot collide in argv.
+printf 'workitemtypes\t%s\n--resource wiql\t%s\n' \
+  "$FIXTURES/azdo-workitemtypes-basic.json" "$FIXTURES/azdo-wiql-rows.json" > "$WORK/az-map-wiql"
+code="$(blocks "$CMDS/triage.md" "Azure DevOps" 'Bugs first means work-item TYPE, not a label' 1)"
+
+AZ_MAP="$WORK/az-map-wiql" run_azdo "$FIXTURES/azdo-wiql-rows.json" "$code"
+q="$(wiql)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+no "unscoped adds no iteration clause" "$q" has "$q" "IterationPath"
+
+AZ_MAP="$WORK/az-map-wiql" run_azdo "$FIXTURES/azdo-wiql-rows.json" \
+  "$(scope_iteration 'MyProject\Sprint 1' <<<"$code")"
+q="$(wiql)"
+ok "a sprint filters UNDER it" "$q" \
+  has "$q" "AND [System.IterationPath] UNDER 'MyProject\\Sprint 1'"
+ok "the clause precedes ORDER BY" "$q" before "$q" "IterationPath" "ORDER BY"
+
+# `backlog` on this forge is the project ROOT, and UNDER the root is every work
+# item in the project — the opposite of a scope. It has to be `=`.
+AZ_MAP="$WORK/az-map-wiql" run_azdo "$FIXTURES/azdo-wiql-rows.json" \
+  "$(scope_iteration 'MyProject' <<<"$code")"
+q="$(wiql)"
+ok "the project root uses =, not UNDER" "$q" \
+  has "$q" "AND [System.IterationPath] = 'MyProject'"
+no "the project root never uses UNDER" "$q" has "$q" "[System.IterationPath] UNDER"
+
 # --- summary ----------------------------------------------------------------
 
 printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"
