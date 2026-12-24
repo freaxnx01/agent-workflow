@@ -603,11 +603,9 @@ fi
 
 # --- 3. a label-ensure failure skips the repo with its own outcome, and
 #     never reaches the (paid) enrich session or a dispatch write. Forced by
-#     sourcing the driver and stubbing ensure_repo_labels — the real
-#     ensure-issue-labels.sh only fails outright on REPO being unset, which
-#     the driver always sets correctly, so this is the only way to exercise
-#     the failure branch (same technique as Fix 5's issue_label_state stub
-#     above). ---
+#     sourcing the driver and stubbing ensure_repo_labels, which pins the
+#     driver's handling of a non-zero return on its own. Test 4 below proves
+#     the real script produces one (#383). ---
 rm -rf "$AUTOPILOT_CACHE_DIR"; : > "$GH_MOCK_LOG"; : > "$ENRICH_STUB_LOG"
 out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" bash -c '
   set -euo pipefail
@@ -625,6 +623,25 @@ if grep -q 'issue edit' "$GH_MOCK_LOG"; then
   fail "a label-ensure failure dispatches nothing (#380)" "$(grep 'issue edit' "$GH_MOCK_LOG")"
 else
   pass "a label-ensure failure dispatches nothing (#380)"
+fi
+
+# --- 4. the REAL ensure-issue-labels.sh, one label failing with a 403 (#383).
+#     Before #383 create() reported every failure as `present:` and exited 0,
+#     so this exact case enriched the issue and then failed the dispatch. ---
+printf 'label create needs-human\tHTTP 403: Resource not accessible by integration\n' \
+  > "$TMPDIR_T/gh-fail-label-383.map"
+out="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/gh-clean.map" \
+  GH_MOCK_FAIL_MAP="$TMPDIR_T/gh-fail-label-383.map" run_driver)"
+case "$out" in
+  *"o/r skipped (label ensure failed)"*)
+    pass "a genuine per-label failure trips the pre-dispatch guard (#383)" ;;
+  *) fail "a genuine per-label failure trips the pre-dispatch guard (#383)" "output was: $out" ;;
+esac
+assert_eq "a per-label failure never runs the (paid) enrich session (#383)" "" "$(cat "$ENRICH_STUB_LOG")"
+if grep -q 'issue edit' "$GH_MOCK_LOG"; then
+  fail "a per-label failure dispatches nothing (#383)" "$(grep 'issue edit' "$GH_MOCK_LOG")"
+else
+  pass "a per-label failure dispatches nothing (#383)"
 fi
 
 # --- a clone that cannot be synced ---
