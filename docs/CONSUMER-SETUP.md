@@ -252,6 +252,11 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
 >   max-turns: 30
 > ```
 >
+> Three shim outputs have no counterpart on `agent-implement.yml`:
+> `auto-review-merge-attempted`, `pre-preview-merge-attempted` and
+> `pre-preview-ready-attempted`. A caller that reads them gets empty strings
+> after it switches.
+>
 > **A shim pinned at `@v1` must migrate, not grow inputs.** `uses: ./…` resolves
 > at the ref you pinned, so an `@v1` shim forwards to the *v1*
 > `agent-implement.yml` and never sees an input added later (e.g.
