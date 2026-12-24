@@ -37,4 +37,3 @@ Body for ADR-009.
 ## ADR-010 — Fixture entry 010 (2026-01-01)
 
 Body for ADR-010.
-

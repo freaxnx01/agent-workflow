@@ -4,9 +4,16 @@
 #
 # ADR-020 went missing from docs/DECISIONS.md while ADR-023 and ADR-024 both
 # cited it, and nothing noticed until a reader followed the reference and found
-# a hole (#697). These tests pin the check that catches the next one at PR
-# time, and they run the check against the real docs/DECISIONS.md so the
-# guarantee is about this repo, not only about fixtures.
+# a hole (#697). These tests pin the check that surfaces the next one, and they
+# run it against the real docs/DECISIONS.md so the guarantee is about this repo,
+# not only about fixtures.
+#
+# How far that guarantee reaches: the suite runs in the lint.yml `test` job on
+# every PR, but that job is not in main's `required_status_checks` (only
+# `gate-selftest` is), so a reintroduced gap turns the run red without blocking
+# the merge. Making it a hard gate is a repo-settings change — add `test` to the
+# required checks, or register scripts/check-adr-sequence.sh as a `repo: local`
+# pre-commit hook on `^docs/DECISIONS\.md$` so the gap never reaches a commit.
 #
 # Usage: tests/run-adr-sequence-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.

@@ -32,7 +32,9 @@
 #   0  contiguous — prints `ok: ADR-001..ADR-NNN (N entries)` to stdout
 #   1  the sequence is broken, or the file holds no ADR headings; each break is
 #      printed to stderr as
-#      `<file>:<line>: ADR-<got> follows ADR-<prev> (expected ADR-<want>)`
+#      `<file>:<line>: ADR-<got> follows ADR-<prev> (expected ADR-<want>)`,
+#      except a wrong first entry, which has no predecessor to name and so
+#      prints `<file>:<line>: first entry is ADR-<got> (expected ADR-001)`
 #   2  usage error — no argument, or the file is not readable
 set -euo pipefail
 IFS=$'\n\t'
