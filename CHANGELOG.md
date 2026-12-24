@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Human-merge lane: when the reviewer reports a test gate it could not run (e.g. a manual playtest), the promoted PR is labelled `needs-manual-verification` and the promotion comment names what is owed (#263)
+
 ### Fixed
 
 - **ci:** Layer-2 test runs of different PRs no longer cancel each other. The

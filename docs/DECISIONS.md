@@ -2444,3 +2444,88 @@ agent's.
   `Check:` that an operator runs once.
 
 **Source:** `docs/superpowers/specs/2026-11-27-azdo-validation-own-pool-design.md`
+
+## ADR-027 — Human-merge promotion marks verification still owed (ADR-004 follow-up) (2026-12-22)
+
+**Status:** accepted; follow-up to ADR-004 (pre-preview / human-merge lane).
+
+**Context.** The human-merge lane promotes a draft PR to ready on an `approve`
+verdict and comments `Reviewed ✓ — promoted to ready. Merge is yours.` In a repo
+whose documented test gate is a **human action** — the `browser-game` stack's
+manual in-browser playtest, a deliberate documented deviation from base's
+TDD-first mandate — the reviewer can see the gate was never run, but the only
+place it could say so was a `low` concern in prose.
+
+Observed on `freaxnx01/game-geography-quiz` PR #19 (issue #18): both the
+implementing agent and the reviewer named the unrun playtest, the verdict was
+`approve`, and the PR was promoted. Nothing in the resulting PR *state*
+distinguished "reviewed and verified" from "reviewed, verification still owed" —
+and `isDraft` plus the labels, not a reviewer's prose, are what the human
+merging looks at.
+
+**Decision.** Option 1, **label-and-promote** (maintainer, 2026-08-18).
+Promotion still happens; the owed work becomes visible in state.
+
+1. The review reply gains an optional top-level `unverifiable` array of
+   `{item, reason}` — not a severity, not a verdict. `scripts/lib/review-prompt.md`
+   tells the reviewer to fill it only when the repo's documented gate is a human
+   action it cannot perform, and that those items **do not prevent `approve`**.
+2. `scripts/review-pr.sh` normalises the array (objects with a non-empty `item`
+   only, one-line strings, 300 characters per field, 10 entries), renders a
+   `### Verification owed` section in the review comment, and emits it as the
+   one-line `$GITHUB_OUTPUT` key `unverifiable` (`[]` when none, including
+   `review_failed`). `scripts/self-fix-loop.sh` forwards the *final*
+   re-review's array, so the label follows the verdict the gate acts on.
+   Both caps are **stated where they bite** — a clipped field ends in `…`, and
+   a comment that dropped items counts them. A silently truncated advisory
+   reads as the whole of what is owed, which is the one way this signal can
+   mislead the human it is for.
+3. `scripts/promote-human-merge.sh` replaces the inline promotion block in both
+   human-merge gates (`ai_review_human_merge_gate` in `agent-implement.yml`,
+   `gate_human_merge` in `agent-review.yml`), each passing the producing job's
+   `unverifiable` output in through `env:`. With nothing owed it posts exactly
+   the pre-#263 comment and makes no label call. With items owed it also
+   creates and applies `needs-manual-verification` and names each owed item in
+   the comment.
+4. The array is the **shared mechanism for #260**: the AC items a reviewer
+   cannot verify from the diff go into the same array with the same shape,
+   rather than inventing a second channel for the same idea.
+
+**Rejected.**
+
++ **Blocking promotion on an unrunnable gate** (issue option 2). The honest
+  signal, but it reintroduces the manual un-drafting step pre-preview exists to
+  remove.
++ **A `manual-gate: true` consumer input** selecting behaviour (option 3).
+  Unnecessary while the reviewer can read the gate out of the repo's own
+  `CLAUDE.md`, which it already consults.
++ **A `manual` severity inside `concerns`.** The issue's *Do NOT touch* forbids
+  changing the verdict vocabulary, and a concern asks for a code change — no
+  code change can run a manual gate.
++ **Auto-removing the label** when a later review reports nothing owed. A
+  re-review cannot know whether a human ran the playtest.
+
+**Not changed.** The verdict vocabulary (`approve` / `request_changes` /
+`block` / `review_failed`); the ADR-022 `ai-review` marker, which is consumed
+externally (bridge#382) — the signal travels through job outputs only; the
+AI-merge lane and its merge envelope.
+
+**Trust.** After a self-fix pass the `unverifiable` output is produced by a job
+an agent ran in, so it is forgeable (#535, ADR-020). Forging it can only (a) add
+a label and some comment text or (b) suppress them; (b) restores exactly the
+pre-#263 behaviour, and a human still merges in this lane. The label is
+therefore **advisory** — nothing reads it to decide whether to promote. An
+`UNVERIFIABLE` value that is set but unparsable is treated as owed, because
+failing towards the label is the conservative side of an advisory signal.
+
+**Consequences.**
+
++ Every human-merge PR in a repo with a manual gate carries
+  `needs-manual-verification` until a human removes it — one extra click there.
++ The review prompt grows one section, so review token cost rises slightly on
+  every review, including repos whose gate is machine checks.
++ The AI-merge lane is unchanged, so an `ai-review-ai-merge` repo with a manual
+  test gate can still auto-merge an approve with verification owed. #263 scopes
+  this to pre-preview.
+
+**Source:** `docs/superpowers/specs/2026-12-18-manual-verification-owed-design.md`

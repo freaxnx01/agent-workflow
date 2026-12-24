@@ -1,0 +1,55 @@
+{
+  "verdict": "approve",
+  "summary": "Approved; the gate is a manual playtest.",
+  "concerns": [],
+  "unverifiable": [
+    {
+      "item": "Manual playtest: every level loads",
+      "reason": "the gate is a manual in-browser playtest; pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad pad "
+    },
+    {
+      "item": "owed check 0",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 1",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 2",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 3",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 4",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 5",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 6",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 7",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 8",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 9",
+      "reason": "needs a human"
+    },
+    {
+      "item": "owed check 10",
+      "reason": "needs a human"
+    }
+  ]
+}

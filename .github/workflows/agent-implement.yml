@@ -2464,6 +2464,9 @@ jobs:
       head-sha:         ${{ steps.self_fix.outputs.head-sha || steps.find_pr.outputs.head-sha }}
       reason:           ${{ steps.review.outputs.reason }}
       self-fix-iterations-used: ${{ steps.final.outputs.iterations-used }}
+      # #263: test-gate checks the final review could not run. Advisory: it can
+      # only add a label and comment text, never decide promotion (#535).
+      unverifiable:     ${{ steps.self_fix.outputs.unverifiable || steps.review.outputs.unverifiable }}
     steps:
       - name: Mint pipeline App token (optional)
         # self-fix-pr.sh pushes, and injects whatever GH_TOKEN it is given into
@@ -2839,12 +2842,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
-        run: |
-          # Tolerate a redundant `gh pr ready` (e.g. PR already ready) — a
-          # human still merges, so this must not fail the job.
-          gh pr ready "$PR_NUMBER" --repo "$REPO" || true
-          gh pr comment "$PR_NUMBER" --repo "$REPO" \
-            --body "Reviewed ✓ — promoted to ready. Merge is yours."
+          # #263: agent text reaches the script through env only, never through
+          # `${{ }}` inside `run:`. Empty or `[]` keeps the pre-#263 comment.
+          UNVERIFIABLE: ${{ needs.ai_review_human_merge.outputs.unverifiable }}
+        run: bash .claude-pipeline/scripts/promote-human-merge.sh
 
       - name: Mark issue blocked when review refuses or PR missing
         if: |

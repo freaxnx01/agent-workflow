@@ -67,6 +67,8 @@
 #   reason        free-text explanation (always set)
 #   summary-file  path to the validated agent JSON (for #15)
 #   posted        true|false — whether a new comment was posted this run
+#   unverifiable  one-line JSON array of {item, reason} the reviewer could not
+#                 verify (#263); [] when none
 #
 # Exit codes:
 #   0   success (any verdict, including block and review_failed — agent
@@ -234,6 +236,23 @@ render_comment() {
         jq -r '.concerns[] | "- **\(.severity)**: \(.message)"' "$json_file"
         printf '\n'
       fi
+      # #263: checks the repo's test gate requires that this review could not
+      # run. Not concerns — no code change can run a manual gate — so they get
+      # their own section, and the promotion comment names them again.
+      local owed_count omitted
+      owed_count="$(jq -r '(.unverifiable // []) | length' "$json_file" 2>/dev/null || echo 0)"
+      if [[ "$owed_count" != 0 ]]; then
+        printf '### Verification owed\n\n'
+        jq -r '.unverifiable[] | "- **\(.item)** — \(.reason)"' "$json_file"
+        # Say so when the cap dropped items: a silently truncated list reads as
+        # the whole of what is owed.
+        omitted="$(jq -r '.unverifiable_omitted // 0' "$json_file" 2>/dev/null || echo 0)"
+        if [[ "$omitted" =~ ^[1-9][0-9]*$ ]]; then
+          printf -- '- _(… and %s more the reviewer reported — this list is capped at %s.)_\n' \
+            "$omitted" "$UNVERIFIABLE_CAP"
+        fi
+        printf '\n'
+      fi
     fi
     printf '_Agent: %s · head: `%s`_\n' "$AGENT" "$HEAD_SHA"
     render_review_marker "$verdict" "$json_file"
@@ -268,11 +287,13 @@ post_or_skip() {
 
 finish() {
   local verdict="$1" reason="$2" json_file="$3"
+  normalize_unverifiable "$json_file"
   render_comment "$verdict" "$reason" "$json_file"
   post_or_skip
   emit_output verdict "$verdict"
   emit_output reason "$reason"
   emit_output summary-file "$json_file"
+  emit_output unverifiable "$(jq -c '.unverifiable // []' "$json_file" 2>/dev/null || printf '[]')"
   printf 'verdict=%s (%s)\n' "$verdict" "$reason"
   exit 0
 }
@@ -288,6 +309,36 @@ finish() {
 # review_failed. The raw reply stays on stderr (log_unusable_output).
 write_failed_result() {
   jq -n --arg r "$1" '{verdict:"review_failed", summary:$r, concerns:[]}' > "$RESULT_FILE"
+}
+
+# #263: the reviewer's list of test-gate checks it could not run. Normalised in
+# place so summary-file and the PR comment carry the same array: objects with a
+# non-empty item only, one-line strings, bounded size. Anything unreadable
+# becomes [] — the field is advisory, never a reason to fail a review.
+#
+# What the cap dropped is recorded in `.unverifiable_omitted` and a clipped
+# field keeps a trailing `…`: a reader who cannot tell a 10-item list from a
+# truncated one reads the advisory as complete when it is not.
+UNVERIFIABLE_CAP=10
+UNVERIFIABLE_FIELD_CHARS=300
+normalize_unverifiable() {
+  local json_file="$1" tmp
+  [[ -s "$json_file" ]] || return 0
+  tmp="$(mktemp)"
+  if jq --argjson cap "$UNVERIFIABLE_CAP" --argjson chars "$UNVERIFIABLE_FIELD_CHARS" '
+        def clip: tostring | gsub("[\\r\\n]+"; " ")
+          | if length > $chars then .[0:($chars - 1)] + "…" else . end;
+        [(.unverifiable // []) | if type == "array" then .[] else empty end
+          | select(type == "object")
+          | {item: ((.item // "") | clip), reason: ((.reason // "") | clip)}
+          | select(.item != "")] as $owed
+        | .unverifiable = ($owed | .[0:$cap])
+        | .unverifiable_omitted = ([(($owed | length) - $cap), 0] | max)' \
+      "$json_file" > "$tmp" 2>/dev/null; then
+    mv "$tmp" "$json_file"
+  else
+    rm -f "$tmp"
+  fi
 }
 
 # --- 1) diff fetch + size guard ------------------------------------------
