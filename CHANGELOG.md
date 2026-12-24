@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
+  from that plan, even when its description mentions another plan file (#1056).
 - **labels:** `ensure-issue-labels.sh` no longer reports every failed label
   create as `present:`. It reads the label list once to tell "already exists"
   from a real failure, prints `failed: <name>: <reason>`, and exits 64 under
