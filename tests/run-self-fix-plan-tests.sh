@@ -106,6 +106,16 @@ assert_eq "a file two tasks name is reported for both" \
   "$(printf '1\tscripts/a.sh\n2\tscripts/a.sh')" \
   "$(loss "$T/before-shared.txt" "$T/after-shared.txt" "$T/body-shared.md")"
 
+# Whole-line matches on both sides: `scripts/a.sh.bak` is not `scripts/a.sh`.
+printf '%s\n' scripts/a.sh scripts/a.sh.bak > "$T/before-bak.txt"
+printf 'scripts/a.sh.bak\n' > "$T/after-bak.txt"
+assert_eq "a dropped file is lost even when a longer path still changes" \
+  "$(printf '1\tscripts/a.sh\n2\tscripts/a.sh')" \
+  "$(loss "$T/before-bak.txt" "$T/after-bak.txt" "$T/body-shared.md")"
+: > "$T/after-none.txt"
+assert_eq "a longer path the PR changed does not stand in for a planned one" "" \
+  "$(loss "$T/after-bak.txt" "$T/after-none.txt" "$T/body-shared.md")"
+
 printf 'Just a description, no plan.\n' > "$T/plain.md"
 rc=0
 out="$(loss "$T/all.txt" "$T/after-task1.txt" "$T/plain.md")" || rc=$?
@@ -273,6 +283,18 @@ write_agent agent-revert-probe \
   "printf 'more\\n' >> scripts/exclude.sh"
 write_agent agent-edit-probe "printf 'more\\n' >> scripts/probe.sh"
 write_agent agent-delete-unplanned 'git rm -q notes.txt'
+write_agent agent-edit-exclude "printf 'more\\n' >> scripts/exclude.sh"
+write_agent agent-restore-tip-hardening \
+  'git checkout origin/main -- docs/hardening.md' \
+  "printf 'more\\n' >> scripts/exclude.sh"
+# The agent's own command substitution, run inside the agent, not here.
+# shellcheck disable=SC2016
+write_agent agent-restore-mergebase-hardening \
+  'git checkout "$(git merge-base origin/main HEAD)" -- docs/hardening.md' \
+  "printf 'more\\n' >> scripts/exclude.sh"
+write_agent agent-remove-plan \
+  "rm -f '$T/body-gone.md'" \
+  "printf 'more\\n' >> scripts/exclude.sh"
 write_agent agent-capture-prompt \
   "cp \"\$1\" '$T/prompt.txt'" \
   "printf 'more\\n' >> scripts/exclude.sh"
@@ -362,6 +384,131 @@ make_pr_repo
 )
 run_fix agent-edit-probe
 assert_eq "a base branch that moved on does not fire the guard" "0" "$RC"
+
+# move_base <file> <line>: main moves on by one more line in <file>, after the
+# PR branched off.
+move_base() {
+  (
+    cd "$WORK"
+    git checkout -q main
+    printf '%s\n' "$2" >> "$1"
+    git add -A
+    git -c user.email=t@e -c user.name=t commit -q -m 'base moved on'
+    git push -q origin main
+    git checkout -q fix-branch
+    git fetch -q origin
+  )
+}
+
+# The PR leaves <file> as main had it when the PR branched off.
+unplan_file() {
+  (
+    cd "$WORK"
+    git checkout -q origin/main -- "$1"
+    git -c user.email=t@e -c user.name=t commit -q -m "drop $1 from the PR"
+    git push -q origin fix-branch
+  )
+}
+
+make_pr_repo
+move_base docs/hardening.md main-moved
+before="$(remote_head)"
+run_fix agent-restore-tip-hardening
+comment="$(cat "$T/gh-body.log")"
+assert_eq "restoring a planned file to the moved base tip exits 3" "3" "$RC"
+assert_eq "and the branch on the remote did not move" "$before" "$(remote_head)"
+assert_contains "and the comment names the restored file" 'docs/hardening.md' "$comment"
+
+make_pr_repo
+move_base docs/hardening.md main-moved
+before="$(remote_head)"
+run_fix agent-restore-mergebase-hardening
+assert_eq "restoring a planned file to the merge base exits 3 when the base moved" "3" "$RC"
+assert_eq "and that branch did not move either" "$before" "$(remote_head)"
+
+make_pr_repo
+unplan_file docs/hardening.md
+move_base docs/hardening.md main-moved
+before="$(remote_head)"
+run_fix agent-restore-tip-hardening
+assert_eq "syncing a planned file the PR never changed is a normal fix" "0" "$RC"
+assert_ne "and it reaches the remote" "$before" "$(remote_head)"
+
+make_pr_repo
+move_base scripts/probe.sh fixed
+run_fix agent-edit-exclude
+assert_eq "a planned change main already has is no work to lose" "0" "$RC"
+
+make_pr_repo
+before="$(remote_head)"
+cp "$BODY" "$T/body-gone.md"
+run_fix agent-remove-plan ISSUE_BODY_FILE="$T/body-gone.md"
+assert_eq "a guard that cannot check the fix holds it" "1" "$RC"
+assert_contains "and says it is not pushing" 'could not check the fix against the plan' "$OUT"
+assert_eq "and the branch did not move" "$before" "$(remote_head)"
+
+make_pr_repo
+before="$(remote_head)"
+run_fix agent-revert-task3 ISSUE_BODY_FILE="$T/plain.md"
+assert_eq "a body without a plan lets the fix go ahead" "0" "$RC"
+assert_contains "a body without a plan says the guard is off" \
+  '::warning::self-fix-pr: could not read the plan; the plan guard is off' "$OUT"
+assert_ne "and the fix reaches the remote" "$before" "$(remote_head)"
+
+# ---------------------------------------------------------------------------
+section "self-fix-pr.sh — the clone path reads the plan itself"
+
+# gh clones from the local bare remote; every other call goes to the shared
+# mock. The script points origin at github.com with the token in it -- the
+# insteadOf rewrite sends that URL back to the local remote, so nothing here
+# can reach the network.
+mkdir -p "$T/clone-bin"
+cat > "$T/clone-bin/gh" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ "\${1:-} \${2:-}" == "repo clone" ]]; then
+  exec git clone -q "\$CLONE_REMOTE" "\$4"
+fi
+exec '$MOCKS/gh' "\$@"
+EOF
+chmod +x "$T/clone-bin/gh"
+
+# run_clone_fix <agent> [extra env assignments...] → RC, OUT
+run_clone_fix() {
+  local agent="$T/$1"; shift
+  local dir; dir="$(mktemp -d "$T/clone.XXXXXX")"
+  : > "$T/gh.log"; : > "$T/gh-body.log"; rm -f "$T/plan.map.seen"
+  RC=0
+  OUT="$(env PATH="$T/clone-bin:$MOCKS:$PATH" CLONE_REMOTE="$REMOTE" \
+    GH_MOCK_LOG="$T/gh.log" GH_MOCK_BODY_LOG="$T/gh-body.log" GH_MOCK_STDOUT_MAP="$T/plan.map" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://$REMOTE.insteadOf" \
+    GIT_CONFIG_VALUE_0="https://x-access-token:test-token@github.com/o/r.git" \
+    GH_TOKEN=test-token WORK_DIR="$dir" SKIP_CLONE=0 REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
+    ISSUE_BODY_FILE= PR_BASE_REF= FIX_AGENT_CMD="$agent" "$@" \
+    bash "$SELF_FIX_PR" 99 "$CONCERNS" 2>&1)" || RC=$?
+}
+
+write_plan_map "$T/pr.json"
+make_pr_repo
+before="$(remote_head)"
+run_clone_fix agent-revert-task3
+assert_eq "a cloned fix that reverts a plan task exits 3" "3" "$RC"
+assert_eq "and the branch on the remote did not move" "$before" "$(remote_head)"
+assert_contains "and the comment names the task" 'Task 3' "$(cat "$T/gh-body.log")"
+
+make_pr_repo
+before="$(remote_head)"
+run_clone_fix agent-edit-probe
+assert_eq "a cloned normal fix exits 0" "0" "$RC"
+assert_ne "and is pushed" "$before" "$(remote_head)"
+
+make_pr_repo
+before="$(remote_head)"
+run_clone_fix agent-revert-task3 GH_MOCK_FAIL_MAP="$T/plan-fail.map"
+assert_eq "a plan that cannot be fetched does not block the fix" "0" "$RC"
+assert_contains "and is annotated" \
+  '::warning::self-fix-pr: could not read the plan; the plan guard is off' "$OUT"
+assert_ne "and the fix is pushed" "$before" "$(remote_head)"
 
 # ---------------------------------------------------------------------------
 section "self-fix prompt — the plan the fix agent must not revert"

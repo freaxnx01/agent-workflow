@@ -56,8 +56,9 @@
 #                     clone; set directly by Layer-1 tests. Without it the plan
 #                     guard below is off and the prompt says no plan was read.
 #   PR_BASE_REF       The PR's base branch. Filled alongside ISSUE_BODY_FILE;
-#                     the guard measures the PR's own changes against
-#                     `git merge-base origin/$PR_BASE_REF HEAD`.
+#                     the guard counts a file as changed by the PR while it
+#                     differs from both `git merge-base origin/$PR_BASE_REF
+#                     HEAD` and the tip of origin/$PR_BASE_REF.
 #   SELF_FIX_SCOPE_FILE
 #                     File that receives the plan tasks and acceptance criteria
 #                     as Markdown (empty when no plan is known).
@@ -219,18 +220,40 @@ bash "$SCRIPT_DIR/exclude-sandbox-placeholders.sh" "$WORK_DIR"
 
 # --- plan guard: the PR's own changed files, before the fix (#1064) -------
 
-# Measured against the merge base, not the base branch tip: a base branch that
-# moved on after the PR opened would otherwise put other people's files into
-# the list, and dropping one of those would read as work this fix removed.
+# A file the PR still changes differs from the merge base AND from the base
+# branch tip. The merge base alone keeps other people's files out once the base
+# moved on (dropping one of those is no work this fix removed). The tip catches
+# a fix that restores a planned file to what the base has now: that file still
+# differs from the merge base, yet merging the PR would add nothing to it. The
+# tip is read on every call, so an agent that fetched is measured against what
+# it fetched.
+paths_changed_since() {
+  ( cd "$WORK_DIR" && git -c core.quotePath=false diff --name-only --no-renames "$1" HEAD ) \
+    | LC_ALL=C sort -u
+}
+
 changed_files() {
-  ( cd "$WORK_DIR" && git -c core.quotePath=false diff --name-only --no-renames "$MERGE_BASE" HEAD )
+  local since_base="$TMP_ROOT/changed-since-base.txt" since_tip="$TMP_ROOT/changed-since-tip.txt"
+  paths_changed_since "$MERGE_BASE" > "$since_base"
+  paths_changed_since "origin/$PR_BASE_REF" > "$since_tip"
+  LC_ALL=C comm -12 "$since_base" "$since_tip"
+}
+
+# The guard needs a plan that names files: a body without one has nothing to
+# compare, and saying nothing would read as "checked, nothing lost".
+plan_names_files() {
+  local records
+  records="$(plan_records "$1")"
+  [[ "$records" == F$'\t'* || "$records" == *$'\n'F$'\t'* ]]
 }
 
 PLAN_GUARD=0
 MERGE_BASE=''
 BEFORE_FILES="$TMP_ROOT/files-before.txt"
 if [[ -n "${ISSUE_BODY_FILE:-}" && -r "${ISSUE_BODY_FILE:-}" ]]; then
-  if MERGE_BASE="$( cd "$WORK_DIR" && git merge-base "origin/${PR_BASE_REF:-}" HEAD 2>/dev/null )" \
+  if ! plan_names_files "$ISSUE_BODY_FILE"; then
+    printf '::warning::self-fix-pr: could not read the plan; the plan guard is off for this fix\n'
+  elif MERGE_BASE="$( cd "$WORK_DIR" && git merge-base "origin/${PR_BASE_REF:-}" HEAD 2>/dev/null )" \
      && [[ -n "$MERGE_BASE" ]]; then
     changed_files > "$BEFORE_FILES"
     PLAN_GUARD=1
