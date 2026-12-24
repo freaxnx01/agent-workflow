@@ -1130,10 +1130,24 @@ assert_eq "classify_issue_InlinePlanNoPointer: matches the inlined tier" \
 assert_not_contains "classify_issue_InlinePlanNoPointer: no fallback suffix" \
   "unplanned default" "$OUT"
 
-# The pointer wins: the committed file is the source of truth.
+# The inline plan wins (#1056): a plan path elsewhere in the body may belong to
+# another item. $small_repo's p.md has 1 task, so a pointer win would show.
 classify_in "$small_repo" "$(printf '%s\n<p>Plan: <code>docs/superpowers/plans/p.md</code></p>' "$(inline_body 6)")"
-assert_eq "classify_issue_PointerWinsOverInline: sized from the 1-task file" \
-  "$(inlined_budget 1)" "$BUDGET"
+assert_eq "classify_issue_InlineWinsOverLaterPointer: sized from the 6 inline tasks" \
+  "$(inlined_budget 6)" "$BUDGET"
+
+classify_in "$small_repo" "$(printf 'the title\n## Consequences\nReplaces docs/superpowers/plans/p.md.\n%s' "$(inline_body 6)")"
+assert_eq "classify_issue_InlineWinsOverEarlierPointer: sized from the 6 inline tasks" \
+  "$(inlined_budget 6)" "$BUDGET"
+
+classify_in "$small_repo" "$(printf 'the title\n## Consequences\nReplaces docs/superpowers/plans/missing.md.\n%s' "$(inline_body 6)")"
+assert_eq "classify_issue_InlineIgnoresMissingPointer: sized from the 6 inline tasks" \
+  "$(inlined_budget 6)" "$BUDGET"
+assert_not_contains "classify_issue_InlineIgnoresMissingPointer: no fallback suffix" \
+  "unplanned default" "$OUT"
+
+classify_in "$small_repo" "$(inline_body 6)" 'turns:50'
+assert_eq "classify_issue_TagWinsOverInline: tag beats the inline plan" "50" "$BUDGET"
 
 classify_in "$small_repo" 'Do the thing, no plan anywhere'
 assert_contains "classify_issue_NeitherKeepsSuffix: suffix stays" \

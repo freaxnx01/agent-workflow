@@ -2383,6 +2383,13 @@ converter the host does not have.
 + #651's plan-file lookup is the fallback for HTML items.
 + No elision below 1,000,000 characters; above that the run stops.
 
+**Amendment (2026-12-23, #1056).** "A pointer still wins" is reversed: when the
+body has an inline `## Implementation Plan`, `classify_issue` sizes from it and
+does not look for a pointer. `azdo_plan_pointer` takes the first plan path
+anywhere in the description, so an item that merely mentioned an older plan was
+sized from that one. The pointer now applies only to a body without an inline
+plan, which is the HTML item of ADR-017.
+
 **Source:** `docs/superpowers/specs/2026-11-23-azdo-markdown-work-items-design.md`
 
 ## ADR-026 — PR validation runs on its own agent pool (2026-11-27)
