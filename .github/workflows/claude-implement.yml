@@ -12,8 +12,9 @@ name: Claude Implement (reusable, DEPRECATED)
 # `@v1` caller transparently runs the v1 `agent-implement.yml`).
 #
 # Migrate the `uses:` path to `agent-implement.yml` (identical interface); this
-# shim is removed at the next major (v2). Keep this input/secret/output list in
-# lockstep with agent-implement.yml until then.
+# shim is kept through v2 and removed at `v3` (docs/CONSUMER-SETUP.md section 1).
+# Keep this input/secret/output list in lockstep with agent-implement.yml until
+# then — `tests/run-shim-lockstep-tests.sh` enforces it.
 #
 # No top-level `permissions:` block on purpose: a pass-through must not cap the
 # permissions the consumer granted, or the downstream jobs lose the write scopes
@@ -39,15 +40,24 @@ on:
       app-token-workflows-write:
         type: boolean
         default: false
+      # `default-model`, `agent` and `max-turns` keep the shim's own v1 values on
+      # purpose — aligning them would re-route existing shim callers onto another
+      # agent and OpenRouter billing. Every other default matches the callee.
       default-model:
         type: string
         default: claude-sonnet-5
+      review-model:
+        type: string
+        default: claude-opus-5
       agent:
         type: string
         default: claude
       timeout-minutes:
         type: number
         default: 30
+      claude-timeout-minutes:
+        type: number
+        default: 10
       max-turns:
         type: number
         default: 30
@@ -63,6 +73,15 @@ on:
       dry-run:
         type: boolean
         default: false
+      escalate-on-retry:
+        type: boolean
+        default: true
+      escalate-model:
+        type: string
+        default: claude-sonnet-5
+      max-attempts:
+        type: number
+        default: 2
       local-scripts:
         type: boolean
         default: false
@@ -90,9 +109,24 @@ on:
       auto-review:
         type: boolean
         default: false
+      ai-review-ai-merge:
+        type: boolean
+        default: false
       pre-preview:
         type: boolean
         default: false
+      ai-review-human-merge:
+        type: boolean
+        default: false
+      self-fix:
+        type: boolean
+        default: false
+      self-fix-max-iterations:
+        type: number
+        default: 2
+      stub-self-fix-verdict-sequence:
+        type: string
+        default: ''
       pipeline-author-allowlist:
         type: string
         default: 'github-actions[bot]'
@@ -115,6 +149,11 @@ on:
       PIPELINE_APP_ID:
         required: false
       PIPELINE_APP_PRIVATE_KEY:
+        required: false
+      # Optional (#517, #518): the ntfy push for the paused-pipeline alarm.
+      NTFY_TOKEN:
+        required: false
+      NTFY_URL:
         required: false
     outputs:
       outcome:
@@ -149,12 +188,17 @@ jobs:
       allow-shared-gate-runner: ${{ inputs.allow-shared-gate-runner }}
       app-token-workflows-write: ${{ inputs.app-token-workflows-write }}
       default-model: ${{ inputs.default-model }}
+      review-model: ${{ inputs.review-model }}
       agent: ${{ inputs.agent }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
+      claude-timeout-minutes: ${{ inputs.claude-timeout-minutes }}
       max-turns: ${{ inputs.max-turns }}
       pipeline-repo: ${{ inputs.pipeline-repo }}
       pipeline-ref: ${{ inputs.pipeline-ref }}
       dry-run: ${{ inputs.dry-run }}
+      escalate-on-retry: ${{ inputs.escalate-on-retry }}
+      escalate-model: ${{ inputs.escalate-model }}
+      max-attempts: ${{ inputs.max-attempts }}
       local-scripts: ${{ inputs.local-scripts }}
       stub-claude: ${{ inputs.stub-claude }}
       stub-fixture: ${{ inputs.stub-fixture }}
@@ -164,6 +208,11 @@ jobs:
       stub-pr-files: ${{ inputs.stub-pr-files }}
       attempt: ${{ inputs.attempt }}
       auto-review: ${{ inputs.auto-review }}
+      ai-review-ai-merge: ${{ inputs.ai-review-ai-merge }}
       pre-preview: ${{ inputs.pre-preview }}
+      ai-review-human-merge: ${{ inputs.ai-review-human-merge }}
+      self-fix: ${{ inputs.self-fix }}
+      self-fix-max-iterations: ${{ inputs.self-fix-max-iterations }}
+      stub-self-fix-verdict-sequence: ${{ inputs.stub-self-fix-verdict-sequence }}
       pipeline-author-allowlist: ${{ inputs.pipeline-author-allowlist }}
     secrets: inherit

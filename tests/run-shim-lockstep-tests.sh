@@ -23,10 +23,11 @@
 # Outputs are deliberately out of scope: the shim's output *keys* are v1-spelled
 # aliases on purpose, and a missing output does not hard-fail a run.
 #
-# Every assertion is also driven against a deliberately broken copy (the
-# mutations below): a guard that no longer looks at anything must fail here,
-# not pass silently. Each mutation asserts the *delta* — the problem line is
-# absent from the unmutated report and present after the mutation.
+# Every problem `check()` can report is also driven against a deliberately
+# broken copy (one mutation per branch below): a guard that no longer looks at
+# anything must fail here, not pass silently. Each mutation asserts the
+# *delta* — the problem line is absent from the unmutated report and present
+# after the mutation.
 #
 # Usage: tests/run-shim-lockstep-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.
@@ -139,16 +140,26 @@ if kind == "drop-shim-input":
     drop("claude-implement.yml", block("claude-implement.yml", shim, "inputs"), "input", "self-fix")
 elif kind == "add-callee-input":
     block("agent-implement.yml", wf, "inputs")["new-knob"] = {"type": "string", "default": ""}
+elif kind == "add-shim-input":
+    # Declared *and* forwarded, so only the shim-only branch fires.
+    block("claude-implement.yml", shim, "inputs")["shim-only-knob"] = {"type": "string", "default": ""}
+    forward_with()["shim-only-knob"] = "${{ inputs.shim-only-knob }}"
 elif kind == "drop-forward":
     drop("claude-implement.yml", forward_with(), "forwarded input", "review-model")
+elif kind == "add-forward":
+    forward_with()["ghost-knob"] = "${{ inputs.ghost-knob }}"
 elif kind == "change-type":
     entry("claude-implement.yml", shim, "inputs", "max-attempts")["type"] = "string"
+elif kind == "change-required":
+    entry("claude-implement.yml", shim, "inputs", "issue-number")["required"] = False
 elif kind == "change-default":
     entry("claude-implement.yml", shim, "inputs", "escalate-on-retry")["default"] = False
 elif kind == "align-frozen-default":
     entry("claude-implement.yml", shim, "inputs", "agent")["default"] = "opencode"
 elif kind == "drop-shim-secret":
     drop("claude-implement.yml", block("claude-implement.yml", shim, "secrets"), "secret", "NTFY_URL")
+elif kind == "add-shim-secret":
+    block("claude-implement.yml", shim, "secrets")["SHIM_ONLY_SECRET"] = {"required": False}
 else:
     sys.exit(f"unknown mutation {kind}")
 
@@ -157,10 +168,18 @@ yaml.safe_dump(shim, open(shim_out, "w"), sort_keys=False)
 PY
 }
 
+summary() {
+  printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+  if [[ "$FAIL" -gt 0 ]]; then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi
+}
+
 printf '\n── #379 the shipped shim is in lockstep with agent-implement.yml ──\n'
 if ! out="$(check "$WF" "$SHIM" 2>"$T/err")"; then
   fail "claude-implement.yml matches agent-implement.yml" "the checker itself failed: $(cat "$T/err")"
-  out=''
+  # Stop: without a clean report the delta guards below would compare each
+  # mutation against an empty baseline and pass vacuously, so a broken checker
+  # would read as "mutations look detected" instead of as one hard failure.
+  summary
 elif [[ -n "$out" ]]; then
   fail "claude-implement.yml matches agent-implement.yml" "$out"
 else
@@ -172,11 +191,15 @@ printf '\n── #379 guard catches each broken copy ──\n'
 for spec in \
   "drop-shim-input:missing input 'self-fix'" \
   "add-callee-input:missing input 'new-knob'" \
+  "add-shim-input:input 'shim-only-knob' not in agent-implement.yml" \
   "drop-forward:input 'review-model' not forwarded verbatim" \
+  "add-forward:forwards undeclared input 'ghost-knob'" \
   "change-type:input 'max-attempts' type differs" \
+  "change-required:input 'issue-number' required differs" \
   "change-default:input 'escalate-on-retry' default is" \
   "align-frozen-default:input 'agent' default is 'opencode', want 'claude'" \
-  "drop-shim-secret:missing secret 'NTFY_URL'"; do
+  "drop-shim-secret:missing secret 'NTFY_URL'" \
+  "add-shim-secret:secret 'SHIM_ONLY_SECRET' not in agent-implement.yml"; do
   kind="${spec%%:*}"; want="${spec#*:}"
   if ! mutate "$kind" 2>"$T/err"; then
     fail "flags $kind" "the mutation could not be applied: $(cat "$T/err")"
@@ -197,5 +220,4 @@ for spec in \
   fi
 done
 
-printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
-if [[ "$FAIL" -gt 0 ]]; then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi
+summary
