@@ -1,6 +1,6 @@
 ---
 description: List open issues that are not WIP (no open PR), not parked, and not roadmap, newest first — optionally scoped to one milestone
-argument-hint: "[<milestone> | pick]"
+argument-hint: "[<milestone> | --milestone <name> | pick]"
 ---
 
 Detect the forge, then run the matching section below.
@@ -16,9 +16,17 @@ The argument is **optional** and chooses which issues to list:
 
 | Argument | Meaning |
 | --- | --- |
-| *(none)* | Every in-scope issue, repo-wide. The default, unchanged. |
-| `pick` | List the open milestones with their open counts, ask which to list, then scope to the answer. |
-| `<name>` | Scope to one milestone — exact title, else a **unique** case-insensitive substring. |
+| *(none)* | Every in-scope issue. The default, unchanged. |
+| `pick`, or `--milestone` with no name | List the milestones with their open counts, ask which one, then scope to the answer. |
+| `<name>`, `--milestone <name>` or `--milestone=<name>` | Scope to one milestone — exact title, else a **unique** case-insensitive substring. |
+
+The name is **everything after the flag**, minus one pair of surrounding quotes, so
+a title with spaces needs no quoting. Text before the flag, or any other flag →
+print the usage line and **stop**.
+
+**Always look the name up, on every forge, even when it looks exact.** A filter on a
+title that does not exist returns an empty list and exit 0 (`gh issue list
+--milestone` does), so a typo would read as "nothing open".
 
 Resolving `<name>`:
 
@@ -36,13 +44,11 @@ Resolving `<name>`:
 > never resolves silently, and every row prints its milestone, so a wrong guess
 > is visible immediately rather than persisted.
 
-**The milestones lookup is not optional on GitHub, even for an exact title.**
-`/triage` filters with `gh issue list --milestone "<title>"` and so can skip the
-lookup when the title is already exact. `/issues` cannot: it runs a GraphQL query
-(it needs the timeline to drop WIP issues) and GraphQL filters by milestone
-**number**, not title. There is no path from a user-typed title to a
-`milestoneNumber` without listing the milestones first. Run the lookup on every
-scoped invocation.
+**On GitHub the lookup is doubly unavoidable here.** Every forge needs it to
+catch a typo (see above). `/issues` additionally *cannot* filter without it: it
+runs a GraphQL query (it needs the timeline to drop WIP issues) and GraphQL
+filters by milestone **number**, not title. There is no path from a user-typed
+title to a `milestoneNumber` without listing the milestones first.
 
 Whenever a milestone **is** in scope, say which one you scoped to.
 
@@ -271,6 +277,7 @@ Resolve org/project/repo from the remote with the shared helper — it handles t
 
 ```bash
 source "$HOME/.claude/scripts/lib/detect-forge.sh"
+source "$HOME/.claude/scripts/lib/azdo.sh"
 resolve_azdo_context || { echo "not an Azure DevOps remote"; exit 1; }
 org_url="https://dev.azure.com/$AZDO_ORG"
 # Legacy remotes: if the remote host ends in .visualstudio.com and the call above
@@ -319,13 +326,14 @@ escape hatch returns rows in the same shell with the same token. Go through
 
 ```bash
 # $closed is the list derived in step 1 — never a literal.
+iteration=""   # step 5: the resolved iteration path when scoped
 wiql="SELECT [System.Id]
 FROM WorkItems
 WHERE [System.TeamProject] = @project
   AND [System.AreaPath] UNDER '$AZDO_PROJECT\\$AZDO_REPO'
   AND [System.State] NOT IN ($closed)
   AND [System.Tags] NOT CONTAINS 'parked'
-  AND [System.Tags] NOT CONTAINS 'roadmap'
+  AND [System.Tags] NOT CONTAINS 'roadmap'$(azdo_iteration_clause "$iteration")
 ORDER BY [System.CreatedDate] DESC"
 
 az devops invoke --org "$org_url" --area wit --resource wiql \
@@ -342,6 +350,11 @@ escaping breaks.
 `@project` resolves against `--route-parameters project=`, so the team-project
 clause needs no quoting of its own. The single backslash in `'$AZDO_PROJECT\\$AZDO_REPO'`
 is correct and survives bash → `az` → REST → the WIQL parser intact.
+
+`azdo_iteration_clause` expands to **nothing** while `iteration` is empty, so an
+unscoped run sends exactly the query it always did. Step 5 fills `iteration` in
+before this fence runs — resolve first, query once. It has to sit on the last
+`WHERE` line and not after `ORDER BY`, which WIQL rejects.
 
 **Interpolate the state list from step 1 — never write state names out.** They are
 template-specific: a **Basic** project derives `Closed, Completed, Done, Inactive,
@@ -493,29 +506,39 @@ render-time sort bolted on, and neither may give up its order preservation.
 ### Step 5 — the milestone argument maps to Iteration Path
 
 A milestone on this forge is an **iteration** (see ADR-012 for why Iteration Path
-and not Area Path or a parent Feature). When the argument resolves to one, add a
-clause to the step-2 query:
+and not Area Path or a parent Feature). **Resolve the name here, before running
+step 2** — that fence reads `iteration`, so the lookup has to have happened.
 
 ```bash
-az boards iteration project list --org "$org_url" --project "$AZDO_PROJECT" \
-  --depth 3 --output json --only-show-errors --query 'children[].{name:name,path:path}'
+azdo_iteration_dates     # <System.IterationPath><TAB><finish date>, parents first
 ```
 
-```text
-AND [System.IterationPath] UNDER '<resolved iteration path>'
-```
+Resolution rules:
 
-`children[]`, not a top-level `[]`, for the same reason as the area listing in
-step 3: the response is a single object, so `'[].{…}'` silently returns nothing.
-`children` is `null` on a project with no iterations, so ``length(children)``
-errors — `children[]` yields nothing instead.
+- Match the name against an iteration's **last path segment** or its **full
+  path**, case-insensitively, exact before substring. Two iterations sharing a
+  last segment (`Sprint 1\Week A` and `Sprint 2\Week A`) are **ambiguous** — print
+  the list and ask, the same as a name that matches nothing. Never fall back to
+  every work item.
+- **`backlog` means the project root**, i.e. the row whose path is just the
+  project name — that is where an unscheduled work item sits on this forge, and
+  it is what `/parked repark` and `/roadmap defer` move items to. If an iteration
+  is genuinely *named* `backlog`, that name wins; say which you used.
+- The second column is the **finish date**; `9999-12-31` means the iteration has
+  none. It is the due date the table prints, and what orders the list in `pick`.
 
-`--depth` defaults to 1 here too, and **iterations nest** — unlike a flat GitHub
-milestone — so a depth-1 listing hides the sprints that actually hold work items.
-Verified: with `Sprint 1\Week A` present, both `--depth 1` **and the default**
-report `Sprint 1` as having no children, while `--depth 2` and `--depth 3` show
-`Week A`. Match the argument against the leaf **name**, but filter on the full
-**path**.
+Then set `iteration` to the full path from column one and run step 2;
+`azdo_iteration_clause` turns it into the WIQL condition, using `=` at the
+project root and `UNDER` below it.
+
+Two reasons this goes through the helper rather than a `--query` on the listing.
+**Iterations nest** — unlike a flat GitHub milestone — so a first-level listing
+hides the sprints that actually hold work items; verified, with `Sprint 1\Week A`
+present both `--depth 1` **and the default** report `Sprint 1` as childless. And a
+node's `path` is `\MyProject\Iteration\Sprint 1`, while `System.IterationPath`
+stores `MyProject\Sprint 1` — filtering on the raw path matches **no work item at
+all**, silently. `azdo_iteration_dates` descends and converts; see
+`scripts/lib/azdo.sh`.
 
 Show a compact table — id, title, **iteration + finish date**, tags, age (relative), author. Render a work item with no iteration as `no milestone` rather than a blank column, so the column reads the same as on the other forges. No preamble. If there are none, just say so — and when an iteration was in scope, say which one, so "none" doesn't read as "nothing anywhere".
 

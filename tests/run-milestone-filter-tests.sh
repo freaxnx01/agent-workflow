@@ -1,0 +1,382 @@
+#!/usr/bin/env bash
+#
+# run-milestone-filter-tests.sh — Layer-1 tests for `--milestone` on /issues,
+# /triage, /queue and /done (#1003).
+#
+# These run the commands' own text rather than grep it: each case pulls the
+# ```bash fences out of a command's section and executes them against fixture
+# JSON, with `gh` and `tea` replaced by stubs that serve the fixtures through
+# the real jq and log every call. The Azure DevOps fences run against the real
+# scripts/lib/azdo.sh with tests/mocks/az behind it, so the WIQL is asserted as
+# the server would receive it.
+#
+# Every forge is covered scoped AND unscoped, because the acceptance criterion
+# has two halves: a scoped run shows one milestone, and an unscoped run is
+# byte-for-byte the command that ran before.
+#
+# Usage: tests/run-milestone-filter-tests.sh
+# Exit codes: 0 all pass; 1 at least one assertion failed.
+set -euo pipefail
+IFS=$'\n\t'
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CMDS="$ROOT/commands"
+MOCKS="$ROOT/tests/mocks"
+FIXTURES="$ROOT/tests/fixtures"
+LIB="$ROOT/scripts/lib/azdo.sh"
+
+PASS=0
+FAIL=0
+FAIL_NAMES=()
+
+if [[ -t 1 ]] && [[ -z "${NO_COLOR:-}" ]]; then
+  C_GREEN=$'\033[32m'; C_RED=$'\033[31m'; C_DIM=$'\033[2m'; C_OFF=$'\033[0m'
+else
+  C_GREEN=''; C_RED=''; C_DIM=''; C_OFF=''
+fi
+
+SECTION=''
+section() { SECTION="$1"; printf '\n%s── %s ──%s\n' "$C_DIM" "$1" "$C_OFF"; }
+pass() { PASS=$((PASS + 1)); printf '  %s✓%s %s\n' "$C_GREEN" "$C_OFF" "$1"; }
+fail() {
+  FAIL=$((FAIL + 1)); FAIL_NAMES+=("$SECTION — $1")
+  printf '  %s✗%s %s\n' "$C_RED" "$C_OFF" "$1"
+  [ $# -gt 1 ] && printf '      %s\n' "$2"
+  return 0
+}
+# ok <name> <detail> <command...> — pass when the command succeeds
+ok() { local name="$1" detail="$2"; shift 2; if "$@"; then pass "$name"; else fail "$name" "$detail"; fi; }
+# no <name> <detail> <command...> — pass when the command fails
+no() { local name="$1" detail="$2"; shift 2; if "$@"; then fail "$name" "$detail"; else pass "$name"; fi; }
+has() { [[ "$1" == *"$2"* ]]; }
+# before <text> <a> <b> — true when <a> occurs in <text> ahead of <b>.
+before() { [[ "$1" == *"$3"* ]] && [[ "${1%%"$3"*}" == *"$2"* ]]; }
+
+# fail_closed — the stubs reject a call they do not recognise, but the extracted
+# command text runs without errexit, so that rejection would otherwise leave RC
+# at 0 and a mistyped forge call would still read as "runs cleanly".
+fail_closed() {
+  case "$OUT" in
+    *"unexpected gh call"*|*"unexpected tea call"*|*"az mock: no fixture for"*)
+      fail "no unrecognised forge call" "$OUT" ;;
+  esac
+}
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+# --- extracting the command text --------------------------------------------
+
+# blocks <file> <h2 title> <h3 title> [index] — the ```bash fences under
+# "## <h2>" > "### <h3>", concatenated; with an index, only that fence (1-based).
+blocks() {
+  awk -v h2="## $2" -v h3="### $3" -v want="${4:-0}" '
+    $0 == h2 { in2 = 1; next }
+    in2 && /^## / { in2 = 0 }
+    in2 && $0 == h3 { in3 = 1; next }
+    in3 && /^##+ / { in3 = 0 }
+    in3 && /^```bash$/ { code = 1; n++; next }
+    code && /^```$/ { code = 0; next }
+    code && (want == 0 || n == want) { print }
+  ' "$1"
+}
+
+# fence <file> <h2 title> <n> — the n-th ```bash fence under "## <h2>", whatever
+# h3 it sits under (1-based). /issues, /queue and /triage keep their listing
+# fences directly under "## GitHub" with no "###" above them, so `blocks` on its
+# own cannot reach them.
+fence() {
+  awk -v h2="## $2" -v want="$3" '
+    $0 == h2 { in2 = 1; next }
+    in2 && /^## / { in2 = 0 }
+    in2 && /^```bash$/ { code = 1; n++; next }
+    code && /^```$/ { code = 0; next }
+    code && n == want { print }
+  ' "$1"
+}
+
+# section_text <file> <h2 title> — everything under "## <h2>", prose included.
+section_text() {
+  awk -v h2="## $2" '
+    $0 == h2 { in2 = 1; next }
+    in2 && /^## / { in2 = 0 }
+    in2 { print }
+  ' "$1"
+}
+
+# arg_section <file> — the text of "## Argument — optional milestone scope".
+arg_section() {
+  awk '
+    /^## Argument/ { in1 = 1; next }
+    in1 && /^## / { in1 = 0 }
+    in1 { print }
+  ' "$1"
+}
+
+# --- rewriting a fence into its scoped / unscoped form -----------------------
+#
+# The commands are prompts: they carry the scoped form with a `<placeholder>` an
+# agent fills in, and say in prose which line to drop when unscoped. These
+# apply exactly those two instructions, so what runs here is what the command
+# tells an agent to run — not a paraphrase of it.
+
+# sed_escape <text> — <text> safe as a sed replacement. An iteration path is
+# `MyProject\Sprint 1`, and an unescaped backslash is eaten by sed.
+sed_escape() { printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'; }
+
+# unscoped — the doc's own "omit the milestone flag" form of a scoped fence.
+unscoped() { sed -e '/-f ms=/d' -e '/--milestone "<resolved title>"/d'; }
+scope_ms()        { sed -e "s|<resolved milestone number>|$(sed_escape "$1")|g"; }
+scope_title()     { sed -e "s|<resolved title>|$(sed_escape "$1")|g"; }
+scope_want()      { sed -e "s|want = \"\"|want = \"$(sed_escape "$1")\"|"; }
+scope_iteration() { sed -e "s|^iteration=\"\".*|iteration='$(sed_escape "$1")'|"; }
+# wipstate — the Forgejo fences stash the WIP issue numbers in a fixed
+# `/tmp/fj_wip.txt`; move it under $WORK so a run neither clobbers a
+# developer's own file nor races a second runner.
+wipstate() { sed -e "s|/tmp/fj_wip.txt|$WORK/fj_wip.txt|g"; }
+
+# --- fixtures ---------------------------------------------------------------
+#
+# Four issues, one table, three forge shapes:
+#
+#   1, 2  milestone `v1.2 · goal` (number 7)
+#   3     milestone `backlog` (number 3)
+#   4     no milestone
+#
+# A scoped run must show exactly 1,2 — not 1,2,3 (a filter that lets `backlog`
+# through) and not 1,2,3,4 (no filter at all). An unscoped run must show all
+# four, which is the "output is unchanged" half of the acceptance criterion.
+MILESTONES_JSON='[
+  {"number": 7, "title": "v1.2 · goal", "due_on": null, "open_issues": 2},
+  {"number": 3, "title": "backlog", "due_on": null, "open_issues": 1}
+]'
+ISSUES_JSON='[
+  {"number": 1, "milestone": "v1.2 · goal"},
+  {"number": 2, "milestone": "v1.2 · goal"},
+  {"number": 3, "milestone": "backlog"},
+  {"number": 4, "milestone": null}
+]'
+
+FIX_MS="$WORK/ms.json"
+FIX_ISSUES_GH="$WORK/issues-gh.json"
+FIX_GRAPHQL="$WORK/graphql.json"
+FIX_ISSUES_FJ="$WORK/issues-fj.json"
+
+printf '%s\n' "$MILESTONES_JSON" > "$FIX_MS"
+
+# `gh issue list --json ...` shape: labels are [{name}], due date is camelCase.
+printf '%s' "$ISSUES_JSON" | jq '[.[] | {
+  number,
+  title: "issue \(.number)",
+  labels: [],
+  milestone: (if .milestone then {title: .milestone, dueOn: null} else null end),
+  createdAt: "2026-01-0\(.number)T00:00:00Z",
+  closedAt: "2026-02-0\(.number)T00:00:00Z",
+  stateReason: "COMPLETED",
+  body: "body of \(.number)"}]' > "$FIX_ISSUES_GH"
+
+# GraphQL shape: labels are .labels.nodes[].name, and /issues and /queue each
+# read a different timeline alias off the same node.
+printf '%s' "$ISSUES_JSON" | jq '{data: {repository: {issues: {
+  totalCount: length,
+  nodes: [.[] | {
+    number,
+    title: "issue \(.number)",
+    createdAt: "2026-01-0\(.number)T00:00:00Z",
+    author: {login: "alice"},
+    body: "body of \(.number)",
+    labels: {nodes: []},
+    milestone: (if .milestone then {title: .milestone, dueOn: null} else null end),
+    timelineItems: {nodes: []},
+    linked: {nodes: []},
+    mentioned: {nodes: []}}]}}}}' > "$FIX_GRAPHQL"
+
+# Forgejo shape: snake_case due_on/created_at, author under .user.
+printf '%s' "$ISSUES_JSON" | jq '[.[] | {
+  number,
+  title: "issue \(.number)",
+  labels: [],
+  milestone: (if .milestone then {title: .milestone, due_on: null} else null end),
+  created_at: "2026-01-0\(.number)T00:00:00Z",
+  closed_at: "2026-02-0\(.number)T00:00:00Z",
+  user: {login: "alice"},
+  body: "body of \(.number)"}]' > "$FIX_ISSUES_FJ"
+
+# --- stubs ------------------------------------------------------------------
+#
+# Every call is logged one bracket per argument — `gh [issue] [list]
+# [--milestone] [v1.2 · goal]` — because that is the only way the log can tell
+# a correctly quoted "$title" from a word-split one, and a milestone title with
+# a space in it is exactly where that breaks. Reads are served from fixtures
+# through the real jq, so the command's own --jq filter is what is under test.
+# shellcheck disable=SC2016  # STUBS is code for a child bash; it must not expand here
+STUBS='
+IFS=$'"'"' \t\n'"'"'
+repo=owner/repo
+log_call() { printf "%s" "$1"; shift; printf " [%s]" "$@"; printf "\n"; }
+gh() {
+  log_call gh "$@" >> "$LOG"
+  local jqf="." i args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    case "${args[i]}" in --jq|-q) jqf="${args[i+1]}" ;; esac
+  done
+  case "$*" in
+    "repo view"*) printf "owner/repo\n" ;;
+    "api repos/owner/repo/milestones"*) jq -r "$jqf" "$FIX_MS" ;;
+    "api graphql"*) jq -r "$jqf" "$FIX_GRAPHQL" ;;
+    "issue list"*) jq -r "$jqf" "$FIX_ISSUES" ;;
+    "issue view"*) jq -r "$jqf" "$FIX_ISSUES" ;;
+    *) printf "unexpected gh call: %s\n" "$*" >&2; return 99 ;;
+  esac
+}
+tea() {
+  log_call tea "$@" >> "$LOG"
+  case "$*" in
+    *"/pulls?"*) printf "[]\n" ;;
+    *"/milestones?"*) cat "$FIX_MS" ;;
+    *"/issues?"*) cat "$FIX_ISSUES" ;;
+    *) printf "unexpected tea call: %s\n" "$*" >&2; return 99 ;;
+  esac
+}
+'
+
+# run <code> — runs code with the stubs; sets OUT, RC and LOG.
+run() {
+  LOG="$WORK/log.$RANDOM"; : > "$LOG"
+  RC=0
+  OUT="$(LOG="$LOG" FIX_MS="$FIX_MS" FIX_GRAPHQL="$FIX_GRAPHQL" \
+    FIX_ISSUES="${ISSUES:-$FIX_ISSUES_GH}" \
+    bash -c "$STUBS$1" 2>&1)" || RC=$?
+  fail_closed
+}
+
+# run_azdo <az fixture> <code> — runs code with the real scripts/lib/azdo.sh
+# sourced, `az` served by tests/mocks/az and the AZDO_* context pre-set; sets
+# OUT, RC, AZ_LOG (argv per call) and AZ_STDIN (the WIQL request body).
+#
+# $AZ_MAP, when set, names a "<argv substring>\t<fixture>" file that picks the
+# fixture per call — needed once a section makes several different az calls,
+# which one fixture cannot serve.
+run_azdo() {
+  AZ_LOG="$WORK/az.log.$RANDOM"; AZ_STDIN="$WORK/az.stdin.$RANDOM"
+  : > "$AZ_LOG"; : > "$AZ_STDIN"
+  RC=0
+  OUT="$(
+    export PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$1" AZ_MOCK_LOG="$AZ_LOG" \
+      AZ_MOCK_STDIN_LOG="$AZ_STDIN" AZ_MOCK_MAP="${AZ_MAP:-}" AZDO_ORG=contoso \
+      AZDO_PROJECT=MyProject AZDO_REPO=my-repo AZURE_DEVOPS_EXT_PAT=not-a-real-token
+    bash -c "source '$LIB'
+$2" 2>&1
+  )" || RC=$?
+  fail_closed
+}
+
+# wiql — the query as the WIQL parser would receive it, decoded from the body
+# the fence posted. PARSE-FAILED when the body is not the JSON it must be.
+wiql() {
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["query"])' "$AZ_STDIN" \
+    2>/dev/null || printf 'PARSE-FAILED\n'
+}
+
+# The WIQL fences interpolate $org_url and $closed, which step 1 derives. Both
+# are a prelude here rather than part of the fence under test.
+AZ_PRELUDE='org_url=https://dev.azure.com/contoso
+closed="'"'"'Done'"'"'"
+'
+
+# numbers <text> — the issue numbers at the start of a line, sorted.
+numbers() { grep -oE '^[0-9]+' <<<"$1" | sort -n | paste -sd, -; }
+# json_numbers <text> — the same, for the fences whose jq emits JSON objects.
+json_numbers() {
+  grep -oE '"number": *[0-9]+' <<<"$1" | grep -oE '[0-9]+' | sort -n | paste -sd, -
+}
+
+# --- the argument section, identical in all four commands --------------------
+#
+# The four files repeat the table rather than linking one copy, because a slash
+# command is read on its own. These assertions are what keeps the copies the
+# same, and what pins the two rules that make the flag safe: the name is
+# everything after the flag (so a title with spaces needs no quoting), and the
+# lookup always runs (so a typo cannot read as "nothing open").
+ARG_HINT='argument-hint: "[<milestone> | --milestone <name> | pick]"'
+
+# shellcheck disable=SC2016  # the backticks are literal markdown, not expansions
+check_args() { # <command>
+  local cmd="$1" file="$CMDS/$1.md" s
+  s="$(arg_section "$file")"
+  ok "$cmd: the hint offers the flag" "$(grep -n 'argument-hint' "$file" || true)" \
+    grep -qxF "$ARG_HINT" "$file"
+  ok "$cmd: documents --milestone=<name>" "$s" has "$s" '`--milestone=<name>`'
+  ok "$cmd: the name is everything after the flag" "$s" has "$s" 'everything after the flag'
+  ok "$cmd: always looks the name up" "$s" has "$s" 'Always look the name up'
+  ok "$cmd: a bare --milestone falls into pick" "$s" has "$s" '`--milestone` with no name'
+}
+
+# ============================================================================
+# /issues
+# ============================================================================
+
+section "/issues — arguments"
+check_args issues
+
+section "/issues — GitHub"
+run "$(fence "$CMDS/issues.md" GitHub 2 | scope_ms 7)"
+ok "runs cleanly" "$OUT" test "$RC" -eq 0
+ok "passes the resolved milestone NUMBER" "$(cat "$LOG")" grep -qF -- '[ms=7]' "$LOG"
+# shellcheck disable=SC2016  # $ms is GraphQL variable syntax, not a shell expansion
+ok "filters server-side by milestoneNumber" "$(cat "$LOG")" \
+  grep -qF -- 'filterBy:{milestoneNumber:$ms}' "$LOG"
+
+run "$(fence "$CMDS/issues.md" GitHub 2 | unscoped)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+# An EMPTY -f ms= matches nothing at all, so the unscoped form must omit the
+# whole flag rather than pass it empty — the trap the command documents.
+no "unscoped passes no ms flag at all" "$(cat "$LOG")" grep -qF -- '[ms=' "$LOG"
+ok "unscoped lists every issue" "got: $(json_numbers "$OUT")" \
+  test "$(json_numbers "$OUT")" = "1,2,3,4"
+
+section "/issues — Forgejo"
+ISSUES="$FIX_ISSUES_FJ" run "$(blocks "$CMDS/issues.md" Forgejo Approach | wipstate | scope_want 'v1.2 · goal')"
+ok "runs cleanly" "$OUT" test "$RC" -eq 0
+ok "lists exactly 1,2" "got: $(numbers "$OUT")" test "$(numbers "$OUT")" = "1,2"
+
+ISSUES="$FIX_ISSUES_FJ" run "$(blocks "$CMDS/issues.md" Forgejo Approach | wipstate)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "unscoped lists exactly 1,2,3,4" "got: $(numbers "$OUT")" \
+  test "$(numbers "$OUT")" = "1,2,3,4"
+
+section "/issues — Azure DevOps"
+code="$(blocks "$CMDS/issues.md" "Azure DevOps" 'Step 2 — WIQL for the candidate work items' 1)"
+run_azdo "$FIXTURES/azdo-wiql-rows.json" "$AZ_PRELUDE$code"
+q="$(wiql)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+no "unscoped adds no iteration clause" "$q" has "$q" "IterationPath"
+
+run_azdo "$FIXTURES/azdo-wiql-rows.json" "$AZ_PRELUDE$(scope_iteration 'MyProject\Sprint 1' <<<"$code")"
+q="$(wiql)"
+ok "scoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "scoped filters UNDER the sprint" "$q" \
+  has "$q" "AND [System.IterationPath] UNDER 'MyProject\\Sprint 1'"
+# WIQL rejects a condition after ORDER BY, so where the clause lands is the
+# difference between a scoped query and a parse error.
+ok "the clause precedes ORDER BY" "$q" before "$q" "IterationPath" "ORDER BY"
+
+az_section="$(section_text "$CMDS/issues.md" "Azure DevOps")"
+ok "step 5 resolves through azdo_iteration_dates" "not in the section" \
+  has "$az_section" 'azdo_iteration_dates'
+# The old listing returned first-level nodes with their RAW path, which neither
+# reaches a nested sprint nor matches what a work item stores.
+no "step 5 no longer lists raw first-level paths" "still in the section" \
+  has "$az_section" 'children[].{name:name,path:path}'
+
+# --- summary ----------------------------------------------------------------
+
+printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"
+printf '  %s%d passed%s' "$C_GREEN" "$PASS" "$C_OFF"
+[ "$FAIL" -gt 0 ] && printf ', %s%d failed%s' "$C_RED" "$FAIL" "$C_OFF"
+printf '\n'
+if [ "$FAIL" -gt 0 ]; then
+  printf '\n  failed:\n'
+  for n in "${FAIL_NAMES[@]}"; do printf '    - %s\n' "$n"; done
+  exit 1
+fi
