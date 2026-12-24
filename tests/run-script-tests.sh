@@ -4431,7 +4431,12 @@ assert_contains "$out" 'EC=0' "all creates succeed → strict exit 0"
 assert_not_contains "$(cat "$EIL_LOG")" 'label list' "no failed create → no label list read"
 
 # 2. creates fail with "already exists" and the list shows them → present:, exit 0
+# The stderr text is gh 2.103.3's verbatim, backticks included, precisely
+# because nothing may read it: these cases must come out `present:` on the
+# label-list read alone. SC2016 fires on those backticks; they are literal.
+# shellcheck disable=SC2016
 printf 'label create ai-implement\tlabel with name "ai-implement" already exists; use `--force` to update its color and description\n' > "$EIL_FAIL"
+# shellcheck disable=SC2016
 printf 'label create needs-human\tlabel with name "needs-human" already exists; use `--force` to update its color and description\n' >> "$EIL_FAIL"
 printf 'label list\t%s\n' "$FIXTURES/label-names-two.txt" > "$EIL_OUT"
 out="$(run_eil ENSURE_LABELS_STRICT=1 GH_MOCK_FAIL_MAP="$EIL_FAIL" GH_MOCK_STDOUT_MAP="$EIL_OUT")"

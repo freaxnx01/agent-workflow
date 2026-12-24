@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **labels:** `ensure-issue-labels.sh` no longer reports every failed label
+  create as `present:`. It reads the label list once to tell "already exists"
+  from a real failure, prints `failed: <name>: <reason>`, and exits 64 under
+  `ENSURE_LABELS_STRICT=1`. The `/autopilot` lane sets that flag, so a repo
+  whose labels cannot be created is skipped before a paid enrich session.
+  The implement-job step and onboarding keep exiting 0 (#383).
 - **ci:** Layer-2 test runs of different PRs no longer cancel each other. The
   called workflows' concurrency groups were keyed on fixed stub numbers; in stub
   runs they now also carry the ref. Real runs are unchanged (#1028).
