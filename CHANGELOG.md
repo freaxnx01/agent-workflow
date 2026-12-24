@@ -25,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unpushed commits and opens or updates the draft PR with it (#1026). The
   fresh token never reaches git in the agent's checkout: the commits are pushed
   from a bare repo the pipeline configures, and the post-agent steps run a
-  snapshot of the pipeline scripts taken before the agent started.
+  snapshot of the pipeline scripts taken before the agent started. If that
+  snapshot is missing or a hashed tool changed, a `::warning::` says so and
+  Verify or recover PR runs the pre-#1026 way with the first token; a snapshot
+  changed during the agent run fails closed with an `::error::`.
 
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 

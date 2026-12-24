@@ -1402,10 +1402,12 @@ jobs:
       - name: Verify or recover PR (pre-#1026 fallback)
         # #1026: the restore did not vouch for the scripts and tools, but found
         # no tampering either (no snapshot, a tool changed, the restore step
-        # crashed). Recovery must not be lost, so verify runs as it did before
-        # #1026: the checkout's script with the FIRST App token, no fresh token
-        # and no push step. That hands the agent nothing it did not hold: the
-        # first token is the one checkout persisted into .git/config.
+        # crashed). Recovery must not be lost, so verify runs close to how it
+        # did before #1026: the checkout's script, the FIRST App token, the
+        # runner's own PATH, no fresh token and no push step. (The script still
+        # scrubs its env under Actions; PIPELINE_TRUSTED_PATH="$PATH" keeps the
+        # step's PATH, as main did.) That hands the agent nothing it did not
+        # hold: the first token is the one checkout persisted into .git/config.
         id: verify_pr_fallback
         if: always() && !inputs.dry-run && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '') && steps.post_agent_scripts.outputs.mode != 'trusted' && steps.post_agent_scripts.outputs.mode != 'tampered'
         env:
@@ -1418,7 +1420,7 @@ jobs:
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
         run: |
           printf '::warning title=Post-agent hardening off::Verify or recover PR runs the pre-#1026 way: the checkout script, the first App token, no fresh token.\n'
-          bash .claude-pipeline/scripts/verify-or-recover-pr.sh
+          PIPELINE_TRUSTED_PATH="$PATH" bash .claude-pipeline/scripts/verify-or-recover-pr.sh
 
       - name: Remove the restored post-agent scripts
         # #1026: the restore's /tmp dir outlives the job on a self-hosted runner.

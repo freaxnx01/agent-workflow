@@ -40,7 +40,18 @@ T="$(mktemp -d)"
 SERVER_PID=''
 cleanup() {
   if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+  remove_restored_dirs
   rm -rf "$T"
+}
+# The workflow's restore step creates /tmp/post-agent.*; only the C1 cases run
+# the job's cleanup step, so remove every dir a case's state recorded.
+remove_restored_dirs() {
+  local state dir
+  for state in "$T"/*/state.json; do
+    [[ -f "$state" ]] || continue
+    dir="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get("post_agent_scripts",{}).get("tmp",""))' "$state" 2>/dev/null || true)"
+    if [[ "$dir" == /tmp/post-agent.* ]]; then rm -rf -- "$dir"; fi
+  done
 }
 trap cleanup EXIT
 
@@ -734,14 +745,14 @@ assert_eq "workflow_verify: the salvage branch reaches the trusted remote" \
 # decides. ran_steps lists the ones that ran (exit != 79), in order.
 
 # wf_if_step <id> — like wf_step, but the step's `if:` is evaluated. Appends
-# "<id>" to $T/ran when the step was not skipped. The ambient
-# PIPELINE_TRUSTED_PATH stands for what the fallback verify inherits from the
-# runner env; it keeps the gh mock in front of the real gh (no network).
+# "<id>" to $T/ran when the step was not skipped. The fallback verify must
+# carry the step's PATH ($TB first) into its scrubbed env by itself, or it
+# would reach the real gh and fail to recover the PR.
 wf_if_step() {
   local ec=0
   (cd "$WORK" && env RUNNER_TEMP="$T/runner-temp" GITHUB_ACTIONS=true \
      GITHUB_SERVER_URL=https://github.com PUSH_APPLY=1 PATH="$TB:$PATH" \
-     PIPELINE_TRUSTED_PATH="$TB:$PATH" GH_MOCK_LOG="$T/gh.log" SIM_EVAL_IF=1 \
+     GH_MOCK_LOG="$T/gh.log" SIM_EVAL_IF=1 \
      python3 "$SIM" "$WF" implement "$1" "$STATE" "$WORK") >>"$T/wf.out" 2>&1 || ec=$?
   if (( ec != 79 && ec != 78 )); then printf '%s ' "$1" >> "$T/ran"; fi
 }
