@@ -21,10 +21,12 @@
 #     empty GH_CONFIG_DIR (an agent-written gh config can set
 #     http_unix_socket).
 #
-# Every git call here goes through `env -i` with a fixed allowlist, so neither
-# the agent's $GITHUB_ENV (GIT_SSH_COMMAND, GIT_CONFIG_PARAMETERS, SSL_CERT_FILE,
-# GIT_SSL_NO_VERIFY ...) nor the caller's GH_TOKEN reaches it. Proxies are kept:
-# with TLS verified and no CA override a proxy sees only ciphertext.
+# Every git call here starts from an emptied environment plus a fixed
+# allowlist, so neither the agent's $GITHUB_ENV (GIT_SSH_COMMAND,
+# GIT_CONFIG_PARAMETERS, SSL_CERT_FILE, GIT_SSL_NO_VERIFY ...) nor the caller's
+# GH_TOKEN reaches it. Proxies are kept: with TLS verified and no CA override a
+# proxy sees only ciphertext. No secret is ever put on a command line
+# (/proc/<pid>/cmdline is world-readable).
 #
 # Functions:
 #   post_agent_hardened
@@ -44,12 +46,18 @@
 #   post_agent_gh <token> <command...>
 #     Runs <command> (a program or a function that calls gh) with GH_TOKEN set
 #     and cwd, GIT_DIR and GH_CONFIG_DIR inside the sandbox.
-#   post_agent_scrub_env <script> <extra var names...>
+#   post_agent_scrub_env <script> <secret names, comma-separated> <var names...>
 #     Hardened only: re-execs <script> as `/bin/bash -p <script>
-#     --env-scrubbed` under `env -i`, keeping a fixed allowlist plus the names
-#     given. PATH becomes PIPELINE_TRUSTED_PATH (the tool dir the workflow
+#     --env-scrubbed` under `env -i`, keeping a fixed allowlist plus the var
+#     names given. PATH becomes PIPELINE_TRUSTED_PATH (the tool dir the workflow
 #     restored from the pre-agent snapshot), else the system dirs. The test
-#     seams the scripts read are deliberately not in the allowlist.
+#     seams the scripts read are deliberately not in the allowlist. The secrets
+#     travel on fd 3, NUL-separated, never in the new environment or argv: the
+#     step shell, env and the script are one PID through exec, so after this no
+#     live process of the step has a token in its /proc/<pid>/environ.
+#   post_agent_read_secrets <secret names, comma-separated>
+#     After --env-scrubbed: reads the secrets back from fd 3 into unexported
+#     shell variables of those names, then closes fd 3.
 #   post_agent_init / post_agent_cleanup
 #     Create / remove the lib's temp dir. Callers run init in their own shell
 #     and install cleanup as their EXIT trap.
@@ -91,37 +99,39 @@ post_agent_remote_url() {
   printf '%s/%s.git\n' "$server" "$repo"
 }
 
-# _pag_git <token|''> <git args...> — git under `env -i`, cwd an empty dir
-# outside any repository, no system/global config, protocols limited to the
-# remote URL's scheme (plus file for the local fetch), no hooks, no credential
-# helper, TLS verified, no redirects. With a token, the three auth pairs of
-# lib/git-fresh-auth.sh are added to THIS process's environment only.
+# _pag_git <token|''> <git args...> — git started from an emptied environment,
+# cwd an empty dir outside any repository, no system/global config, protocols
+# limited to the remote URL's scheme (plus file for the local fetch), no hooks,
+# no credential helper, TLS verified, no redirects. With a token, the three
+# auth pairs of lib/git-fresh-auth.sh go into THIS git's environment only.
 _pag_git() {
   local token="$1"; shift
-  local url scheme v
+  local url scheme server path="$PATH" v
+  local -a proxies=()
   post_agent_init
   url="$(post_agent_remote_url)" || url='https://invalid.invalid/x/x.git'
   scheme="${url%%://*}"
-  local -a envs=("PATH=$PATH" "HOME=$_PAG_TMP/home" "LANG=C" "TMPDIR=$_PAG_TMP"
-                 GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
-                 "GIT_CEILING_DIRECTORIES=$_PAG_TMP")
+  server="${url%/*/*}"
   for v in https_proxy HTTPS_PROXY no_proxy NO_PROXY ALL_PROXY all_proxy; do
-    if [[ -n "${!v:-}" ]]; then envs+=("$v=${!v}"); fi
+    if [[ -n "${!v:-}" ]]; then proxies+=("$v=${!v}"); fi
   done
-  if [[ -n "$token" ]]; then
-    local server="${url%/*/*}"
-    mapfile -t -O "${#envs[@]}" envs < <(
-      unset GIT_CONFIG_COUNT
-      GITHUB_SERVER_URL="$server" git_fresh_auth_export "$token" >/dev/null
-      for v in GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 GIT_CONFIG_KEY_1 \
-               GIT_CONFIG_VALUE_1 GIT_CONFIG_KEY_2 GIT_CONFIG_VALUE_2; do
-        printf '%s=%s\n' "$v" "${!v}"
-      done)
-  fi
-  (cd "$_PAG_TMP/empty" && exec /usr/bin/env -i "${envs[@]}" git \
-     -c protocol.allow=never -c "protocol.${scheme}.allow=always" \
-     -c core.hooksPath=/dev/null -c credential.helper= -c core.askPass= \
-     -c http.sslVerify=true -c http.followRedirects=false "$@")
+  (
+    for v in $(compgen -e); do unset "$v" 2>/dev/null || true; done
+    # shellcheck disable=SC2030  # deliberately local to this subshell
+    export PATH="$path" HOME="$_PAG_TMP/home" LANG=C TMPDIR="$_PAG_TMP" \
+      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 \
+      GIT_CEILING_DIRECTORIES="$_PAG_TMP"
+    if (( ${#proxies[@]} > 0 )); then export "${proxies[@]}"; fi
+    if [[ -n "$token" ]]; then
+      GITHUB_SERVER_URL="$server"
+      git_fresh_auth_export "$token" >/dev/null
+      unset GITHUB_SERVER_URL
+    fi
+    cd "$_PAG_TMP/empty" || exit 1
+    exec git -c protocol.allow=never -c "protocol.${scheme}.allow=always" \
+      -c core.hooksPath=/dev/null -c credential.helper= -c core.askPass= \
+      -c http.sslVerify=true -c http.followRedirects=false "$@"
+  )
 }
 
 post_agent_push() {
@@ -167,6 +177,7 @@ post_agent_gh() {
   (
     cd "$_PAG_TMP/gh" || exit 1
     export GIT_DIR="$_PAG_TMP/gh/repo.git" GH_CONFIG_DIR="$_PAG_TMP/gh/config"
+    # shellcheck disable=SC2031  # a fresh subshell; _pag_git's exports are not meant to reach it
     export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GH_TOKEN="$token"
     unset GIT_CONFIG_COUNT GIT_CONFIG_PARAMETERS
     "$@"
@@ -175,8 +186,10 @@ post_agent_gh() {
 
 post_agent_scrub_env() {
   post_agent_hardened || return 0
-  local script="$1"; shift
+  local script="$1" secrets="$2"; shift 2
   local v
+  local -a names=()
+  IFS=, read -r -a names <<<"$secrets"
   local -a keep=(HOME LANG LC_ALL RUNNER_TEMP GITHUB_ACTIONS GITHUB_OUTPUT
                  GITHUB_STEP_SUMMARY GITHUB_WORKSPACE PIPELINE_HARDENED PIPELINE_SERVER_URL
                  https_proxy HTTPS_PROXY no_proxy NO_PROXY ALL_PROXY all_proxy "$@")
@@ -184,5 +197,18 @@ post_agent_scrub_env() {
   for v in "${keep[@]}"; do
     if [[ -n "${!v+x}" ]]; then envs+=("$v=${!v}"); fi
   done
+  exec 3< <(for v in "${names[@]}"; do printf '%s\0' "${!v:-}"; done)
   exec /usr/bin/env -i "${envs[@]}" /bin/bash -p "$script" --env-scrubbed
+}
+
+post_agent_read_secrets() {
+  local v value
+  local -a names=()
+  IFS=, read -r -a names <<<"$1"
+  for v in "${names[@]}"; do
+    value=''
+    IFS= read -r -d '' value <&3 || true
+    printf -v "$v" '%s' "$value"
+  done
+  exec 3<&-
 }

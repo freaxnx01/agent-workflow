@@ -20,7 +20,8 @@ parts of the runner that the post-agent hardening depends on are modelled:
 Usage: run-workflow-step.py <workflow> <job> <step-id> <state.json> <cwd>
 state.json: {"outputs": {step: {k: v}}, "github_env": {k: v},
              "github_path": [dir, ...], "github": {server_url, repository,
-             token, default_branch}}. Updated in place with the step's outputs.
+             token, default_branch}, "inputs": {name: value}}. Updated in
+             place with the step's outputs.
 Exit: the step's exit code (0 when continue-on-error), 78 when the step id is
 absent from the job, 2 on usage errors.
 """
@@ -53,6 +54,9 @@ def resolve_term(term, state):
     }
     if term in fixed:
         return fixed[term]
+    m = re.fullmatch(r"inputs\.([A-Za-z0-9_-]+)", term)
+    if m:
+        return str(state.get("inputs", {}).get(m.group(1), ""))
     m = re.fullmatch(r"'([^']*)'", term)
     if m:
         return m.group(1)
@@ -108,7 +112,13 @@ def main():
             return 127
         argv[0] = found
 
-    rc = subprocess.run(argv, cwd=cwd, env=env).returncode
+    proc = subprocess.Popen(argv, cwd=cwd, env=env)
+    # SIM_ROOTPID_FILE: where a test's spies stop walking up their ancestors.
+    rootpid_file = os.environ.get("SIM_ROOTPID_FILE")
+    if rootpid_file:
+        with open(rootpid_file, "w") as f:
+            f.write(str(proc.pid))
+    rc = proc.wait()
     outputs = {}
     for line in open(out_file):
         key, sep, value = line.rstrip("\n").partition("=")

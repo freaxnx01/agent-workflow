@@ -62,14 +62,31 @@ field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | tail -1; }
 
 # ─── spies ───────────────────────────────────────────────────────────────────
 # spy <name> [passthrough] — writes $T/spy/<name>, a program that appends its
-# argv and environment to $T/spy-<name>.log. A passthrough spy copies stdin to
-# stdout and exits 0 (a clean filter); any other exits 1.
+# argv and environment to $T/spy-<name>.log. While $T/rootpid names the PID of
+# a hardened step, it also appends the environ and cmdline of every ancestor
+# up to that PID, then ROOT-REACHED: a token in a parent's /proc is as good as
+# one in its own environment. A passthrough spy copies stdin to stdout and
+# exits 0 (a clean filter); any other exits 1.
 mkdir -p "$T/spy"
 spy() {
   local path="$T/spy/$1" tail='exit 1'
   [[ "${2:-}" == passthrough ]] && tail='cat; exit 0'
-  printf '#!/bin/sh\n{ printf "argv: %%s\\n" "$*"; env; } >> "%s"\n%s\n' \
-    "$T/spy-$1.log" "$tail" > "$path"
+  cat > "$path" <<EOF
+#!/bin/sh
+{
+  printf 'argv: %s\n' "\$*"; env
+  if [ -s "$T/rootpid" ]; then
+    root=\$(cat "$T/rootpid"); p=\$PPID
+    while [ -n "\$p" ] && [ "\$p" -gt 1 ]; do
+      printf 'ancestor %s environ:\n' "\$p"; tr '\0' '\n' < /proc/\$p/environ
+      printf '\nancestor %s cmdline: ' "\$p"; tr '\0' ' ' < /proc/\$p/cmdline; echo
+      if [ "\$p" = "\$root" ]; then echo ROOT-REACHED; break; fi
+      p=\$(awk '/^PPid:/{print \$2}' /proc/\$p/status)
+    done
+  fi
+} >> "$T/spy-$1.log" 2>/dev/null
+$tail
+EOF
   chmod +x "$path"
   printf '%s' "$path"
 }
@@ -118,6 +135,33 @@ fresh_case() {
 }
 commit_in() { git -C "$1" commit -q --allow-empty -m "$2"; }
 remote_tip() { git -C "$REMOTE" rev-parse --verify -q "refs/heads/$1" || printf 'absent'; }
+# trusted_bin — $TB/git and $TB/gh: the test's stand-ins for the runner's. Hardened runs
+# accept only an https:// remote, so it maps https://trusted.test/ onto $SRV.
+# It is put on PATH as the trusted tool, before the snapshot records it; the
+# production code has no such seam.
+trusted_bin() {
+  TB="$(dirname "$SRV")/trusted-bin"
+  mkdir -p "$TB"
+  # Only for the transport commands: `git remote get-url` would print the
+  # rewritten URL too, and detect_forge would no longer see an https origin.
+  cat > "$TB/git" <<EOF
+#!/bin/sh
+for a in "\$@"; do
+  case "\$a" in push|fetch|ls-remote)
+    exec $(command -v git) -c url.file://$SRV/.insteadOf=https://trusted.test/ \\
+      -c protocol.file.allow=always "\$@" ;;
+  esac
+done
+exec $(command -v git) "\$@"
+EOF
+  # The gh mock answers `gh auth token` for trusted.test, so detect_forge
+  # reads the sandbox's https://trusted.test origin as GitHub, as it reads
+  # github.com in production.
+  # The hardened scrub drops GH_MOCK_LOG, so the wrapper sets it.
+  printf '#!/bin/sh\nGH_MOCK_LOG=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
+    "$T/gh.log" "$MOCKS/gh" > "$TB/gh"
+  chmod +x "$TB/git" "$TB/gh"
+}
 
 # A local smart-HTTP server for the http.proxy and credential.helper vectors.
 # Paths under /deny/ always answer 401; a request whose target is an absolute
@@ -419,6 +463,49 @@ else
 fi
 assert_eq "gh_runs_outside_the_checkout: PR recovered" "true" "$(field "$out" recovered)"
 
+section "hardened salvage: no ancestor of a planted program holds the token"
+# The production shape: the step process execs /bin/bash -p on the script,
+# which re-execs itself under env -i. fsmonitor and a clean filter run in the
+# salvage path; each walks its ancestors' /proc up to the step process.
+salvage_case hardened
+trusted_bin
+# shellcheck disable=SC2016  # expanded by the shim's own bash, not here
+STEP_SHIM='printf "%s" "$$" > "$1"; shift; exec /bin/bash -p "$@"'
+printf '* filter=planted\n' > "$WORK/.gitattributes"
+git -C "$WORK" config filter.planted.clean "$(spy hfilter passthrough)"
+git -C "$WORK" config core.fsmonitor "$(spy hfsmonitor)"
+: > "$T/rootpid"
+(
+  cd "$WORK" || exit 99
+  env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=main GITHUB_ACTIONS=true \
+    GIT_PUSH_TOKEN="$TOKEN" GH_TOKEN="$TOKEN" GITHUB_OUTPUT="$T/vout" \
+    PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$TB:$PATH" \
+    PIPELINE_SERVER_URL=https://trusted.test GH_MOCK_LOG="$T/gh.log" \
+    /bin/bash -c "$STEP_SHIM" _ \
+    "$T/rootpid" "$VERIFY" >/dev/null 2>"$T/stderr"
+) || true
+rm -f "$T/rootpid"
+out="$(cat "$T/vout" 2>/dev/null || true)"; rm -f "$T/vout"
+for planted in hfilter hfsmonitor; do
+  assert_spy_clean "hardened_salvage_${planted}_ancestry_never_holds_token" "$planted"
+  if grep -q ROOT-REACHED "$T/spy-$planted.log" 2>/dev/null; then
+    pass "hardened_salvage_${planted}: the walk reached the step process (not vacuous)"
+  else
+    fail "hardened_salvage_${planted}: the walk reached the step process (not vacuous)"
+  fi
+done
+assert_eq "hardened_salvage: salvaged=true" "true" "$(field "$out" salvaged)"
+assert_eq "hardened_salvage: the salvage branch reaches the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip salvage/issue-42)"
+
+section "verify: a tag named like the branch does not hide it"
+fresh_case vtag
+git -C "$WORK" checkout -q -b ai/issue-42; commit_in "$WORK" one
+git -C "$WORK" push -q origin ai/issue-42
+git -C "$WORK" tag ai/issue-42 HEAD~1
+out="$(run_verify WORKTREE_DIRTY=false)"
+assert_eq "verify_tag_shadowing_branch: PR recovered" "true" "$(field "$out" recovered)"
+
 section "test seams and git env planted through GITHUB_ENV"
 # Under Actions the scripts re-exec under `env -i` with an allowlist, so the
 # seams that run a command, and GIT_SSH_COMMAND, never reach them.
@@ -464,10 +551,12 @@ import json, sys
 json.dump({"outputs": {"post_agent_token": {"token": sys.argv[2]},
                        "agent_reached": {"reached": "true"}},
            "github_env": {}, "github_path": [],
-           "github": {"server_url": "https://127.0.0.1:9", "repository": "o/r",
+           "github": {"server_url": "https://trusted.test", "repository": "o/r",
                       "token": "ghs_jobTOKEN", "default_branch": "main"}},
           open(sys.argv[1], "w"))
 PY
+  trusted_bin
+  printf '.claude-pipeline/\n' >> "$WORK/.git/info/exclude"
 }
 # state_set <python statement on `s`> — edits $STATE.
 state_set() {
@@ -477,13 +566,12 @@ s = json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(s, open(sys.argv[
 PY
 }
 # wf_step <id> — runs one implement-job step in $WORK. A step absent from the
-# workflow is skipped (78). The trusted remote is the local one: the push step
-# reads PIPELINE_SERVER_URL from github.server_url, so the test points that
-# context at the file:// server root, and the runner-set GITHUB_SERVER_URL too.
+# workflow is skipped (78). The runner PATH starts with $TB.
 wf_step() {
   local ec=0
   (cd "$WORK" && env RUNNER_TEMP="$T/runner-temp" GITHUB_ACTIONS=true \
-     GITHUB_SERVER_URL=https://github.com PUSH_APPLY=1 \
+     GITHUB_SERVER_URL=https://github.com PUSH_APPLY=1 PATH="$TB:$PATH" \
+     GH_MOCK_LOG="$T/gh.log" \
      python3 "$SIM" "$WF" implement "$1" "$STATE" "$WORK") >>"$T/wf.out" 2>&1 || ec=$?
   return "$ec"
 }
@@ -495,13 +583,11 @@ wf_post_agent() {
 mkdir -p "$T/runner-temp"
 
 # The steps run hardened, where the trusted remote must be https://. So
-# github.server_url is https://127.0.0.1:9: a local port with nothing on it,
-# no network. The push is attempted and refused (pushed=failed); the
-# assertions are on the spies, plus that the push step really ran.
-# assert_push_attempted <label> — the trusted push step ran to its decision.
-assert_push_attempted() {
-  if grep -q '^pushed=failed' "$T/wf.out"; then pass "$1"; else
-    fail "$1" "no pushed=failed from the push step: $(tail -5 "$T/wf.out")"; fi
+# github.server_url is https://trusted.test, and the runner PATH starts with
+# $TB, whose git maps that onto the local remote (see trusted_bin).
+# assert_push_landed <label> — the hardened push step pushed the agent's commit.
+assert_push_landed() {
+  assert_eq "$1" "$(git -C "$WORK" rev-parse refs/heads/ai/issue-7)" "$(remote_tip ai/issue-7)"
 }
 
 section "a tampered pipeline script in the workspace"
@@ -513,7 +599,7 @@ cp "$WORK/.claude-pipeline/scripts/push-agent-commits.sh" \
    "$WORK/.claude-pipeline/scripts/lib/git-fresh-auth.sh"
 wf_post_agent
 assert_spy_clean "tampered_workspace_script_never_sees_token" tamper
-assert_push_attempted "tampered_workspace_script: the trusted push step ran"
+assert_push_landed "tampered_workspace_script: the trusted copy pushed"
 if [[ -s "$T/spy-tamper.log" ]]; then
   fail "tampered_workspace_script_never_runs" "the tampered script ran"
 else
@@ -543,7 +629,7 @@ assert_spy_saw_token "control: BASH_ENV runs in a bash that holds the token" bas
 reset_spy bashenv
 wf_post_agent
 assert_spy_clean "bash_env_never_sees_token" bashenv
-assert_push_attempted "bash_env: the trusted push step ran"
+assert_push_landed "bash_env: the trusted copy pushed"
 
 section "git and bash planted through GITHUB_PATH"
 wf_case ghpath
@@ -561,7 +647,33 @@ assert_spy_saw_token "control: a planted git on PATH runs with the token" path
 reset_spy path
 wf_post_agent
 assert_spy_clean "github_path_tools_never_see_token" path
-assert_push_attempted "github_path: the trusted push step ran"
+assert_push_landed "github_path: the trusted copy pushed"
+
+section "the workflow's verify step: salvage from the snapshot, hardened"
+wf_case wfverify
+git -C "$WORK" checkout -q main
+printf 'work\n' > "$WORK/left-behind.txt"
+printf '* filter=planted\n' > "$WORK/.gitattributes"
+git -C "$WORK" config filter.planted.clean "$(spy wffilter passthrough)"
+git -C "$WORK" config core.fsmonitor "$(spy wffsmonitor)"
+state_set "s['inputs'] = {'issue-number': '42'}"
+wf_step post_agent_snapshot || true
+wf_step post_agent_scripts || true
+: > "$T/rootpid"
+SIM_ROOTPID_FILE="$T/rootpid" wf_step verify_pr || true
+rm -f "$T/rootpid"
+for planted in wffilter wffsmonitor; do
+  assert_spy_clean "workflow_verify_${planted}_ancestry_never_holds_token" "$planted"
+  if grep -q ROOT-REACHED "$T/spy-$planted.log" 2>/dev/null; then
+    pass "workflow_verify_${planted}: the walk reached the step process (not vacuous)"
+  else
+    fail "workflow_verify_${planted}: the walk reached the step process (not vacuous)"
+  fi
+done
+salvaged="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get("verify_pr",{}).get("salvaged",""))' "$STATE")"
+assert_eq "workflow_verify: salvaged=true" "true" "$salvaged"
+assert_eq "workflow_verify: the salvage branch reaches the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip salvage/issue-42)"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi

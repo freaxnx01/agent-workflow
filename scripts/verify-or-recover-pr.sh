@@ -58,9 +58,10 @@ source "$HERE/lib/post-agent-git.sh"
 
 if [[ "${1:-}" == --env-scrubbed ]]; then
   shift
+  post_agent_read_secrets GH_TOKEN,GIT_PUSH_TOKEN
 else
-  post_agent_scrub_env "${BASH_SOURCE[0]}" ISSUE_NUMBER REPO DEFAULT_BRANCH IS_ERROR \
-    GH_TOKEN GIT_PUSH_TOKEN AUTHOR_ALLOWLIST SALVAGE_APPLY
+  post_agent_scrub_env "${BASH_SOURCE[0]}" GH_TOKEN,GIT_PUSH_TOKEN ISSUE_NUMBER REPO \
+    DEFAULT_BRANCH IS_ERROR AUTHOR_ALLOWLIST SALVAGE_APPLY
 fi
 
 if [[ -z "${ISSUE_NUMBER:-}" ]]; then
@@ -160,7 +161,9 @@ remote_exists() {
 branch_ahead() {
   [[ -n "${BRANCH_AHEAD:-}" ]] && { [[ "$BRANCH_AHEAD" == "true" ]]; return; }
   [[ -n "$default_branch" ]] || return 1
-  local n; n="$(git rev-list --count "origin/${default_branch}..${branch}" 2>/dev/null || printf 0)"
+  # Full ref names: a tag named like the branch would otherwise win.
+  local n
+  n="$(git rev-list --count "refs/remotes/origin/${default_branch}..refs/heads/${branch}" 2>/dev/null || printf 0)"
   (( n > 0 ))
 }
 

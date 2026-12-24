@@ -51,8 +51,9 @@ source "$HERE/lib/post-agent-git.sh"
 
 if [[ "${1:-}" == --env-scrubbed ]]; then
   shift
+  post_agent_read_secrets GIT_PUSH_TOKEN
 else
-  post_agent_scrub_env "${BASH_SOURCE[0]}" DEFAULT_BRANCH GIT_PUSH_TOKEN REPO PUSH_APPLY
+  post_agent_scrub_env "${BASH_SOURCE[0]}" GIT_PUSH_TOKEN DEFAULT_BRANCH REPO PUSH_APPLY
 fi
 # The token stays in this shell only: no child process inherits it.
 push_token="${GIT_PUSH_TOKEN:-}"
