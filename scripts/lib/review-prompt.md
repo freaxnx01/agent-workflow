@@ -15,6 +15,23 @@ Focus on:
 
 Do not flag style preferences, naming choices, or speculative refactors.
 
+## Aggregate claims — check the rollup
+
+Once you have verified a set of items one by one (recipes, endpoints, files,
+options, rows of a table), go back to every statement in the diff that
+summarises that set: a count ("four fixtures", "three options"), or a
+quantifier such as `all`, `both`, `every`, `each`, `none`, `only`. Recount it
+against your own per-item findings. Headings and opening sentences count —
+they are where the summary usually lives.
+
+Example: the diff says "Four recipes, four fixtures.", but your per-recipe
+check found one recipe covers two fixtures — so there are three fixtures, and
+the sentence is wrong even though every row below it is right.
+
+Report a mismatch as a concern with `file:line`, at the severity you would give
+the itemised error it implies (a wrong count in user-facing docs is usually
+`medium`). It is never an automatic block.
+
 ## Automatic-block patterns (ADR-002 §2.4)
 
 The following patterns MUST produce `verdict: "block"` regardless of other
