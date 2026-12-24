@@ -4408,6 +4408,57 @@ assert_contains "$log" 'label create billing:personal --repo owner/repo' "create
 ec="$(run_capture_ec env bash "$ROOT/scripts/ensure-issue-labels.sh")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
 
+section "ensure-issue-labels — truthful failure reporting (#383)"
+
+EIL_DIR="$(mktemp -d)"
+EIL_LOG="$EIL_DIR/gh.log"
+EIL_FAIL="$EIL_DIR/fail.map"
+EIL_OUT="$EIL_DIR/out.map"
+
+# Runs the script under the gh mock; prints stdout, then "EC=<code>".
+run_eil() {
+  : > "$EIL_LOG"
+  local ec=0 out
+  out="$(env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$EIL_LOG" REPO=owner/repo "$@" \
+    bash "$ROOT/scripts/ensure-issue-labels.sh" 2>/dev/null)" || ec=$?
+  printf '%s\nEC=%s\n' "$out" "$ec"
+}
+
+# 1. every create succeeds → created:, no list read, strict exit 0
+out="$(run_eil ENSURE_LABELS_STRICT=1)"
+assert_contains "$out" 'created: ai-implement' "all creates succeed → created:"
+assert_contains "$out" 'EC=0' "all creates succeed → strict exit 0"
+assert_not_contains "$(cat "$EIL_LOG")" 'label list' "no failed create → no label list read"
+
+# 2. creates fail with "already exists" and the list shows them → present:, exit 0
+printf 'label create ai-implement\tlabel with name "ai-implement" already exists; use `--force` to update its color and description\n' > "$EIL_FAIL"
+printf 'label create needs-human\tlabel with name "needs-human" already exists; use `--force` to update its color and description\n' >> "$EIL_FAIL"
+printf 'label list\t%s\n' "$FIXTURES/label-names-two.txt" > "$EIL_OUT"
+out="$(run_eil ENSURE_LABELS_STRICT=1 GH_MOCK_FAIL_MAP="$EIL_FAIL" GH_MOCK_STDOUT_MAP="$EIL_OUT")"
+assert_contains "$out" 'present: ai-implement' "existing label → present:"
+assert_contains "$out" 'present: needs-human' "existing label → present: (second)"
+assert_not_contains "$out" 'failed:' "existing labels → no failed: line"
+assert_contains "$out" 'EC=0' "existing labels → strict exit 0"
+
+# 3. a 403 on one label that is not listed → failed:, later labels still attempted
+printf 'label create enrichment-ongoing\tHTTP 403: Resource not accessible by integration\n' > "$EIL_FAIL"
+out="$(run_eil GH_MOCK_FAIL_MAP="$EIL_FAIL" GH_MOCK_STDOUT_MAP="$EIL_OUT")"
+assert_contains "$out" 'failed: enrichment-ongoing: HTTP 403: Resource not accessible by integration' "403 → failed: with reason"
+assert_not_contains "$out" 'present: enrichment-ongoing' "403 → never reported present:"
+assert_contains "$out" 'EC=0' "403 without strict → exit 0 (pipeline default)"
+assert_contains "$(cat "$EIL_LOG")" 'label create size:l' "labels after a failure are still attempted"
+out="$(run_eil ENSURE_LABELS_STRICT=1 GH_MOCK_FAIL_MAP="$EIL_FAIL" GH_MOCK_STDOUT_MAP="$EIL_OUT")"
+assert_contains "$out" 'EC=64' "403 with strict → exit 64"
+
+# 4. the label list read itself fails → fail closed
+printf 'label create ai-implement\tlabel with name "ai-implement" already exists\nlabel list\tHTTP 502: Bad Gateway\n' > "$EIL_FAIL"
+out="$(run_eil ENSURE_LABELS_STRICT=1 GH_MOCK_FAIL_MAP="$EIL_FAIL")"
+assert_contains "$out" 'failed: ai-implement:' "unreadable label list → failed:, never present:"
+assert_contains "$out" '(label list unreadable)' "unreadable label list → says so"
+assert_contains "$out" 'EC=64' "unreadable label list → strict exit 64"
+
+rm -rf "$EIL_DIR"
+
 section "ensure-toolchain — happy path + dry-run"
 
 ENSURE="$ROOT/scripts/ensure-toolchain.sh"
