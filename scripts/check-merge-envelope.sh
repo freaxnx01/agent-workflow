@@ -409,7 +409,7 @@ if [[ -n "$codeowners_file" && -f "$codeowners_file" ]]; then
         deferred_teams+=("$owner")
         continue
       fi
-      if ! printf '%s\n' "$approvers" | grep -qFx "$owner_id"; then
+      if ! grep -qFx -- "$owner_id" <<< "$approvers"; then
         unsatisfied+=("$owner")
       fi
     done <<< "$seen_owners"
