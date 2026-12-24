@@ -73,7 +73,7 @@ detect_forge() {
 
   if gh auth token --hostname "$host" >/dev/null 2>&1; then
     echo "github $host"
-  elif tea logins list 2>/dev/null | grep -qiF "$host"; then
+  elif grep -qiF -- "$host" <<< "$(tea logins list 2>/dev/null)"; then
     echo "forgejo $host"
   elif [ "$host" = "github.com" ]; then
     echo "github $host"
