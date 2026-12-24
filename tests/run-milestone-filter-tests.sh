@@ -364,7 +364,7 @@ ok "the clause precedes ORDER BY" "$q" before "$q" "IterationPath" "ORDER BY"
 # Without azdo.sh in the shell the clause helper is undefined, and a scoped run
 # would silently send the unscoped query. The fence has to stop before az runs.
 nolib_log="$WORK/az.log.nolib"; : > "$nolib_log"; RC=0
-OUT="$(PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-wiql-rows.json" \
+OUT="$(env PATH="$MOCKS:/usr/local/bin:/usr/bin:/bin" AZ_MOCK_FIXTURE="$FIXTURES/azdo-wiql-rows.json" \
   AZ_MOCK_LOG="$nolib_log" AZ_MOCK_STDIN_LOG=/dev/null AZDO_ORG=contoso \
   AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
   bash -c "$AZ_PRELUDE$(scope_iteration 'MyProject\Sprint 1' <<<"$code")" 2>&1)" || RC=$?
