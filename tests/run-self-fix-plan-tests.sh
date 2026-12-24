@@ -389,6 +389,124 @@ assert_contains "without a plan the prompt says so" \
 assert_not_contains "and leaves no placeholder" '{{PLAN_SCOPE}}' "$prompt"
 assert_eq "and the scope file stays empty" "" "$(cat "$T/scope.txt")"
 
+# ---------------------------------------------------------------------------
+section "review prompt — the plan work a re-review must still find"
+
+REVIEW_PR="$ROOT/scripts/review-pr.sh"
+printf 'diff --git a/foo b/foo\n--- a/foo\n+++ b/foo\n@@ -1 +1 @@\n-old\n+new\n' > "$T/tiny.diff"
+
+# review_prompt [extra env assignments...] → the prompt the reviewer was given
+review_prompt() {
+  mkdir -p "$T/runner-temp"
+  rm -f "$T/review-prompt.txt"
+  env RUNNER_TEMP="$T/runner-temp" GITHUB_OUTPUT="$T/review-out.txt" \
+    PR_NUMBER=42 REPO=o/r AGENT=claude HEAD_SHA=abc123 \
+    DIFF_FILE="$T/tiny.diff" EXISTING_COMMENTS='' DRY_RUN=1 \
+    AGENT_CMD="$ROOT/tests/mocks/agent-review" \
+    AGENT_FIXTURE="$ROOT/tests/fixtures/review-approve.json" \
+    AGENT_PROMPT_COPY="$T/review-prompt.txt" "$@" \
+    bash "$REVIEW_PR" >/dev/null
+  cat "$T/review-prompt.txt"
+}
+
+plan_scope_markdown "$BODY" > "$T/review-scope.md"
+prompt="$(review_prompt PLAN_SCOPE_FILE="$T/review-scope.md")"
+assert_contains "the re-review prompt has a plan section" '## Required plan work' "$prompt"
+assert_contains "the re-review prompt lists the tasks" '- Task 3: Review leftovers' "$prompt"
+# shellcheck disable=SC2016  # Markdown: the backticks are a code span
+assert_contains "the re-review prompt keeps a criterion verbatim" \
+  'R&D paths such as `a\nb` and {{DIFF}} literally' "$prompt"
+assert_eq "the plan section stands before the diff" "1" \
+  "$(awk '/^## Required plan work$/ { seen = 1 } /^\+new$/ { print (seen ? 1 : 0); exit }' <<< "$prompt")"
+assert_eq "the diff is spliced exactly once" "1" \
+  "$(grep -cxF -- '+new' <<< "$prompt")"
+
+prompt="$(review_prompt)"
+assert_not_contains "without a plan file there is no plan section" '## Required plan work' "$prompt"
+assert_not_contains "and no placeholder is left" '{{PLAN_SCOPE}}' "$prompt"
+
+: > "$T/review-scope-empty.md"
+prompt="$(review_prompt PLAN_SCOPE_FILE="$T/review-scope-empty.md")"
+assert_not_contains "an empty plan file adds no section" '## Required plan work' "$prompt"
+assert_not_contains "an empty plan file leaves no placeholder" '{{PLAN_SCOPE}}' "$prompt"
+
+# ---------------------------------------------------------------------------
+section "self-fix-loop.sh — the #1059 case, end to end"
+
+SELF_FIX_LOOP="$ROOT/scripts/self-fix-loop.sh"
+
+make_pr_repo
+before="$(remote_head)"
+: > "$T/gh.log"; : > "$T/gh-body.log"; : > "$T/review-calls.log"
+
+cat > "$T/loop-fix-real" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec env WORK_DIR='$WORK' SKIP_CLONE=1 ISSUE_BODY_FILE='$BODY' PR_BASE_REF=main \\
+  FIX_AGENT_CMD='$T/agent-revert-task3' \\
+  bash '$SELF_FIX_PR' "\$@"
+EOF
+cat > "$T/loop-review-approve" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'called iteration=%s\\n' "\${ITERATION:-}" >> '$T/review-calls.log'
+printf 'verdict=approve\\nsummary-file=\\n' >> "\$GITHUB_OUTPUT"
+EOF
+chmod +x "$T/loop-fix-real" "$T/loop-review-approve"
+
+printf '%s' '{"verdict":"request_changes","summary":"x","concerns":[]}' > "$T/loop-concerns.json"
+loop_rc=0
+loop_out="$(env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$T/gh.log" GH_MOCK_BODY_LOG="$T/gh-body.log" \
+  GITHUB_OUTPUT="$T/loop-output.txt" \
+  PR_NUMBER=99 REPO=o/r HEAD_SHA=oldhead HEAD_REF=fix-branch \
+  INITIAL_VERDICT=request_changes MAX_ITERATIONS=2 CONCERNS_FILE="$T/loop-concerns.json" \
+  FIX_CMD="$T/loop-fix-real" REVIEW_SCRIPT="$T/loop-review-approve" \
+  bash "$SELF_FIX_LOOP" 2>&1)" || loop_rc=$?
+
+assert_eq "the loop still exits 0" "0" "$loop_rc"
+assert_contains "the held fix keeps the request_changes verdict" 'verdict=request_changes' "$loop_out"
+assert_contains "no iteration completed" 'iterations-used=0' "$loop_out"
+assert_contains "the head stays the reviewed one" 'head-sha=oldhead' "$loop_out"
+assert_eq "the branch on the remote did not move" "$before" "$(remote_head)"
+assert_eq "the shrunken diff is never re-reviewed" "" "$(cat "$T/review-calls.log")"
+assert_contains "the PR comment names the task" 'Task 3' "$(cat "$T/gh-body.log")"
+
+# ---------------------------------------------------------------------------
+section "self-fix-loop.sh — the plan list reaches the re-review"
+
+: > "$T/scope-seen.log"
+SHA40=1111111111111111111111111111111111111111
+cat > "$T/loop-fix-scope" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+# Only the first iteration reports a plan; the second must not inherit it.
+if [[ "\${ITERATION:-}" == "1" ]]; then
+  printf 'scope-1\\n' > "\$SELF_FIX_SCOPE_FILE"
+fi
+printf '%s\\n' '$SHA40' > "\$SELF_FIX_SHA_FILE"
+EOF
+cat > "$T/loop-review-log-scope" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'iteration=%s scope=[%s]\\n' "\$ITERATION" \\
+  "\$(cat "\${PLAN_SCOPE_FILE:-/dev/null}" 2>/dev/null || true)" >> '$T/scope-seen.log'
+verdict=approve
+[[ "\$ITERATION" == "1" ]] && verdict=request_changes
+printf 'verdict=%s\\nsummary-file=\\n' "\$verdict" >> "\$GITHUB_OUTPUT"
+EOF
+chmod +x "$T/loop-fix-scope" "$T/loop-review-log-scope"
+
+loop_out="$(env GITHUB_OUTPUT="$T/loop-output.txt" \
+  PR_NUMBER=99 REPO=o/r HEAD_SHA=oldhead HEAD_REF=fix-branch \
+  INITIAL_VERDICT=request_changes MAX_ITERATIONS=2 CONCERNS_FILE="$T/loop-concerns.json" \
+  NEW_HEAD_SHA="$SHA40" \
+  FIX_CMD="$T/loop-fix-scope" REVIEW_SCRIPT="$T/loop-review-log-scope" \
+  bash "$SELF_FIX_LOOP" 2>&1)"
+assert_contains "two iterations ran" 'iterations-used=2' "$loop_out"
+assert_eq "each re-review sees its own iteration's plan" \
+  "$(printf 'iteration=1 scope=[scope-1]\niteration=2 scope=[]')" \
+  "$(cat "$T/scope-seen.log")"
+
 printf '\npassed: %d   failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
   printf 'failed:\n'
