@@ -1859,13 +1859,15 @@ the implement job refuses before the agent starts
 The check tests for hosted image labels rather than for `self-hosted`, because
 custom labels alone reach a self-hosted runner. `allow-shared-gate-runner: true`
 is the explicit opt-out for pools that start clean per job, and proceeds with a
-warning. Both App tokens are also minted with explicit `permission-*` scopes.
-The implement job's token holds `contents`, `pull-requests` and `issues` write —
-plus `workflows` only with `app-token-workflows-write` — and never `actions`, so
-the agent cannot cancel its own run to skip the gate, which ignores cancelled
-runs. The gate's token is read-only except `issues: write`. Unchanged: the
-agents' write tokens can still push and enable auto-merge, bounded only by
-branch protection.
+warning. Two App-token mints also gained explicit `permission-*` scopes: the
+`implement` job's pre-agent mint and `implement_gate`'s. The implement job's
+token holds `contents`, `pull-requests` and `issues` write — plus `workflows`
+only with `app-token-workflows-write` — and never `actions`, so the agent cannot
+cancel its own run to skip the gate, which ignores cancelled runs.
+`implement_gate`'s token is read-only except `issues: write`. The review jobs'
+mints and `ai_review_ai_merge_gate`'s were out of #592's scope and still take
+the full installation scope. Unchanged: the agents' write tokens can still push
+and enable auto-merge, bounded only by branch protection.
 
 ## ADR-021 — The run report carries a machine-readable run marker (2026-11-10)
 
