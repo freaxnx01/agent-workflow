@@ -313,10 +313,12 @@ read_work_item() {
 # work item from: the pointed-to plan file under an `## Implementation Plan`
 # heading, which is the exact shape /enrich inlines into a GitHub issue.
 #
-# ADR-017 keeps the plan out of `System.Description` because that field is HTML,
-# so the work item body alone NEVER carries a plan section and classify-turns.sh
-# scored every ADO run as un-enriched: 120 turns for a one-task item, 120 for a
-# twelve-task one (#651). The pointer is the only thing the body does carry.
+# For HTML items only. ADR-017 keeps the plan out of an HTML
+# `System.Description`, so that body carries no plan section and
+# classify-turns.sh would score the run as un-enriched: 120 turns for a one-task
+# item, 120 for a twelve-task one (#651). The pointer is the only thing it does
+# carry. classify_issue sizes a body with an inline plan (ADR-025) before it
+# gets here (#1056).
 #
 # The plan is read from HEAD, never from the working tree: on a retry the agent
 # has already edited the checkout, and its own edits must not resize its budget.
@@ -354,12 +356,13 @@ classify_issue() {
   # The plan body is injected into THIS call only. The agent's prompt reads
   # ISSUE_JSON and classify-agent.sh reads the tags; both keep the work item's
   # own content, and the global ISSUE_BODY is left exactly as it was read.
-  if plan_body_for_classify > "$plan_body"; then
-    sizing_env=(ISSUE_BODY="$(< "$plan_body")")
-  elif grep -qi '^## Implementation Plan' <<<"$ISSUE_BODY"; then
-    # A Markdown work item carries the plan inline (ADR-025): size it as it
-    # stands, with the inherited ISSUE_BODY and no fallback suffix.
+  # An inline plan wins over a pointer (#1056): a Markdown work item carries its
+  # own plan (ADR-025), and a plan path elsewhere in its text may be another
+  # item's. It is sized as it stands, from the inherited ISSUE_BODY.
+  if grep -qi '^## Implementation Plan' <<<"$ISSUE_BODY"; then
     :
+  elif plan_body_for_classify > "$plan_body"; then
+    sizing_env=(ISSUE_BODY="$(< "$plan_body")")
   else
     suffix=" (unplanned default: $PLAN_FALLBACK_REASON)"
   fi

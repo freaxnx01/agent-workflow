@@ -7,13 +7,18 @@ name: Claude Implement (reusable, DEPRECATED)
 # pinning
 #   uses: freaxnx01/agent-workflow/.github/workflows/claude-implement.yml@v1
 # keep loading instead of hard-failing with "workflow not found". It forwards
-# every input, secret, and output verbatim to `agent-implement.yml` and adds no
+# every input and secret verbatim to `agent-implement.yml` and adds no
 # behaviour of its own (`uses: ./...` resolves against this repo+ref, so an
-# `@v1` caller transparently runs the v1 `agent-implement.yml`).
+# `@v1` caller transparently runs the v1 `agent-implement.yml`). Outputs are
+# the exception: the keys stay v1-spelled on purpose, so the `outputs:` block
+# below is the callee's set under the old names, not a verbatim copy of it.
 #
-# Migrate the `uses:` path to `agent-implement.yml` (identical interface); this
-# shim is removed at the next major (v2). Keep this input/secret/output list in
-# lockstep with agent-implement.yml until then.
+# Migrate the `uses:` path to `agent-implement.yml` (same inputs and secrets;
+# three defaults differ — docs/CONSUMER-SETUP.md section 1); this shim is kept
+# through v2 and removed at `v3`. Keep this input/secret list in lockstep with
+# agent-implement.yml until then — `tests/run-shim-lockstep-tests.sh` enforces
+# it. Outputs are out of scope there and have drifted: a shim caller reading an
+# output this file does not re-export gets an empty string, not a hard failure.
 #
 # No top-level `permissions:` block on purpose: a pass-through must not cap the
 # permissions the consumer granted, or the downstream jobs lose the write scopes
@@ -39,15 +44,31 @@ on:
       app-token-workflows-write:
         type: boolean
         default: false
+      # `default-model`, `agent` and `max-turns` keep the shim's own v1 values
+      # on purpose, for two different reasons. `agent`/`default-model`: aligning
+      # them would re-route existing shim callers onto another agent and
+      # OpenRouter billing. `max-turns`: 30 is the *worse* value — the callee
+      # raised its floor to 50 after game-tschau-sepp#9 lost a whole run's
+      # uncommitted work at 30 — but raising it here would change the run size
+      # of callers who never asked for it. The loss is bounded: classify-turns.sh
+      # sizes up from the plan's task count and a `turns:` label overrides both.
+      # Migrating (or passing `max-turns: 50`) gets the better floor. Every other
+      # default matches the callee.
       default-model:
         type: string
         default: claude-sonnet-5
+      review-model:
+        type: string
+        default: claude-opus-5
       agent:
         type: string
         default: claude
       timeout-minutes:
         type: number
         default: 30
+      claude-timeout-minutes:
+        type: number
+        default: 10
       max-turns:
         type: number
         default: 30
@@ -63,6 +84,15 @@ on:
       dry-run:
         type: boolean
         default: false
+      escalate-on-retry:
+        type: boolean
+        default: true
+      escalate-model:
+        type: string
+        default: claude-sonnet-5
+      max-attempts:
+        type: number
+        default: 2
       local-scripts:
         type: boolean
         default: false
@@ -90,9 +120,24 @@ on:
       auto-review:
         type: boolean
         default: false
+      ai-review-ai-merge:
+        type: boolean
+        default: false
       pre-preview:
         type: boolean
         default: false
+      ai-review-human-merge:
+        type: boolean
+        default: false
+      self-fix:
+        type: boolean
+        default: false
+      self-fix-max-iterations:
+        type: number
+        default: 2
+      stub-self-fix-verdict-sequence:
+        type: string
+        default: ''
       pipeline-author-allowlist:
         type: string
         default: 'github-actions[bot]'
@@ -115,6 +160,11 @@ on:
       PIPELINE_APP_ID:
         required: false
       PIPELINE_APP_PRIVATE_KEY:
+        required: false
+      # Optional (#517, #518): the ntfy push for the paused-pipeline alarm.
+      NTFY_TOKEN:
+        required: false
+      NTFY_URL:
         required: false
     outputs:
       outcome:
@@ -149,12 +199,17 @@ jobs:
       allow-shared-gate-runner: ${{ inputs.allow-shared-gate-runner }}
       app-token-workflows-write: ${{ inputs.app-token-workflows-write }}
       default-model: ${{ inputs.default-model }}
+      review-model: ${{ inputs.review-model }}
       agent: ${{ inputs.agent }}
       timeout-minutes: ${{ inputs.timeout-minutes }}
+      claude-timeout-minutes: ${{ inputs.claude-timeout-minutes }}
       max-turns: ${{ inputs.max-turns }}
       pipeline-repo: ${{ inputs.pipeline-repo }}
       pipeline-ref: ${{ inputs.pipeline-ref }}
       dry-run: ${{ inputs.dry-run }}
+      escalate-on-retry: ${{ inputs.escalate-on-retry }}
+      escalate-model: ${{ inputs.escalate-model }}
+      max-attempts: ${{ inputs.max-attempts }}
       local-scripts: ${{ inputs.local-scripts }}
       stub-claude: ${{ inputs.stub-claude }}
       stub-fixture: ${{ inputs.stub-fixture }}
@@ -164,6 +219,11 @@ jobs:
       stub-pr-files: ${{ inputs.stub-pr-files }}
       attempt: ${{ inputs.attempt }}
       auto-review: ${{ inputs.auto-review }}
+      ai-review-ai-merge: ${{ inputs.ai-review-ai-merge }}
       pre-preview: ${{ inputs.pre-preview }}
+      ai-review-human-merge: ${{ inputs.ai-review-human-merge }}
+      self-fix: ${{ inputs.self-fix }}
+      self-fix-max-iterations: ${{ inputs.self-fix-max-iterations }}
+      stub-self-fix-verdict-sequence: ${{ inputs.stub-self-fix-verdict-sequence }}
       pipeline-author-allowlist: ${{ inputs.pipeline-author-allowlist }}
     secrets: inherit
