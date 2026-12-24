@@ -62,6 +62,11 @@ vocabulary (MudBlazor, shadcn/ui, Flutter widgets, …) comes from the project's
 `/issues` · `/prs` · `/parked` · `/triage` · `/queue` · `/done` · `/new` ·
 `/enrich` · `/enrich-phased` · `/route` · `/work` · `/milestone` · `/roadmap`
 
+`/issues`, `/triage`, `/queue` and `/done` take `--milestone <name>` (or just the
+name, or `pick`) and then show only that milestone's issues. Without it their
+output is unchanged. An unknown name is never reported as an empty list — they
+list the milestones and ask.
+
 Every open issue has a milestone. Unscheduled work lives in the standing
 `backlog` milestone: `/parked repark` and `/roadmap defer` move an issue there,
 and `/milestone triage` walks `backlog` (minus `parked`/`roadmap`) plus anything

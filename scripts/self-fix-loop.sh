@@ -25,13 +25,17 @@
 #   FIX_CMD        Override for the fix invocation. Contract:
 #                    $FIX_CMD <pr-number> <concerns-json-file>
 #                  (ITERATION, REPO, HEAD_REF, AGENT, MODEL,
-#                  SELF_FIX_SHA_FILE passed via env per call — AGENT/MODEL
+#                  SELF_FIX_SHA_FILE, SELF_FIX_SCOPE_FILE passed via env per
+#                  call — AGENT/MODEL
 #                  come from FIX_AGENT/FIX_MODEL below, not from this
 #                  script's own inherited AGENT/MODEL, which the
 #                  REVIEW_SCRIPT call below needs to stay at the fixed
 #                  review-agent identity.) The command writes the pushed
 #                  commit SHA to $SELF_FIX_SHA_FILE; that SHA is what gets
 #                  re-reviewed, and without it the iteration aborts (#738).
+#                  It may write the plan tasks and acceptance criteria the PR
+#                  must cover to $SELF_FIX_SCOPE_FILE; the re-review is given
+#                  that file as PLAN_SCOPE_FILE (#1064).
 #                  Default: <script-dir>/self-fix-pr.sh.
 #   FIX_AGENT      claude | opencode — forwarded to FIX_CMD as AGENT.
 #                  Default: claude.
@@ -154,7 +158,10 @@ else
   concerns_file="$CONCERNS_FILE"
 
   sha_file="$(mktemp)"
-  trap 'rm -f "$sha_file"' EXIT
+  # #1064: the plan the fix read, handed on to the re-review so it can tell a
+  # diff that lost a task from one that never had it.
+  scope_file="$(mktemp)"
+  trap 'rm -f "$sha_file" "$scope_file"' EXIT
 
   # The reviewed SHA is the one the fix pushed, reported by FIX_CMD through
   # SELF_FIX_SHA_FILE. forge_pr_head_sha only confirms the PR shows it: on
@@ -205,8 +212,11 @@ else
 
   for (( i = 1; i <= MAX_ITERATIONS; i++ )); do
     : > "$sha_file"
+    # Emptied per iteration, like sha_file: a fix that reports no plan must not
+    # leave the previous iteration's list in front of this re-review.
+    : > "$scope_file"
     if ! ITERATION="$i" REPO="$REPO" HEAD_REF="$HEAD_REF" AGENT="$FIX_AGENT" MODEL="$FIX_MODEL" \
-         SELF_FIX_SHA_FILE="$sha_file" \
+         SELF_FIX_SHA_FILE="$sha_file" SELF_FIX_SCOPE_FILE="$scope_file" \
          "$FIX_CMD" "$PR_NUMBER" "$concerns_file"; then
       abort_iteration "fix attempt failed" "$i"
       break
@@ -232,6 +242,7 @@ else
     # from "one pass left" without re-deriving the loop's bounds.
     if ! GITHUB_OUTPUT="$review_go" ITERATION="$i" SELF_FIX_MAX="$MAX_ITERATIONS" \
          PR_NUMBER="$PR_NUMBER" REPO="$REPO" HEAD_SHA="$head_sha" \
+         PLAN_SCOPE_FILE="$scope_file" \
          bash "$REVIEW_SCRIPT" >/dev/null; then
       abort_iteration "re-review failed" "$i"
       rm -f "$review_go"

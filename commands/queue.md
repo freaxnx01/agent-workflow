@@ -1,5 +1,6 @@
 ---
-description: What to implement next — open issues in implementation order, each with its status and whether it is already in flight
+description: What to implement next — open issues in implementation order, each with its status and whether it is already in flight — optionally scoped to one milestone
+argument-hint: "[<milestone> | --milestone <name> | pick]"
 ---
 
 Detect the forge, then run the matching section below.
@@ -9,8 +10,40 @@ source "$HOME/.claude/scripts/lib/detect-forge.sh"
 detect_forge
 ```
 
-This command takes **no arguments**. Scoping by milestone belongs to `/triage`
-and `/issues`; adding it here would duplicate their resolution rules.
+## Argument — optional milestone scope
+
+The argument is **optional** and chooses which issues to queue:
+
+| Argument | Meaning |
+| --- | --- |
+| *(none)* | Every in-scope issue. The default, unchanged. |
+| `pick`, or `--milestone` with no name | List the milestones with their open counts, ask which one, then scope to the answer. |
+| `<name>`, `--milestone <name>` or `--milestone=<name>` | Scope to one milestone — exact title, else a **unique** case-insensitive substring. |
+
+The name is **everything after the flag**, minus one pair of surrounding quotes, so
+a title with spaces needs no quoting. Text before the flag, or any other flag →
+print the usage line and **stop**.
+
+**Always look the name up, on every forge, even when it looks exact.** A filter on a
+title that does not exist returns an empty list and exit 0 (`gh issue list
+--milestone` does), so a typo would read as "nothing open".
+
+Resolving `<name>`:
+
+- An exact title match wins outright.
+- Otherwise match open milestones whose title *contains* the argument,
+  case-insensitively. Exactly one match → use it, and **say which title you
+  resolved to** so a surprising match is visible. Zero matches, or more than
+  one → print the open milestones and ask which, i.e. fall into `pick`.
+- **Never** fall back to "all issues" when a name was given but did not
+  resolve, and **never** create a milestone. Ask instead.
+
+One thing a scope changes beyond the fetch: a blocker may now sit **outside the
+milestone**, so it is absent from the list without being resolved. See
+`## Ordering`, stage 2.
+
+My arguments:
+$ARGUMENTS
 
 ## What this answers
 
@@ -55,6 +88,20 @@ sitting in front of it.
 1. **Move every blocked issue behind the issue it waits on.** If the blocker is
    closed or absent, leave it in place and say the blocker is gone — do not
    silently treat it as unblocked.
+
+   **When a milestone is in scope, "absent" is not evidence of "gone".** The
+   fetch only holds that milestone's issues, so a blocker in another one is
+   missing from the list while still being wide open. Look it up before you
+   conclude anything:
+
+   ```bash
+   gh issue view <n> --json state,milestone      # Forgejo: tea api "repos/$repo/issues/<n>"
+   ```
+
+   On Azure DevOps read the work item with `azdo_fields <n>` instead. If it is
+   **open**, the blocked issue is still blocked: move it to the **end** of the
+   list and say it waits on `#N` **outside the milestone**. Only a **closed** or
+   genuinely **missing** blocker is gone.
 2. **Cluster by area.** Move an issue that touches the same code as one already
    placed to sit directly after it — but never past a blocker relationship set
    by the previous step. Clustering is a convenience; dependency order is not.
@@ -106,6 +153,10 @@ Close with the count of issues that need enrichment before they can be
 dispatched at all — that number is the queue's real length, and it is usually
 larger than people expect.
 
+When a milestone is in scope, **name it** — in the opening line and again in
+that closing count, which then counts only its issues. A bare number from a
+scoped run reads as the whole repo's queue, which is the one thing it is not.
+
 ## GitHub
 
 One GraphQL call gets the issues **and** their PR links, so in-flight detection
@@ -117,10 +168,11 @@ because showing it is the point.
 gh api graphql \
   -f owner="$(gh repo view --json owner -q .owner.login)" \
   -f name="$(gh repo view --json name -q .name)" \
+  -f ms="<resolved milestone number>" \
   -f query='
-query($owner:String!,$name:String!){
+query($owner:String!,$name:String!,$ms:String){
   repository(owner:$owner,name:$name){
-    issues(states:OPEN, first:100, orderBy:{field:CREATED_AT, direction:ASC}){
+    issues(states:OPEN, first:100, filterBy:{milestoneNumber:$ms}, orderBy:{field:CREATED_AT, direction:ASC}){
       totalCount
       nodes{
         number title createdAt
@@ -156,6 +208,13 @@ query($owner:String!,$name:String!){
 
 Labels here are `.labels.nodes[].name` — the GraphQL shape — **not**
 `[.labels[].name]`, which is what `gh issue list --json labels` yields.
+
+**Delete the whole `-f ms=` line when no milestone is in scope.** A null `$ms`
+(flag omitted) returns the full unscoped set, identical to having no `filterBy`
+at all — but an **empty string** silently matches *nothing*, so an unset variable
+interpolated into the flag produces a confident "no issues" rather than an error.
+`filterBy` filters server-side, so a scoped call is still one request and the
+`first:100` cap applies to the scoped set.
 
 **`linked_prs` and `mentioned_prs` are not the same signal.** A `ConnectedEvent`
 means someone actually linked the PR to the issue, so a non-empty `linked_prs`
@@ -193,6 +252,18 @@ Pipeline state lives in labels: `ai:running` means a dispatch is executing,
 `enrichment-ongoing` means a `/enrich` holds the lock, `ai-implement` means it is
 queued. Treat all three as in flight.
 
+### Resolving the milestone
+
+Run this **before** the query above when a milestone is in scope — it is what
+turns the name into the `ms` number, and GraphQL filters by milestone **number**,
+not title. The **number** in the first column is what the query filters on:
+
+```bash
+repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
+gh api "repos/$repo/milestones?state=open&per_page=100" \
+  --jq 'sort_by(.due_on // "9999") | .[] | [.number, .title, (.due_on // "-"), .open_issues] | @tsv'
+```
+
 ## Forgejo
 
 Same question, same output, same ordering. Forgejo has no timeline equivalent,
@@ -209,10 +280,12 @@ repo=$(echo "$url" | sed -E 's#.*[:/]([^/]+/[^/]+)$#\1#')
 tea api --login git-home "repos/$repo/issues?state=open&type=issues&limit=100&sort=oldest" \
   | python3 -c '
 import sys, json, re
+want = ""                             # <- resolved milestone title when scoped, else ""
 dep = re.compile(r"(?:blocked by|depends on)\s*#(\d+)", re.I)
 for i in json.load(sys.stdin):
     labels = [l["name"] for l in i.get("labels") or []]
     if any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?(?:parked|roadmap)", n) for n in labels): continue
+    if want and ((i.get("milestone") or {}).get("title") or "") != want: continue
     body = i.get("body") or ""
     blocked = sorted({int(n) for n in dep.findall(body)})
     print(i["number"], "||", i["title"], "||", ",".join(labels) or "-",
@@ -266,6 +339,24 @@ column is complete.
 The local-signal checks (`git worktree list`, `git branch --list`,
 `git status -sb`) apply unchanged — they are forge-independent.
 
+### Resolving the milestone
+
+Set `want` in the issues fence above to the resolved milestone **title**; leave
+it the empty string when none is in scope — an empty `want` is what makes the
+check a no-op. Here the **title** is what the check compares, so no number is
+needed:
+
+```bash
+tea api --login git-home "repos/$repo/milestones?state=open&limit=50" | python3 -c '
+import sys, json
+for m in sorted(json.load(sys.stdin), key=lambda x: x.get("due_on") or "9999"):
+    print(m["title"], m.get("due_on") or "-", m.get("open_issues", 0), sep="\t")'
+```
+
+The filter is **client-side**, after the `limit=100` fetch. In a repo with more
+open issues than one page, a scoped list can therefore be short a few rows — say
+so when 100 came back pre-filter rather than implying it is the whole milestone.
+
 ## Azure DevOps
 
 Open **work items** in implementation order, each with whether it is already in
@@ -278,16 +369,41 @@ resolve_azdo_context || { echo "not an Azure DevOps remote"; exit 1; }
 ```
 
 ```bash
+iteration=""   # the resolved iteration path when scoped — see below
 rc=0; ids=$(azdo_wiql "SELECT [System.Id] FROM WorkItems
 WHERE [System.TeamProject] = @project
   AND [System.AreaPath] UNDER '$AZDO_PROJECT\\$AZDO_REPO'
   AND [System.State] NOT IN ($(azdo_closed_states))
   AND [System.Tags] NOT CONTAINS 'parked'
-  AND [System.Tags] NOT CONTAINS 'roadmap'
+  AND [System.Tags] NOT CONTAINS 'roadmap'$(azdo_iteration_clause "$iteration")
 ORDER BY [System.CreatedDate] DESC" | tr '\n' ',' | sed 's/,$//') || rc=$?
 
 wip="$(azdo_active_pr_work_items)"      # ids linked to an ACTIVE pull request
 ```
+
+### The milestone argument maps to Iteration Path
+
+A milestone on this forge is an **iteration** (ADR-012). Resolve the name
+**before** the query above — it reads `iteration`, and `azdo_iteration_clause`
+expands to nothing while that is empty, so an unscoped run is unchanged.
+
+```bash
+azdo_iteration_dates     # <System.IterationPath><TAB><finish date>, parents first
+```
+
+- Match the name against an iteration's **last path segment** or its **full
+  path**, case-insensitively, exact before substring. Two iterations sharing a
+  last segment are **ambiguous** — print the list and ask, as for a name that
+  matches nothing. Never fall back to every work item.
+- **`backlog` means the project root**, i.e. the row whose path is just the
+  project name, unless an iteration is genuinely *named* `backlog`. Say which
+  you used. The root is filtered with `=`, not `UNDER`, because every work item
+  in the project is UNDER the root.
+- The second column is the **finish date**; `9999-12-31` means there is none.
+
+Set `iteration` to the full path from column one. Iterations **nest**, and a
+listing node's own `path` is not what a work item stores — `azdo_iteration_dates`
+handles both; see `commands/issues.md` step 5.
 
 Capture `azdo_wiql`'s status; never call it bare. Sourcing `azdo.sh` applies
 `set -e`, and the function returns **2** when the Area Path does not exist
