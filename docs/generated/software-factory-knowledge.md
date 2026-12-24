@@ -361,7 +361,7 @@ integration and the Project stays current; nothing is uploaded by hand.
 | [`ai-instructions`](https://github.com/freaxnx01/ai-instructions) | Agent instruction content: `base-instructions.md` + per-stack overlays |
 | [`config`](https://github.com/freaxnx01/config) | Machine setup: shell, oh-my-posh prompt, Windows tooling. No Claude content |
 
-# FILE: agent-workflow/docs/FACTORY-MAP.md (@5cd2a41)
+# FILE: agent-workflow/docs/FACTORY-MAP.md (@7d11839)
 
 # Software Factory — Repo Map
 
@@ -670,13 +670,12 @@ grep -rn 'claude-pipeline\|agent-pipeline\|claude\.yml\|claude-implement' . --ex
 | Remnant | Verdict |
 |---|---|
 | `agent-action-sandbox` repo description names `freaxnx01/claude-pipeline` | **Fix.** Pure stale text. Blocked on freaxnx01/bridge#219, or use `gh repo edit`. |
-| `claude-implement.yml` | **Keep.** Deliberate forwarding shim to `agent-implement.yml`, same inputs/secrets/outputs. Removed at v2. |
+| `claude-implement.yml` | **Keep.** Deliberate forwarding shim to `agent-implement.yml`, same inputs and secrets (`tests/run-shim-lockstep-tests.sh` enforces that; three defaults differ on purpose). Outputs are a v1-spelled subset, not in lockstep. Kept through v2, removed at v3. |
 | `claude.yml` consumer stub | **Fix in consumers.** Live trap: retry-on-rate-limit and chain-dispatch both redispatch `agent.yml`, so a consumer still on `claude.yml` gets silent 404s on retry and chaining (initial run still works). Retry's target is *not* consumer-overridable, so renaming the stub is the only complete fix. |
-| `.claude-auto-merge-blocklist` | **Defer.** Renaming is a breaking change for every consumer that has one. Do it at v2 with the shim removal. |
+| `.claude-auto-merge-blocklist` | **Defer.** Renaming is a breaking change for every consumer that has one. Do it at v3 together with the shim removal. |
 | `name: Claude` / `jobs: claude:` in stub examples | **Fix.** Cosmetic, but it's what every new consumer copy-pastes. |
-| Truncated sentence in `CONSUMER-SETUP.md` §1 | **Fix.** `> **Rename in progress:** the agent-workflow references below are the` stops mid-clause. Half-finished edit. |
 
-**Sequencing.** Do the docs/description fixes now; batch the two breaking renames (`.claude-auto-merge-blocklist`, shim removal) into v2 so consumers absorb one migration, not three.
+**Sequencing.** Do the docs/description fixes now; batch the two breaking renames (`.claude-auto-merge-blocklist`, shim removal) into v3 so consumers absorb one migration, not three.
 
 ---
 
@@ -742,7 +741,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@0bdc451)
+# FILE: agent-workflow/docs/DECISIONS.md (@7d11839)
 
 # Architecture Decisions
 
@@ -1838,6 +1837,15 @@ sentence rather than needing the comment that used to explain it.
 + `claude-implement.yml`, the v1 compatibility shim, keeps its public input
   and output **keys** v1-spelled — that is its purpose — and only moves its
   values to the renamed downstream outputs.
+
+> **Amended 2026-12-24 (#379):** the shim now forwards every
+> `agent-implement.yml` input and secret, so it also declares the newer
+> inputs, including the v2-spelled `ai-review-ai-merge` and
+> `ai-review-human-merge`. A
+> `workflow_call` caller that passes an input the shim does not declare fails
+> hard, and current docs tell consumers to pass them. Its output keys stay
+> v1-spelled. The removal horizon moves from v2 to v3, together with the
+> `.claude-auto-merge-blocklist` rename (`docs/FACTORY-MAP.md`).
 
 ---
 
