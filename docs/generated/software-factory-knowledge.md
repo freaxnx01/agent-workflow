@@ -3276,7 +3276,7 @@ failing towards the label is the conservative side of an advisory signal.
 
 **Source:** `docs/superpowers/specs/2026-12-18-manual-verification-owed-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@39d8b5b)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@616cc24)
 
 # The unattended enrich lane
 
@@ -3580,7 +3580,7 @@ script:
 | `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection — which this endpoint also reports when the token cannot read protection, so the reason names both — or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)` and `(protection)`) — reason names which |
 | `no candidates` | The repo is eligible and the candidate query succeeded; genuinely nothing was enrichable |
 | `skipped (candidate query failed)` | The repo passed `repo_eligible`, but the candidate query (`gh issue list`) itself failed — distinct from `no candidates` (query succeeded, returned nothing) and distinct from the `skipped (<reason>)` row above (that one is `repo_eligible` failing to read `agent.yml`/its metadata, not `gh issue list` failing to list issues) |
-| `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` could not be run against it before the first dispatch of this run (#380) — the repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent |
+| `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` did not leave every label in place before the first dispatch of this run — either the call broke outright (#380) or a single label is still missing after its create, e.g. a token without `issues: write` (#383; the lane runs the script with `ENSURE_LABELS_STRICT=1`, so a per-label failure exits 64 instead of being reported as `present:`). The repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent. A repo whose token cannot create labels keeps hitting this on every run, and no issue is touched — so no `needs-human` is raised either; the log line is the only signal |
 | `failed (clone sync)` | The managed clone could not be updated; the issue was never touched |
 | `failed (enrich timed out after <n>s)` | The nested enrich session hit `enrich_timeout`; escalated to `needs-human` |
 | `failed (enrich exited <rc>)` | The nested enrich session crashed (any status but `124`, `126` and `127`); escalated to `needs-human`. With `enrich_runtime=cli`, this includes an exit `75` — that status is only a billing refusal from the Agent SDK wrapper, so from `claude --print` it is an undocumented exit and escalates like any other crash |
