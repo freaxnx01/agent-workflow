@@ -741,7 +741,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@a9acc4a)
+# FILE: agent-workflow/docs/DECISIONS.md (@f862535)
 
 # Architecture Decisions
 
@@ -2595,6 +2595,24 @@ The agents' own write tokens can push and enable auto-merge directly, bounded
 only by branch protection. On persistent self-hosted runners an agent can leave
 changes for a later job; `gate-runner-labels` moves the gates elsewhere. See the
 spec `docs/superpowers/specs/2026-10-19-agent-isolation-gate-jobs-design.md`.
+
+**Amendment (2026-11-19, #592).** Two residuals above are narrowed. Moving the
+gates off the agent's machine is no longer the consumer's to remember: when
+`runner-labels` is not a GitHub-hosted image and `gate-runner-labels` is empty,
+the implement job refuses before the agent starts
+(`scripts/check-gate-runner-isolation.sh`, a pre-agent step ADR-023 reports).
+The check tests for hosted image labels rather than for `self-hosted`, because
+custom labels alone reach a self-hosted runner. `allow-shared-gate-runner: true`
+is the explicit opt-out for pools that start clean per job, and proceeds with a
+warning. Two App-token mints also gained explicit `permission-*` scopes: the
+`implement` job's pre-agent mint and `implement_gate`'s. The implement job's
+token holds `contents`, `pull-requests` and `issues` write — plus `workflows`
+only with `app-token-workflows-write` — and never `actions`, so the agent cannot
+cancel its own run to skip the gate, which ignores cancelled runs.
+`implement_gate`'s token is read-only except `issues: write`. The review jobs'
+mints and `ai_review_ai_merge_gate`'s were out of #592's scope and still take
+the full installation scope. Unchanged: the agents' write tokens can still push
+and enable auto-merge, bounded only by branch protection.
 
 ## ADR-021 — The run report carries a machine-readable run marker (2026-11-10)
 
@@ -6760,7 +6778,7 @@ That is every route the server serves, except the two named open ones:
 5. Open the page and enter the token once with the 🔑 button.
 6. Click Enrich on one GitHub issue and check that a session card appears under Running.
 
-# FILE: bridge/docs/dispatch.md (@cf7a610)
+# FILE: bridge/docs/dispatch.md (@dbebec3)
 
 # bridge dispatch
 
@@ -6912,7 +6930,7 @@ Issues are sorted by a five-rung ladder before applying caps:
 1. **Repo priority** — If `repo_priority` is configured, a repo's rank is the index of the first pattern it matches (Go `path.Match` glob syntax — literal names match exactly; entries containing `*`, `?`, `[...]` match as patterns), scanned in list order. Repos matching no pattern sort after every configured entry. If `repo_priority` is unset or empty, this rung is skipped and ordering falls straight through to milestone due date, identical to the pre-existing behavior.
 2. **Milestone due date** — Issues in milestones with earlier due dates sort first. Issues with no active milestone sort last.
 3. **Type** — Bug/fix issues (labels `bug` or `fix`, case-insensitive) sort first (rank 0), then feature issues (label `feat`, rank 1), then everything else (rank 2).
-4. **Size** — Issues labeled `size:s` sort first (rank 0), then `size:m` (rank 1), then `size:l` (rank 2). Unlabeled issues default to rank 1 (medium).
+4. **Size** — Issues labeled `size:s` sort first (rank 0), then `size:m` (rank 1), then `size:l` (rank 2), then `size:xl` (rank 3). Matching is case-insensitive. Unlabeled issues and unknown sizes default to rank 1 (medium).
 5. **Age** — Older issues (earlier creation date) sort first within the same size bucket.
 
 The sort is stable: equal-rank issues retain their input order.
@@ -6947,12 +6965,17 @@ By default every repo dispatches through one implicit lane — the pre-lane beha
 ]
 ```
 
-Each lane is matched by bare repo name against `repos` (`path.Match` glob syntax); the **first matching lane wins**. A repo matching no lane falls back to the implicit default lane — the pre-lane behaviour. A config with no `lanes` key at all behaves exactly as it did before lanes existed.
+A `repos` entry comes in two forms, both `path.Match` glob syntax:
+
+- a **bare pattern** (`game-*`, `bridge`, `*`) is matched against the repo name alone, so it claims that name in any account;
+- an **owner-qualified pattern** (`alice/bridge`, `alice/*`) is matched against `owner/name`, so it claims that owner's repos only.
+
+The **first matching lane wins**. A repo matching no lane falls back to the implicit default lane — the pre-lane behaviour. A config with no `lanes` key at all behaves exactly as it did before lanes existed.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `name` | string | — | Lane identifier, shown in `--dry-run`, `--json`, and `status` |
-| `repos` | array of strings | — | `path.Match` glob patterns matched against the bare repo name; first lane to match wins |
+| `repos` | array of strings | — | `path.Match` glob patterns. A pattern containing `/` is matched against `owner/name`, any other against the bare repo name; first lane to match wins |
 | `autonomous` | bool | false | This lane's PRs are reviewed and merged by the pipeline itself. Exempts the lane from the nightly and global caps (nobody reviews these PRs), gates the repo on `ai-review-ai-merge: true` in its `agent.yml`, and changes the default labels (see below) |
 | `dry_run` | bool | false | Run the lane for real through every decision, apply nothing — no labels, no comments, no shared-counter spend. Only the lane's own counter advances |
 | `windows` | array of `{from, to}` | inherits `schedule.windows` | When this lane acts. `from` inclusive, `to` exclusive; `from > to` wraps past midnight; `from == to` covers the whole day. Replaces the schedule's windows for this lane entirely — it does not add to them |
@@ -6966,6 +6989,27 @@ Each lane is matched by bare repo name against `repos` (`path.Match` glob syntax
 A repo matched by an `autonomous` lane must also carry `ai-review-ai-merge: true` in `.github/workflows/agent.yml` — the same input the agent-workflow pipeline itself checks before merging without a human. Bridge reads that file directly (a line-match, not a YAML parse, so no YAML dependency is added), caches the result for 6 hours at `~/.cache/bridge/lane-gate.json`, and only fetches it for repos an autonomous lane actually claims.
 
 **Fail closed.** A repo without the file, without the matching line, or whose fetch fails, is downgraded to the next matching lane (or the implicit default) rather than dispatched autonomously. `--dry-run`, `--json`, and `status` all show the downgrade reason, e.g. `auto→hitl: agent.yml lacks ai-review-ai-merge: true`.
+
+The gate reading is cached per `owner/name`, so two accounts' same-named repos never share a verdict.
+
+### Second GitHub account
+
+Dispatch resolves the GitHub token **per repo owner**: first from that owner's own `.envrc` scope under the repos root (the same lookup the MCP surface uses), then falling back to `GH_TOKEN` from `dispatch.env`. An owner with no `.envrc` token of its own falls through to the env token and dispatches as before.
+
+**An owner that has its own `.envrc` token is compared against `dispatch.env`'s `GH_TOKEN`.** The comparison is on the token string, not the account: if the two PATs differ — a second account, or the same account with a separately issued or rotated PAT — that owner is treated as new, and its repos listed only by a bare pattern (`*`, `game-*`) or caught by the implicit default lane **stop dispatching**. To keep them, put the same PAT in both places, or list the repos as `owner/name`. Each skipped repo logs `owner not opted in` once per tick.
+
+An owner whose resolved token **differs** from `dispatch.env`'s is treated as an account dispatch could not see before, so it is **opt-in**: only repos a lane lists as `owner/name` dispatch. A bare pattern never opts such an owner in — not `bob/*`'s bare counterpart `*`, and not the implicit default lane — so adding a second account's clones under the repos root never claims the whole account at once. The cockpit preview applies the same filter and judges "differs" the same way: it reads `GH_TOKEN` from `dispatch.env` (next to `dispatch.json`) rather than from bridge serve's own environment, so the board matches what the timer tick decides.
+
+```json
+"lanes": [
+  { "name": "reviewed", "repos": ["bob/notes", "bob/game-*"] },
+  { "name": "hitl", "repos": ["*"] }
+]
+```
+
+With `GH_TOKEN` in `dispatch.env` belonging to `alice`, this dispatches all of alice's repos (through `hitl`, as before) and exactly `bob/notes` plus bob's `game-*` repos. Bob's other repos are discovered, logged once per tick as not opted in, and left alone — they cost no API call.
+
+An owner for which **no** token resolves at all — no `.envrc` scope and no `GH_TOKEN` — is skipped with a warning naming forge, owner and repo (never the token), and every other owner still dispatches. Check `journalctl --user -u bridge-dispatch` for `no GitHub token for owner`.
 
 ### `dry_run`: observe without consuming
 
@@ -7003,7 +7047,7 @@ Bridge dispatch checks and creates these labels:
 | `ai:review-failed` | The review rejected the run's PR | Agent-workflow pipeline |
 | `ai:runner-blocked` | No runner could take the job | Agent-workflow pipeline |
 | `ai:checks-blocked` | The PR's checks could not complete | Agent-workflow pipeline |
-| `size:s`, `size:m`, `size:l` | Issue complexity estimate (small, medium, large) | Manual (operator) |
+| `size:s`, `size:m`, `size:l`, `size:xl` | Issue complexity estimate (small, medium, large, extra large) | Manual (operator) |
 
 ### Billing label
 
@@ -7417,7 +7461,9 @@ The service requires a GitHub token in its environment. Systemd user units do **
 ```
 GH_TOKEN=ghp_your_token_here
 ```
-Without this file, `clientFor` resolves no GitHub client, every repo is silently skipped, and the tick reports "0 dispatched, 0 skipped" with exit 0 — a green timer doing nothing. Check `journalctl --user -u bridge-dispatch` for a `no GitHub client available` warning if dispatch looks inert.
+Without this file, no GitHub client resolves for any owner that has no `.envrc` token of its own, those repos are skipped, and the tick reports "0 dispatched, 0 skipped" with exit 0 — a green timer doing nothing. Check `journalctl --user -u bridge-dispatch` for a `no GitHub client available` warning if dispatch looks inert.
+
+This token is the fallback for every owner. Repos of a **second GitHub account** are read with that account's own `.envrc` token instead, and are opt-in — see "Second GitHub account" above.
 
 To install:
 ```bash
