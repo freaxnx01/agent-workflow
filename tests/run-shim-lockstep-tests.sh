@@ -4,7 +4,7 @@
 # `claude-implement.yml` shim keeps the same `workflow_call` interface as
 # `agent-implement.yml`, which it forwards to.
 #
-# The shim promises to forward "every input, secret, and output verbatim". It
+# The shim promises to forward "every input and secret verbatim". It
 # had drifted ten inputs and two secrets behind the callee, and GitHub Actions
 # *hard-fails* a `workflow_call` job that passes an input the callee does not
 # declare — so a consumer following current docs (`ai-review-ai-merge: true`)
@@ -18,16 +18,23 @@
 #   4. every shim input is forwarded verbatim as `${{ inputs.<name> }}` in
 #      `jobs.forward.with`, and nothing undeclared is forwarded;
 #   5. the two secret name sets are identical (a caller can only pass a secret
-#      the shim declares, even though the shim forwards `secrets: inherit`).
+#      the shim declares, even though the shim forwards `secrets: inherit`);
+#   6. each shared secret has the same `required` — a shim secret marked
+#      required that the callee treats as optional hard-fails every consumer
+#      run at startup, the same failure class as a drifted input.
 #
 # Outputs are deliberately out of scope: the shim's output *keys* are v1-spelled
-# aliases on purpose, and a missing output does not hard-fail a run.
+# aliases on purpose, it re-exports a subset, and a missing output resolves to
+# an empty string rather than hard-failing a run.
 #
-# Every problem `check()` can report is also driven against a deliberately
-# broken copy (one mutation per branch below): a guard that no longer looks at
+# Every `problems.append` branch in `check()` is driven against a deliberately
+# broken copy by the mutation list below: a guard that no longer looks at
 # anything must fail here, not pass silently. Each mutation asserts the
 # *delta* — the problem line is absent from the unmutated report and present
-# after the mutation.
+# after the mutation. `check()`'s two structural `sys.exit` paths (no
+# `on.workflow_call`, no `jobs.forward`) have no mutation: they mean a workflow
+# was restructured wholesale, and they surface as a checker failure, which the
+# harness below reports as a failed assertion either way.
 #
 # Usage: tests/run-shim-lockstep-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.
@@ -49,10 +56,13 @@ check() {
   python3 - "$1" "$2" <<'PY'
 import sys, yaml
 
-# Frozen on purpose (#379): aligning these would move existing shim callers onto
-# a different agent/model — `agent: opencode` silently re-routes them to
-# OpenRouter billing. The shim always passes these three, so its own defaults are
-# what shim callers run on today. Must equal these values exactly.
+# Frozen on purpose (#379). The shim always passes these three, so its own
+# defaults are what shim callers run on today, and must equal these exactly.
+# `agent`/`default-model`: aligning them would move existing callers onto a
+# different agent/model — `agent: opencode` silently re-routes them to
+# OpenRouter billing. `max-turns`: 30 is the worse value (the callee raised its
+# floor to 50 after game-tschau-sepp#9 lost a run at 30) and is frozen only so a
+# shim caller's run size doesn't change under them — see claude-implement.yml.
 FROZEN = {"agent": "claude", "default-model": "claude-sonnet-5", "max-turns": 30}
 
 def workflow_call(label, doc):
@@ -92,11 +102,18 @@ for name in sorted(si):
 for name in sorted(set(fwd) - set(si)):
     problems.append(f"claude-implement.yml: forwards undeclared input '{name}'")
 
-ws, ss = set(w.get("secrets") or {}), set(s.get("secrets") or {})
-for name in sorted(ws - ss):
+ws, ss = w.get("secrets") or {}, s.get("secrets") or {}
+for name in sorted(set(ws) - set(ss)):
     problems.append(f"claude-implement.yml: missing secret '{name}'")
-for name in sorted(ss - ws):
+for name in sorted(set(ss) - set(ws)):
     problems.append(f"claude-implement.yml: secret '{name}' not in agent-implement.yml")
+for name in sorted(set(ws) & set(ss)):
+    # Omitted `required:` means optional in GitHub Actions, so normalise before
+    # comparing — an explicit `required: false` and no key at all are the same.
+    if bool(ss[name].get("required")) != bool(ws[name].get("required")):
+        problems.append(f"claude-implement.yml: secret '{name}' required differs: "
+                        f"{bool(ss[name].get('required'))!r} vs "
+                        f"agent-implement.yml's {bool(ws[name].get('required'))!r}")
 
 print("\n".join(problems))
 PY
@@ -160,6 +177,8 @@ elif kind == "drop-shim-secret":
     drop("claude-implement.yml", block("claude-implement.yml", shim, "secrets"), "secret", "NTFY_URL")
 elif kind == "add-shim-secret":
     block("claude-implement.yml", shim, "secrets")["SHIM_ONLY_SECRET"] = {"required": False}
+elif kind == "change-secret-required":
+    entry("claude-implement.yml", shim, "secrets", "OPENROUTER_API_KEY")["required"] = True
 else:
     sys.exit(f"unknown mutation {kind}")
 
@@ -199,7 +218,8 @@ for spec in \
   "change-default:input 'escalate-on-retry' default is" \
   "align-frozen-default:input 'agent' default is 'opencode', want 'claude'" \
   "drop-shim-secret:missing secret 'NTFY_URL'" \
-  "add-shim-secret:secret 'SHIM_ONLY_SECRET' not in agent-implement.yml"; do
+  "add-shim-secret:secret 'SHIM_ONLY_SECRET' not in agent-implement.yml" \
+  "change-secret-required:secret 'OPENROUTER_API_KEY' required differs"; do
   kind="${spec%%:*}"; want="${spec#*:}"
   if ! mutate "$kind" 2>"$T/err"; then
     fail "flags $kind" "the mutation could not be applied: $(cat "$T/err")"

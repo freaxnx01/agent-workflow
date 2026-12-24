@@ -7,14 +7,18 @@ name: Claude Implement (reusable, DEPRECATED)
 # pinning
 #   uses: freaxnx01/agent-workflow/.github/workflows/claude-implement.yml@v1
 # keep loading instead of hard-failing with "workflow not found". It forwards
-# every input, secret, and output verbatim to `agent-implement.yml` and adds no
+# every input and secret verbatim to `agent-implement.yml` and adds no
 # behaviour of its own (`uses: ./...` resolves against this repo+ref, so an
-# `@v1` caller transparently runs the v1 `agent-implement.yml`).
+# `@v1` caller transparently runs the v1 `agent-implement.yml`). Outputs are
+# the exception: the keys stay v1-spelled on purpose, so the `outputs:` block
+# below is the callee's set under the old names, not a verbatim copy of it.
 #
-# Migrate the `uses:` path to `agent-implement.yml` (identical interface); this
-# shim is kept through v2 and removed at `v3` (docs/CONSUMER-SETUP.md section 1).
-# Keep this input/secret/output list in lockstep with agent-implement.yml until
-# then — `tests/run-shim-lockstep-tests.sh` enforces it.
+# Migrate the `uses:` path to `agent-implement.yml` (same inputs and secrets;
+# three defaults differ — docs/CONSUMER-SETUP.md section 1); this shim is kept
+# through v2 and removed at `v3`. Keep this input/secret list in lockstep with
+# agent-implement.yml until then — `tests/run-shim-lockstep-tests.sh` enforces
+# it. Outputs are out of scope there and have drifted: a shim caller reading an
+# output this file does not re-export gets an empty string, not a hard failure.
 #
 # No top-level `permissions:` block on purpose: a pass-through must not cap the
 # permissions the consumer granted, or the downstream jobs lose the write scopes
@@ -40,9 +44,16 @@ on:
       app-token-workflows-write:
         type: boolean
         default: false
-      # `default-model`, `agent` and `max-turns` keep the shim's own v1 values on
-      # purpose — aligning them would re-route existing shim callers onto another
-      # agent and OpenRouter billing. Every other default matches the callee.
+      # `default-model`, `agent` and `max-turns` keep the shim's own v1 values
+      # on purpose, for two different reasons. `agent`/`default-model`: aligning
+      # them would re-route existing shim callers onto another agent and
+      # OpenRouter billing. `max-turns`: 30 is the *worse* value — the callee
+      # raised its floor to 50 after game-tschau-sepp#9 lost a whole run's
+      # uncommitted work at 30 — but raising it here would change the run size
+      # of callers who never asked for it. The loss is bounded: classify-turns.sh
+      # sizes up from the plan's task count and a `turns:` label overrides both.
+      # Migrating (or passing `max-turns: 50`) gets the better floor. Every other
+      # default matches the callee.
       default-model:
         type: string
         default: claude-sonnet-5

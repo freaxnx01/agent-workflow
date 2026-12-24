@@ -228,7 +228,6 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
 
 ## 1. Minimum stub
 
-> **Rename in progress:** the `agent-workflow` references below are the
 > **Migrating from `claude-implement.yml`?** The reusable workflow was renamed
 > `claude-implement.yml` → `agent-implement.yml`. Every consumer belongs on
 >
