@@ -418,6 +418,80 @@ ok "the project root uses =, not UNDER" "$q" \
   has "$q" "AND [System.IterationPath] = 'MyProject'"
 no "the project root never uses UNDER" "$q" has "$q" "[System.IterationPath] UNDER"
 
+# ============================================================================
+# /queue
+# ============================================================================
+
+section "/queue — arguments"
+check_args queue
+# The file used to refuse arguments outright and point at /triage and /issues.
+# #1003 names /queue, so that sentence has to go rather than sit beside a table
+# contradicting it.
+no "no longer claims it takes no arguments" "the refusal is still in the file" \
+  grep -qF -- 'takes **no arguments**' "$CMDS/queue.md"
+# shellcheck disable=SC2016  # $ARGUMENTS is the prompt's own placeholder, not an expansion
+ok "reads \$ARGUMENTS" "no \$ARGUMENTS in the file" \
+  grep -qF -- '$ARGUMENTS' "$CMDS/queue.md"
+
+section "/queue — GitHub"
+run "$(fence "$CMDS/queue.md" GitHub 1 | scope_ms 7)"
+ok "runs cleanly" "$OUT" test "$RC" -eq 0
+ok "passes the resolved milestone NUMBER" "$(cat "$LOG")" grep -qF -- '[ms=7]' "$LOG"
+# shellcheck disable=SC2016  # $ms is GraphQL variable syntax, not a shell expansion
+ok "filters server-side by milestoneNumber" "$(cat "$LOG")" \
+  grep -qF -- 'filterBy:{milestoneNumber:$ms}' "$LOG"
+
+run "$(fence "$CMDS/queue.md" GitHub 1 | unscoped)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+no "unscoped passes no ms flag at all" "$(cat "$LOG")" grep -qF -- '[ms=' "$LOG"
+ok "unscoped lists every issue" "got: $(json_numbers "$OUT")" \
+  test "$(json_numbers "$OUT")" = "1,2,3,4"
+
+section "/queue — Forgejo"
+ISSUES="$FIX_ISSUES_FJ" run "$(fence "$CMDS/queue.md" Forgejo 1 | scope_want 'v1.2 · goal')"
+ok "runs cleanly" "$OUT" test "$RC" -eq 0
+ok "lists exactly 1,2" "got: $(numbers "$OUT")" test "$(numbers "$OUT")" = "1,2"
+
+ISSUES="$FIX_ISSUES_FJ" run "$(fence "$CMDS/queue.md" Forgejo 1)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "unscoped lists exactly 1,2,3,4" "got: $(numbers "$OUT")" \
+  test "$(numbers "$OUT")" = "1,2,3,4"
+
+section "/queue — Azure DevOps"
+# This fence also collects the in-flight ids, so a third resource to serve.
+printf 'workitemtypes\t%s\n--resource wiql\t%s\nrepos pr list\t%s\n' \
+  "$FIXTURES/azdo-workitemtypes-basic.json" "$FIXTURES/azdo-wiql-rows.json" \
+  "$FIXTURES/azdo-pr-list-empty.tsv" > "$WORK/az-map-queue"
+code="$(fence "$CMDS/queue.md" "Azure DevOps" 2)"
+
+AZ_MAP="$WORK/az-map-queue" run_azdo "$FIXTURES/azdo-wiql-rows.json" "$code"
+q="$(wiql)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+no "unscoped adds no iteration clause" "$q" has "$q" "IterationPath"
+
+AZ_MAP="$WORK/az-map-queue" run_azdo "$FIXTURES/azdo-wiql-rows.json" \
+  "$(scope_iteration 'MyProject\Sprint 1' <<<"$code")"
+q="$(wiql)"
+ok "a sprint filters UNDER it" "$q" \
+  has "$q" "AND [System.IterationPath] UNDER 'MyProject\\Sprint 1'"
+ok "the clause precedes ORDER BY" "$q" before "$q" "IterationPath" "ORDER BY"
+
+AZ_MAP="$WORK/az-map-queue" run_azdo "$FIXTURES/azdo-wiql-rows.json" \
+  "$(scope_iteration 'MyProject' <<<"$code")"
+q="$(wiql)"
+ok "the project root uses =, not UNDER" "$q" \
+  has "$q" "AND [System.IterationPath] = 'MyProject'"
+no "the project root never uses UNDER" "$q" has "$q" "[System.IterationPath] UNDER"
+
+section "/queue — a blocker outside the milestone"
+# A scoped fetch does not contain blockers from other milestones. The unscoped
+# rule reads "absent from the list" as "the blocker is gone", which would mark a
+# still-blocked issue ready to start — the one way this filter can mislead.
+ordering="$(section_text "$CMDS/queue.md" Ordering)"
+ok "names the case" "not in ## Ordering" has "$ordering" 'outside the milestone'
+ok "says how to look the blocker up" "not in ## Ordering" \
+  has "$ordering" 'gh issue view <n> --json state,milestone'
+
 # --- summary ----------------------------------------------------------------
 
 printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"
