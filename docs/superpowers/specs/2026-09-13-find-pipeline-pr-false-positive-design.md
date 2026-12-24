@@ -27,7 +27,7 @@ The agent self-blocked and pushed nothing: 59 of 80 turns, 17 minutes, $2.76,
 no branch, no PR. `verify-or-recover-pr.sh` — whose entire purpose is to catch
 exactly this — reported:
 
-```
+```text
 found=true pr-present=true recovered=false salvaged=false
 ```
 

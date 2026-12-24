@@ -134,7 +134,7 @@ One step, `id: agent_setup`, placed after "Check human-merge gate" / its stub
 and **before "Mark the agent step reached"**. It has `timeout-minutes: 10`, and
 its `if:` is:
 
-```
+```text
 inputs.agent-setup-script != '' && steps.attempt_cap.outputs.proceed != 'false'
   && steps.pause_gate.outputs.paused != 'true'
 ```

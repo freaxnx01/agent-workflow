@@ -139,7 +139,7 @@ export function isBillingRefusal(messages) {
 }
 ```
 
-  - In `run()`, right after the `MAX_TURNS` check:
+- In `run()`, right after the `MAX_TURNS` check:
 
 ```js
   const settingSources = parseSettingSources(env.SETTING_SOURCES);
@@ -150,8 +150,8 @@ export function isBillingRefusal(messages) {
   }
 ```
 
-  - In the `query()` options replace `settingSources: ["project"],` with `settingSources,`.
-  - After the `finally` block, before `const result = …`:
+- In the `query()` options replace `settingSources: ["project"],` with `settingSources,`.
+- After the `finally` block, before `const result = …`:
 
 ```js
   if (isBillingRefusal(messages)) {
@@ -410,11 +410,14 @@ Expected: FAIL — `AUTOPILOT_ENRICH_RUNTIME` unbound / unknown key.
   - Header list, after `AUTOPILOT_ENRICH_TIMEOUT`:
     `#   AUTOPILOT_ENRICH_RUNTIME  cli (default, claude --print) or sdk (the Agent SDK, #758)`
   - In `load_autopilot_config`, after `AUTOPILOT_ENRICH_TIMEOUT=1800`:
+
     ```bash
       # shellcheck disable=SC2034  # consumed by the caller after sourcing, not in this file
       AUTOPILOT_ENRICH_RUNTIME=cli
     ```
+
   - A case arm after `enrich_timeout)`:
+
     ```bash
           enrich_runtime)
             if [[ "$value" != cli && "$value" != sdk ]]; then
@@ -531,20 +534,25 @@ Expected: FAIL on the new section.
   - Header `Env:` block: change the `ENRICH_CMD` line to
     `#   ENRICH_CMD              per-issue enrich command. Default by enrich_runtime: scripts/lib/agent-cmd-enrich.sh (cli) or agent-cmd-enrich-sdk.sh (sdk, #758)`
     and add after the `MODEL` line:
+
     ```text
     #   AUTOPILOT_ANTHROPIC_API_KEY  the API key for enrich_runtime=sdk (autopilot.env)
     #   AUTOPILOT_SDK_RUNNER_DIR     the SDK runner dir. Default scripts/sdk-runner
     ```
+
   - Exit codes: `3  missing dependency (with enrich_runtime=sdk also node or the runner's node_modules)` and `4  config invalid or unreadable, or enrich_runtime=sdk without AUTOPILOT_ANTHROPIC_API_KEY`.
   - `usage()` prints a fixed line range (`sed -n '3,50p'`). After editing the header, set the range end to the line holding the last exit-code-5 text (the line before `set -euo pipefail`), so the existing help tests still pass.
   - Replace `ENRICH_CMD="${ENRICH_CMD:-$ROOT/scripts/lib/agent-cmd-enrich.sh}"` with:
+
     ```bash
     ENRICH_CMD="${ENRICH_CMD:-}"
     SDK_RUNNER_DIR="${AUTOPILOT_SDK_RUNNER_DIR:-$ROOT/scripts/sdk-runner}"
     SDK_ENRICH_CMD="$ROOT/scripts/lib/agent-cmd-enrich-sdk.sh"
     AUTOPILOT_STOP=0
     ```
+
   - New functions after `require_gh_token`:
+
     ```bash
     # The per-issue enrich command (#758): an explicit ENRICH_CMD wins, else the
     # config's enrich_runtime picks the CLI or the Agent SDK wrapper.
@@ -568,18 +576,24 @@ Expected: FAIL on the new section.
         || die "missing dependency: run 'npm ci' in $SDK_RUNNER_DIR (enrich_runtime=sdk)" 3
     }
     ```
+
   - In `main`, right after the `MAX_OVERRIDE` line:
+
     ```bash
       resolve_enrich_cmd
       (( DRY_RUN )) || require_sdk_runtime
     ```
+
   - In `process_issue`, after the `enrich_only` block:
+
     ```bash
       if [[ "${AUTOPILOT_ENRICH_RUNTIME:-cli}" == sdk ]]; then
         mode+=' via sdk'
       fi
     ```
+
   - In `process_issue`, directly after the `( cd "$dir" && … ) || rc=$?` line, before `if (( rc != 0 ))`:
+
     ```bash
       # 75: the API refused for billing — org spend limit or credit (#758). Not
       # the issue's fault, so no needs-human; every further issue would hit the
@@ -590,7 +604,9 @@ Expected: FAIL on the new section.
         return 0
       fi
     ```
+
   - In `main`'s inner loop, after `remaining=$((remaining - 1))`:
+
     ```bash
           if (( AUTOPILOT_STOP )); then
             log "stopping: API unavailable"

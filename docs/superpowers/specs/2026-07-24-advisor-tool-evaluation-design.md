@@ -3,7 +3,7 @@
 **Issue:** #160 · **ADR:** 008 · **Status:** Accepted · **Date:** 2026-07-24
 
 Issue #160 asks whether the "advisor strategy"
-(https://claude.com/blog/the-advisor-strategy) can be used with the `ai-implement`
+(<https://claude.com/blog/the-advisor-strategy>) can be used with the `ai-implement`
 pipeline's headless Claude runs. This is a research task: produce a decision record,
 not a code change.
 

@@ -253,11 +253,13 @@ Before pasting, confirm against the gate jobs in the same file: the checkout SHA
 - [ ] **Step 4: Run tests and lint**
 
 Run:
+
 ```bash
 bash tests/run-script-tests.sh 2>&1 | tail -5
 actionlint .github/workflows/agent-implement.yml
 bash tests/run-caller-permissions-tests.sh 2>&1 | tail -3
 ```
+
 Expected: all green. If `run-caller-permissions-tests.sh` complains that a job's permissions exceed a consumer stub ceiling, the new job's block must match the gate jobs' exactly — fix the job, not the test.
 
 - [ ] **Step 5: Commit**
@@ -276,9 +278,11 @@ git commit -m "fix(pipeline): report a review job that ends cancelled or failed 
 - [ ] **Step 1: Full suite and lint**
 
 Run:
+
 ```bash
 bash tests/run-all.sh 2>&1 | tail -15
 mapfile -t files < <(find scripts tests -type f -name '*.sh' | sort); shellcheck -x -e SC1091 "${files[@]}"
 actionlint
 ```
+
 Expected: all green, shellcheck and actionlint silent. Fix any failure in the code from Tasks 1–2, never by loosening a test.

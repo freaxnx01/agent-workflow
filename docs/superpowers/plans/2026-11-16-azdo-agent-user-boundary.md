@@ -81,7 +81,7 @@
 
 The sudoers file, exactly:
 
-```
+```text
 Defaults:azp env_reset
 Defaults:azp env_keep = "CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY MODEL MAX_TURNS"
 azp ALL=(awf-agent) NOPASSWD: /usr/local/libexec/awf-agent/awf-agent-run, /usr/local/libexec/awf-agent/awf-agent-git, /usr/local/libexec/awf-agent/awf-agent-reap

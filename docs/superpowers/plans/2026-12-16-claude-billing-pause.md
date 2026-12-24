@@ -65,7 +65,7 @@ Assertions (`assert_equals actual expected name`):
 | `api-key spend limit -> claude_billing` | fixture `result-claude-billing-apikey.json` | `claude_billing` |
 | `subscription spend limit -> claude_billing` | fixture `result-claude-billing-subscription.json` | `claude_billing` |
 | `credit balance too low -> claude_billing` | `{is_error:true,subtype:"success",terminal_reason:"api_error",api_error_status:400,result:"Your credit balance is too low to access the Anthropic API."}` | `claude_billing` |
-| `5-hour usage limit -> claude_billing` | `{is_error:true,subtype:"success",terminal_reason:"api_error",api_error_status:429,result:"Claude AI usage limit reached|1765000000"}` | `claude_billing` |
+| `5-hour usage limit -> claude_billing` | `{is_error:true,subtype:"success",terminal_reason:"api_error",api_error_status:429,result:"Claude AI usage limit reached\|1765000000"}` | `claude_billing` |
 | `plain Claude 429 stays rate_limit` | `{is_error:true,subtype:"success",terminal_reason:"api_error",api_error_status:429,result:"API Error: 429 rate limit exceeded"}` | `rate_limit` |
 | `billing text without terminal_reason is not claude_billing` | `{is_error:true,subtype:"error_during_execution",num_turns:3,result:"You have reached your specified API usage limits"}` | `bug` |
 | `billing text with a 500 is not claude_billing` | `{is_error:true,subtype:"success",terminal_reason:"api_error",api_error_status:500,result:"spend limit"}` | `bug` (status gate fails; the text carries no 5xx) |

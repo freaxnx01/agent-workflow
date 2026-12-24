@@ -290,14 +290,17 @@ fetches between checkout and this step.
 
 - **`AGENT_BRANCH` empty:** the current three-line text, unchanged.
 - **`AGENT_BRANCH` set, `AGENT_PR_NUMBER` set:**
-  ```
+
+  ```text
   You are on branch `<b>`, the head of the open draft pull request #<pr> for this
   issue. Continue there: commit and push to this branch (`git push origin HEAD`).
   Do NOT open a new pull request -- update PR #<pr>'s description instead.
   Never push to the default branch `<default>`.
   ```
+
 - **`AGENT_BRANCH` set, `AGENT_PR_NUMBER` empty:**
-  ```
+
+  ```text
   You are on branch `<b>`, created for this run. Commit there, push it with
   `git push -u origin HEAD`, and open a DRAFT pull request.
   The PR body MUST include "Closes #<n>" on its own line so the
@@ -305,6 +308,7 @@ fetches between checkout and this step.
   searches for that exact phrase).
   Never push to the default branch `<default>`.
   ```
+
   When `DEFAULT_BRANCH` is empty, drop the backticked name: "Never push to the
   default branch."
 

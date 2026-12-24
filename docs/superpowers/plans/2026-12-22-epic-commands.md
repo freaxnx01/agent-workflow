@@ -197,12 +197,12 @@ gh issue edit <epic> --remove-sub-issue <issue>
 ```
 
   Prose the section must carry:
-  - `new`: omit `--milestone` when there is no `backlog`, say so, and point at `/milestone new backlog`. The body is a one-line scope statement taken from my words, nothing invented. Never `needs-enrichment`: an epic must not enter the enrich lane.
-  - `add` stops without writing if the target lacks the `epic` label, the child is the epic itself, the child carries `epic`, the child's `url` contains `/pull/`, or its parent URL is another issue (report that URL). Parent is already this epic → say so and stop.
-  - `remove` stops unless the child's parent URL is the named epic's URL. Never use the parent-dropping flag on the child: it removes whichever parent is there.
-  - Any failed read stops the verb before a write.
-  - Print `shown/total` in `show`; a difference means the read was cut.
-  - `unknown flag` or `Unknown JSON field` means `gh` is too old: say to upgrade it (works with 2.103.3) and stop.
+- `new`: omit `--milestone` when there is no `backlog`, say so, and point at `/milestone new backlog`. The body is a one-line scope statement taken from my words, nothing invented. Never `needs-enrichment`: an epic must not enter the enrich lane.
+- `add` stops without writing if the target lacks the `epic` label, the child is the epic itself, the child carries `epic`, the child's `url` contains `/pull/`, or its parent URL is another issue (report that URL). Parent is already this epic → say so and stop.
+- `remove` stops unless the child's parent URL is the named epic's URL. Never use the parent-dropping flag on the child: it removes whichever parent is there.
+- Any failed read stops the verb before a write.
+- Print `shown/total` in `show`; a difference means the read was cut.
+- `unknown flag` or `Unknown JSON field` means `gh` is too old: say to upgrade it (works with 2.103.3) and stop.
 
 - [ ] **Step 4: Write the Forgejo section.** Resolve `$repo` as in `commands/milestone.md` and source `epic-body.sh`. Use this read and write pattern for every body change; membership and state rules go in the prose:
 
@@ -231,14 +231,14 @@ rm -rf "$tmp"
 ```
 
   Prose and calls the section must carry:
-  - `list`: page through `repos/$repo/issues?state=open&type=issues&limit=50&page=<p>` until an empty page and keep issues labelled `epic` client-side, the same idiom as `commands/parked.md:269`. For each epic, get its children with `epic_body_children` and read each child's live state.
-  - Membership comes from the checklist, state from the child issue. Never count ticked boxes. A child that cannot be read is shown as `unknown`, not as open or closed.
-  - `show`: number, state and title per child, plus `done/total`.
-  - `new`: `tea labels create --login git-home --name epic --color "#8B5CF6" --description "Tracking epic — has child issues"` (tolerate "already exists"), then `tea issues create --login git-home --title "[epic] <title>" --description "<body>" --labels epic`, with `-m backlog` only if that milestone exists. The body ends with an empty `## Children` section. Read back.
-  - `add`: the same refusals as GitHub. A pull request is an issue whose `pull_request` field is set. There is no parent pointer, so first scan every issue labelled `epic` with `state=all`, all pages, running `epic_body_children` on each body. Found in another epic → name it and stop. Any page that fails to parse → stop without writing.
-  - `remove`: stop unless `epic_body_children` lists the issue.
-  - The body is re-read right before the change; two sessions editing the same epic at the same moment can still overwrite each other.
-  - Say plainly that this section was written without a live Forgejo run, and to fix it here if a call behaves differently.
+- `list`: page through `repos/$repo/issues?state=open&type=issues&limit=50&page=<p>` until an empty page and keep issues labelled `epic` client-side, the same idiom as `commands/parked.md:269`. For each epic, get its children with `epic_body_children` and read each child's live state.
+- Membership comes from the checklist, state from the child issue. Never count ticked boxes. A child that cannot be read is shown as `unknown`, not as open or closed.
+- `show`: number, state and title per child, plus `done/total`.
+- `new`: `tea labels create --login git-home --name epic --color "#8B5CF6" --description "Tracking epic — has child issues"` (tolerate "already exists"), then `tea issues create --login git-home --title "[epic] <title>" --description "<body>" --labels epic`, with `-m backlog` only if that milestone exists. The body ends with an empty `## Children` section. Read back.
+- `add`: the same refusals as GitHub. A pull request is an issue whose `pull_request` field is set. There is no parent pointer, so first scan every issue labelled `epic` with `state=all`, all pages, running `epic_body_children` on each body. Found in another epic → name it and stop. Any page that fails to parse → stop without writing.
+- `remove`: stop unless `epic_body_children` lists the issue.
+- The body is re-read right before the change; two sessions editing the same epic at the same moment can still overwrite each other.
+- Say plainly that this section was written without a live Forgejo run, and to fix it here if a call behaves differently.
 
 - [ ] **Step 5: Write the Azure DevOps and Unknown host sections.** Azure DevOps: `/epic` is not supported there; use the native **Epic** work item type with parent links where the process template has one; stop. Unknown host: copy the paragraph from `commands/milestone.md:614-618`.
 

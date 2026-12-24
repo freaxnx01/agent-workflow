@@ -665,7 +665,7 @@ git commit -m "feat(commands): add /status-md and drop the landed draft (#266)"
 
 In `commands/wrap-up.md`, insert a new step between step 2 (append to `TODO.md`) and step 3 (commit and push), and renumber the following steps (3 → 4, 4 → 5):
 
-```markdown
+````markdown
 3. **Refresh `STATUS.md` if the repo has one.** Only when `STATUS.md` already
    exists at the repo root — its presence is the opt-in — run:
 
@@ -675,7 +675,7 @@ In `commands/wrap-up.md`, insert a new step between step 2 (append to `TODO.md`)
 
    If it exits non-zero, report the error and carry on; a stale snapshot is not
    worth blocking the wrap-up for. Never create `STATUS.md` from here.
-```
+````
 
 Then, in the commit step, make it stage `STATUS.md` alongside `TODO.md` when step 3 changed it. If only `STATUS.md` changed, commit it alone as `chore: regenerate STATUS.md`. In step 5's summary, add one line saying whether `STATUS.md` was refreshed.
 

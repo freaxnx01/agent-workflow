@@ -54,7 +54,7 @@ A new orchestrator script, invoked from a new "Self-fix loop" step in the
 `pre_preview` job, positioned between "Run agent review" and "Promote draft
 to ready". Contract:
 
-```
+```text
 Required env:
   PR_NUMBER, REPO, HEAD_SHA        — same as review-pr.sh
   INITIAL_VERDICT                  — verdict from the first review-pr.sh run
@@ -102,7 +102,7 @@ headless `--print`, emits JSON), this script needs the agent to edit files
 and push a commit — a full agentic session, following the same pattern the
 `implement` job already uses to write the PR in the first place:
 
-```
+```text
 Required env:
   PR_NUMBER, REPO
   CONCERNS_FILE   — the validated review JSON from the prior review-pr.sh

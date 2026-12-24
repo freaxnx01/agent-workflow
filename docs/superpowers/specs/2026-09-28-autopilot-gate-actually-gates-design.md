@@ -71,7 +71,7 @@ different question, and pull-request runs happen on *feature* branches — addin
 `branch=<default>` would return zero for every repo and refuse all of them. The
 two queries differ by more than one parameter:
 
-```
+```text
 check 2:  runs?branch=<default>&status=completed&per_page=1
 check 3:  runs?event=pull_request&status=completed&per_page=1
 ```
@@ -89,7 +89,7 @@ unprotected and when the token lacks scope to read protection. The file already
 solves this shape for `agent.yml`: capture stderr, grep the 404 signature, and
 treat anything else as a failure.
 
-```
+```text
 404 signature      → "no branch protection on <branch>"        refuse
 any other failure  → "eligibility check failed (protection)"   refuse
 ```

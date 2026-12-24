@@ -266,7 +266,6 @@ gate597="$(awk '/^  implement_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$W
 assert_contains "$gate597" "needs.implement.outputs.agent-eligible == 'true'" "gate's own condition is unchanged"
 ```
 
-
 - [ ] **Step 2: Run to verify failure**
 
 Run: `bash tests/run-script-tests.sh 2>&1 | tail -30`

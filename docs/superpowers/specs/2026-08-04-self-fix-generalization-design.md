@@ -183,7 +183,7 @@ sourced from the new `final` step's `iterations-used` output, same as `pre_previ
 
 ## Data flow summary
 
-```
+```text
 implement job
   └─ agent, model  (NEW outputs)
        │

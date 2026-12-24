@@ -35,7 +35,7 @@ switched on (timer enabled against a real game repo) until #303 lands.
 
 ## Architecture
 
-```
+```text
 agent-autopilot.timer  (systemd --user)
  └─ agent-autopilot.service  Type=oneshot, EnvironmentFile=…
      └─ scripts/autopilot.sh
@@ -117,7 +117,7 @@ The repo names its own gate rather than the driver guessing which workflow is
 "the tests" — a heuristic guarding auto-merge would mean a workflow rename
 silently changes eligibility.
 
-```
+```text
 gh api repos/O/R/contents/.github/workflows/agent.yml
   ai-review-ai-merge: true          ✓
   autopilot-test-gate: ci.yml       ✓
@@ -254,7 +254,7 @@ memory.
 One line per decision, on stdout, captured by journald. Machine-greppable prefix
 and a free-text reason:
 
-```
+```text
 2026-09-21T19:40:02Z freaxnx01/game-tschau-sepp#41 enriched
 2026-09-21T19:52:18Z freaxnx01/game-tschau-sepp#52 needs-human (low-confidence assumption)
 2026-09-21T19:52:19Z freaxnx01/game-jass#7 skipped (test gate ci.yml has never completed a run)
@@ -406,7 +406,9 @@ break every `ai-implement` run in that repo.
 
 As shipped, the gate is named in the host-local allowlist entry instead:
 
-    repo=<owner/name>:<test-gate workflow file>
+```text
+repo=<owner/name>:<test-gate workflow file>
+```
 
 so eligibility reads it from the operator's own config. The two conditions that
 remain unchanged are that the consumer's `agent.yml` declares

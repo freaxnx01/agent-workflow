@@ -279,14 +279,17 @@ Each of the following 12 tasks follows this exact procedure, substituting `<conc
 
 1. **Read** the current `commands/gh/<concept>.md` and `commands/fj/<concept>.md` in full.
 2. **Write the failing check** — before changing anything, run:
+
    ```bash
    grep -nE '(/|[^:/A-Za-z])(gh|fj):(done|enrich|enrich-phased|issues|milestone|new|parked|prs|roadmap|route|triage|work)\b' commands/gh/<concept>.md commands/fj/<concept>.md
    ```
+
    This lists every in-body cross-reference to a sibling merged command that will need renaming (empty output is fine — not every file has one). This grep run *is* the red step: it must be re-run after the merge (Step 5 below) and produce **zero** matches inside the new `commands/<concept>.md`, which is the green step.
 3. **Compose** `commands/<concept>.md`:
    - Frontmatter: the `description:` (and `argument-hint:` if present) given in this task's own section below.
    - Body:
-     ```markdown
+
+     ````markdown
      Detect the forge, then run the matching section below.
 
      ```bash
@@ -306,16 +309,20 @@ Each of the following 12 tasks follows this exact procedure, substituting `<conc
 
      Report the detected host and that no authed GitHub or Forgejo login matched
      it; point at `gh auth login` / `tea login add`. Don't guess a forge.
-     ```
+     ````
+
 4. **Rename in-body cross-references**: in the `## GitHub` and `## Forgejo` sections just pasted, rewrite every match the Step 2 grep found — `/gh:X` → `/X`, `gh:X` → `X`, `/fj:X` → `/X`, `fj:X` → `X` — for `X` in the 12 in-scope concepts only. Do **not** touch `gh:assign`, `gh:implement`, `gh:implementation-contract`, `gh:review` — leave those exactly as written.
 5. **Run the grep again** to verify it's now clean:
+
    ```bash
    grep -nE '(/|[^:/A-Za-z])(gh|fj):(done|enrich|enrich-phased|issues|milestone|new|parked|prs|roadmap|route|triage|work)\b' commands/<concept>.md
    ```
+
    Expected: no output (exit 1 from grep, meaning zero matches). This is the green step.
 6. **Lint**: `pre-commit run markdownlint-cli2 --files commands/<concept>.md`. Fix anything it flags.
 7. **Delete** the superseded files: `git rm commands/gh/<concept>.md commands/fj/<concept>.md`.
 8. **Commit**:
+
    ```bash
    git add commands/<concept>.md
    git commit -m "refactor(commands): merge gh:<concept>/fj:<concept> into /<concept>
@@ -328,9 +335,11 @@ Each of the following 12 tasks follows this exact procedure, substituting `<conc
 ## Task 2: `done`
 
 **Frontmatter:**
+
 ```yaml
 description: Recently implemented (closed) issues
 ```
+
 (no `argument-hint`)
 
 - [ ] Follow the Task template above for `done`.
@@ -338,6 +347,7 @@ description: Recently implemented (closed) issues
 ## Task 3: `enrich`
 
 **Frontmatter:**
+
 ```yaml
 description: Enrich an issue with a spec and implementation plan, then update the issue body so it's ready to implement
 argument-hint: <issue number>
@@ -348,6 +358,7 @@ argument-hint: <issue number>
 ## Task 4: `enrich-phased`
 
 **Frontmatter:**
+
 ```yaml
 description: Phased enrich (spec → /clear → plan → /clear → issue body), isolated context per phase
 argument-hint: <issue number>
@@ -358,9 +369,11 @@ argument-hint: <issue number>
 ## Task 5: `issues`
 
 **Frontmatter:**
+
 ```yaml
 description: List open issues that are not WIP (no open PR), not parked, and not roadmap, newest first
 ```
+
 (no `argument-hint`)
 
 - [ ] Follow the Task template above for `issues`.
@@ -368,6 +381,7 @@ description: List open issues that are not WIP (no open PR), not parked, and not
 ## Task 6: `milestone`
 
 **Frontmatter:**
+
 ```yaml
 description: List, create, assign, or triage milestones — list | new <name> [due <date>] | assign <issue> to <name> | triage
 argument-hint: list | new <name> [due <date>] | assign <issue> to <name> | triage
@@ -378,6 +392,7 @@ argument-hint: list | new <name> [due <date>] | assign <issue> to <name> | triag
 ## Task 7: `new`
 
 **Frontmatter:**
+
 ```yaml
 description: Create an issue from notes, labeled needs-enrichment
 argument-hint: <notes describing the issue>
@@ -388,6 +403,7 @@ argument-hint: <notes describing the issue>
 ## Task 8: `parked`
 
 **Frontmatter:**
+
 ```yaml
 description: List and triage parked (🧊) issues — list | unpark <n> | repark <n> "<reason>" | review
 argument-hint: list | unpark <n> | repark <n> "<reason>" | review
@@ -398,9 +414,11 @@ argument-hint: list | unpark <n> | repark <n> "<reason>" | review
 ## Task 9: `prs`
 
 **Frontmatter:**
+
 ```yaml
 description: List pull requests awaiting review
 ```
+
 (no `argument-hint`)
 
 - [ ] Follow the Task template above for `prs`.
@@ -408,6 +426,7 @@ description: List pull requests awaiting review
 ## Task 10: `roadmap`
 
 **Frontmatter:**
+
 ```yaml
 description: List and triage roadmap issues — list | promote <n> to <milestone> | defer <n> "<reason>"
 argument-hint: list | promote <n> to <milestone> | defer <n> "<reason>"
@@ -418,6 +437,7 @@ argument-hint: list | promote <n> to <milestone> | defer <n> "<reason>"
 ## Task 11: `route`
 
 **Frontmatter:**
+
 ```yaml
 description: Recommend how to implement an issue — by complexity & readiness
 argument-hint: <issue number>
@@ -430,9 +450,11 @@ argument-hint: <issue number>
 ## Task 12: `triage`
 
 **Frontmatter:**
+
 ```yaml
 description: Open issues ordered bugs/fixes first, then quick wins
 ```
+
 (no `argument-hint`)
 
 - [ ] Follow the Task template above for `triage`.
@@ -440,6 +462,7 @@ description: Open issues ordered bugs/fixes first, then quick wins
 ## Task 13: `work`
 
 **Frontmatter:**
+
 ```yaml
 description: Work on an issue end-to-end — plan then subagent-driven implementation
 argument-hint: <issue number>

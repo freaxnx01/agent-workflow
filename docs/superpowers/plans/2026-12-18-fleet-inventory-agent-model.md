@@ -867,7 +867,7 @@ In the fleet section (around line 947), add a "Which agent and model each repo r
 
 Under `[Unreleased]` → `Added`:
 
-```
+```markdown
 - Fleet inventory shows configured and effective agent/model per consumer, with `--summary`, `--format json`, `--last-run` and `--expect-agent` (#445).
 ```
 

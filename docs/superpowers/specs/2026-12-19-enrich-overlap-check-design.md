@@ -109,7 +109,7 @@ Anything listed is read and the plan built on it; if it changes the design, the
 spec is amended in the same commit. Empty output is the normal case.
 
 **Failure is not "nothing found".** If `git fetch` fails, follow the existing
-rules: interactive — tell the user; headless — [Never wait](#never-wait).
+rules: interactive — tell the user; headless — [Never wait](#never-wait). <!-- markdownlint-disable-line MD051 -- verbatim quote of commands/enrich.md, where the anchor lives -->
 
 ### Links
 

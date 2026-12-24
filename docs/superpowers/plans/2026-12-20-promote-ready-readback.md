@@ -262,7 +262,7 @@ pattern, a literal tab, then the fixture path relative to the workspace root
 (the gate steps' cwd):
 
 ```text
---json isDraft	.claude-pipeline/tests/fixtures/promote-draft-ready/is-draft-false.txt
+--json isDraft .claude-pipeline/tests/fixtures/promote-draft-ready/is-draft-false.txt
 ```
 
 The pattern matches only the read-back, so no other gh call in the gate job

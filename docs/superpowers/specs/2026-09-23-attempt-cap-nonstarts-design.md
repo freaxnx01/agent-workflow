@@ -54,14 +54,14 @@ was consumed by a run the cheap model never began.
 
 `prior_attempts` splits into two counts over the same comment set:
 
-```
+```text
 attempts   = reports where turns > 0 OR cost > 0
 non_starts = reports where turns == 0 AND cost == 0
 ```
 
 Extraction uses the same regexes as `scripts/lib/ai-stats.sh:190-191`:
 
-```
+```text
 Turns:\*\* (?<t>[0-9]+)
 Cost:\*\* \$(?<c>[0-9.]+)
 ```

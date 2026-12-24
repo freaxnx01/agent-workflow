@@ -36,12 +36,13 @@ ignores:
   - "SKILL.md"
   - ".github/copilot-instructions.md"
   - "**/node_modules/**"
-  # Superpowers working docs (specs, plans, SDD scratch) are one-time process
-  # artifacts, not maintained prose — linting them is noise, same rationale as
-  # the generated-file excludes above.
-  - "docs/superpowers/**"
-  # AI agent working notes (see CLAUDE.md "Documentation Structure") — transient
-  # session records, same rationale as the superpowers docs above.
+  # docs/superpowers/** is linted again (#497): /enrich inlines its plans into
+  # issue bodies, so they render. Path-scoped rule exceptions live in
+  # docs/superpowers/.markdownlint-cli2.yaml.
+  # AI agent working notes (see CLAUDE.md "Documentation Structure") are
+  # transient session records: written once during a session, never read back by
+  # tooling and never rendered anywhere but the file itself, so style rules buy
+  # nothing here.
   - "docs/ai-notes/**"
   # Test fixtures are captured inputs, not authored prose. They are copies of
   # what a real system produced (a GitHub issue body, an API response), and

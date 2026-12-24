@@ -687,7 +687,7 @@ printf '1.8.0\n' > VERSION
 
 Insert above `## [1.7.0]`, matching the Keep-a-Changelog format already used:
 
-```markdown
+````markdown
 ## [1.8.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v1.8.0) - 2026-07-21
 
 ### Added — this repo is now the machine bootstrap
@@ -716,7 +716,7 @@ do not load twice. No manual edit of `~/.claude/CLAUDE.md` is needed.
 
 - **commands:** `/update-commands` runs this repo's bootstrap, not config's installer (#133)
 - **docs:** README documents the `partials/` surface and the new bootstrap URL (#133)
-```
+````
 
 Nothing in this release changes the reusable-workflow interface, so consumers need no action — state that explicitly if the changelog's house style includes a consumer-impact line (check the 1.7.0 entry and match).
 

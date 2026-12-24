@@ -1,0 +1,7 @@
+# Rule exceptions for specs and plans (#497). markdownlint-cli2 merges this
+# `config:` into the root one; a .markdownlint.yaml here would replace it.
+config:
+  MD001: false  # plans jump `# Title` → `### Task N`: /enrich inlines them under the issue's `## Implementation Plan`
+  MD018: false  # wrapped `#NNN` issue refs at line start; GitHub does not render them as headings, and --fix would
+  MD032: false  # writing-plans' `**Files:**` paragraph + list; GFM lets a list interrupt a paragraph
+  MD038: false  # code spans quote literal text whose spaces are the content (`## `); --fix would alter it

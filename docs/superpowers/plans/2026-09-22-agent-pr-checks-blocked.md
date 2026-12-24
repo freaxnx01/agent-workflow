@@ -616,7 +616,6 @@ Refs #364"
 
 ### Task 4: Wire it up and document the operator half
 
-
 **Files:**
 - Modify: `.github/workflows/agent-implement.yml` — new preflight step after "Mint pipeline App token" (`:419-423`); new probe step after "Verify or recover PR" (`:919-927`); new env on "Post run report" (`:929-946`)
 - Create: `docs/PIPELINE-APP-SETUP.md`
@@ -684,7 +683,7 @@ Expected: no findings.
 
 Create `docs/PIPELINE-APP-SETUP.md`:
 
-```markdown
+````markdown
 # Pipeline GitHub App setup
 
 Without this, the pipeline still works — it implements issues and opens draft
@@ -759,7 +758,7 @@ reviewable. Each run whose checks cannot start says so — the issue gets an
 `ai:checks-blocked` label and the run report carries a warning block naming
 this document. Approve the runs by hand from the PR's Checks tab, or push any
 commit to the branch, and they run normally.
-```
+````
 
 - [ ] **Step 6: Link it from consumer setup**
 

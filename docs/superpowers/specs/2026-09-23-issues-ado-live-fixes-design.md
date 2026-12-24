@@ -21,7 +21,7 @@ success.
 
 ### D1 — `az boards query` returns nothing at all (blocker)
 
-```
+```text
 az boards query --org … --project … --output json \
   --wiql "SELECT [System.Id] FROM WorkItems WHERE [System.TeamProject] = @project"
 → exit 0, 0 bytes
@@ -47,7 +47,7 @@ check whether the area even exists."*
 
 It does not return zero rows. It errors:
 
-```
+```text
 ERROR: TF51011: The specified area path does not exist.
        The error is caused by «'work-project\knowledge-base'».
 ```
@@ -196,7 +196,7 @@ Run against `agent-workflow-sandbox` with all corrections applied:
 3. Active-PR work items → none
 4. `workitemsbatch` → fields
 
-```
+```text
   ID   STATE     TAGS           TITLE
   1    To Do     -              A linked to an active PR (section 7)
   4    To Do     alpha; beta    D plain control - should always appear

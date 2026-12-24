@@ -162,7 +162,7 @@ reversed for the oldest-first rendering the spec requires.
 
 - [ ] **Step 1: Write the command file**
 
-```markdown
+````markdown
 ---
 description: Show a manual-test checklist of user-facing changes on main since your last bookmark, or advance the bookmark once you're done testing
 ---
@@ -309,7 +309,8 @@ Stop here — do not also show the checklist in the same invocation.
 
 If you run into blockers, find a solution and update this skill for the
 future.
-```
+
+````
 
 - [ ] **Step 2: Sanity-check the front-matter**
 

@@ -879,7 +879,7 @@ gone, someone fixed it meanwhile — skip this task and say so.
 
 - [ ] **Step 2: Open the issue**
 
-```bash
+````bash
 gh issue create \
   --title 'fix(runners): ensure_opencode still installs into the shared npm global prefix' \
   --label needs-enrichment \
@@ -912,7 +912,7 @@ exposed.
 - [ ] `docs/RUNNER-REQUIREMENTS.md` reflects whatever the new mechanism requires
 
 Parked deliberately during #302 to keep that PR to one concern.'
-```
+````
 
 - [ ] **Step 3: Record the issue number in the spec**
 

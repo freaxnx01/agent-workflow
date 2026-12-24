@@ -106,7 +106,7 @@ Expected: the six `#568` structural assertions in `run-script-tests.sh` FAIL. Th
           || (!inputs.dry-run && steps.coverage.outputs.coverage == 'partial')
 ```
 
-  - add to its `env:` (keep every existing entry, including `MODE: human-merge` and `BINDING_REASON`):
+- add to its `env:` (keep every existing entry, including `MODE: human-merge` and `BINDING_REASON`):
 
 ```yaml
           # #568: only a partial grade is a reason; unverifiable never is.

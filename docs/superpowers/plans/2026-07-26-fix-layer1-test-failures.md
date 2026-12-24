@@ -29,9 +29,11 @@
 - Produces: nothing consumed by later tasks (independent of Task 2).
 
 **Context:** `tests/run-script-tests.sh:523` currently reads:
+
 ```bash
 for marker in 'xit(' '@pytest.mark.skip' '@Ignore' '[Fact(Skip = ' 't.Skip(' '@Skip('; do
 ```
+
 The `'[Fact(Skip = '` entry has a trailing space after `=` that doesn't match `scripts/lib/review-prompt.md:41`, which writes `` `[Fact(Skip =` `` (no trailing space). This causes `assert_contains` to never match for that marker.
 
 - [ ] **Step 1: Confirm the failing assertion**
@@ -42,13 +44,17 @@ Expected: a line showing `✗ rule 2: matcher example '[Fact(Skip = ' present` (
 - [ ] **Step 2: Fix the marker string**
 
 In `tests/run-script-tests.sh:523`, change:
+
 ```bash
 for marker in 'xit(' '@pytest.mark.skip' '@Ignore' '[Fact(Skip = ' 't.Skip(' '@Skip('; do
 ```
+
 to:
+
 ```bash
 for marker in 'xit(' '@pytest.mark.skip' '@Ignore' '[Fact(Skip =' 't.Skip(' '@Skip('; do
 ```
+
 (remove the trailing space after `=` in the `[Fact(Skip =` entry only — leave the other five markers unchanged.)
 
 - [ ] **Step 3: Run test to verify it passes**
@@ -78,16 +84,20 @@ Refs #107"
 - Produces: nothing consumed by later tasks (independent of Task 1).
 
 **Context:** `scripts/ensure-toolchain.sh` has three opencode status messages inside `ensure_opencode()`. Two include the word "version":
+
 ```bash
 printf 'opencode already at pinned version %s\n' "$OPENCODE_VERSION"
 ...
 printf 'opencode not present; installing pinned version %s\n' "$OPENCODE_VERSION"
 ```
+
 But the "present at a different version" branch (line 89) omits it:
+
 ```bash
 printf 'opencode present but at %s; installing pinned %s\n' \
   "${current:-unknown}" "$OPENCODE_VERSION"
 ```
+
 On a host where `opencode` is already on PATH at a version other than the pinned `OPENCODE_VERSION` (e.g. `9.9.9` in the test), this branch runs and prints `installing pinned 9.9.9` instead of `installing pinned version 9.9.9`, so the test assertion `assert_contains "$out" 'pinned version 9.9.9'` fails. Whether this branch or the "not present" branch runs depends on whether `opencode` happens to be on the test-runner's PATH already, which is why the failure looked intermittent.
 
 - [ ] **Step 1: Confirm the failing assertion (only fails when `opencode` is already on PATH at a different version)**
@@ -99,11 +109,14 @@ If opencode is not on PATH here, skip straight to Step 2 — the fix is still co
 - [ ] **Step 2: Fix the message**
 
 In `scripts/ensure-toolchain.sh:89`, change:
+
 ```bash
     printf 'opencode present but at %s; installing pinned %s\n' \
       "${current:-unknown}" "$OPENCODE_VERSION"
 ```
+
 to:
+
 ```bash
     printf 'opencode present but at %s; installing pinned version %s\n' \
       "${current:-unknown}" "$OPENCODE_VERSION"
@@ -112,9 +125,11 @@ to:
 - [ ] **Step 3: Run test to verify it passes**
 
 Run:
+
 ```bash
 AGENT=opencode TOOLS="bash sh" OPENCODE_DRY_RUN=1 OPENCODE_VERSION=9.9.9 bash scripts/ensure-toolchain.sh | grep "pinned version 9.9.9"
 ```
+
 Expected: output contains `pinned version 9.9.9` regardless of which of the three branches runs (verifies the fixed wording directly, independent of whatever opencode state this host happens to have).
 
 Then run the full suite:

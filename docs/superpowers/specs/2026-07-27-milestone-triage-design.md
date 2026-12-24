@@ -69,7 +69,7 @@ stop — do not enter the walk.
 - apply the choice, then **read back** and report from the read-back
 - move to the next issue
 
-```
+```text
 Un-milestoned (3):
   #158  feat(commands): manual-test checklist
   #157  feat(commands): TODO.md add command

@@ -125,7 +125,7 @@ gate's `plan-coverage != complete` refusal then apply unchanged.
 ## Constraints
 
 - Stack rules: `set -euo pipefail`, no inline bash >5 lines in YAML, actionlint
-  + shellcheck green, a fixture per branch.
+  - shellcheck green, a fixture per branch.
 - `.github/workflows/agent-implement.yml` changes — the implement App token
   may not be able to push workflow files (#469); see the issue's dispatch
   warning.

@@ -1,4 +1,4 @@
-**error_max_turns: partial grade, PR-aware retry, retry turn bump — Implementation Plan**
+# error_max_turns: partial grade, PR-aware retry, retry turn bump — Implementation Plan
 
 **Goal:** A max-turns run whose work reached a PR is graded `ai:partial`, is not
 cold-retried, and a retry that does happen gets one turn tier more (#250).

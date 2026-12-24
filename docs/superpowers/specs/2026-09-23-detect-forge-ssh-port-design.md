@@ -10,7 +10,7 @@
 `ssh://` remote carrying an explicit port. Found during the live-org run of the
 Azure DevOps manual test plan (`docs/ai-notes/2026-09-22-ado-manual-test-run.md`).
 
-```
+```text
 ssh://git@ssh.dev.azure.com:22/v3/work-org/work-project/knowledge-base
   → AZDO_ORG=[22]  AZDO_PROJECT=[v3]  AZDO_REPO=[knowledge-base]
 ```
@@ -27,7 +27,7 @@ s#^[a-zA-Z][a-zA-Z0-9+.-]*://##; s#^[^@/]*@##; s#^[^:/]+[:/]##
 
 Applied to the failing remote:
 
-```
+```text
 ssh://git@ssh.dev.azure.com:22/v3/work-org/…
   → (scheme)    git@ssh.dev.azure.com:22/v3/work-org/…
   → (userinfo)      ssh.dev.azure.com:22/v3/work-org/…
@@ -129,7 +129,7 @@ path as `contoso/MyProject/my-repo`. The `v3` prefix is consumed as part of the
 authority rather than by `${path#v3/}`, which then no-ops — and the resolved values
 are unchanged:
 
-```
+```text
 AZDO_ORG=contoso  AZDO_PROJECT=MyProject  AZDO_REPO=my-repo
 ```
 

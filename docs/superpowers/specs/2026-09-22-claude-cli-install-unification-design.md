@@ -64,7 +64,7 @@ Sequence:
 
 Contract:
 
-```
+```text
 exit 0   claude on PATH at CLAUDE_CLI_VERSION
 exit 64  prerequisite absent (curl / sha256sum) — names it + the doc
 exit 65  installer checksum mismatch — refuses to execute

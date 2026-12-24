@@ -1,4 +1,4 @@
-**Review a ready-for-review pipeline PR instead of dropping it (#322) — Implementation Plan**
+# Review a ready-for-review pipeline PR instead of dropping it (#322) — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 

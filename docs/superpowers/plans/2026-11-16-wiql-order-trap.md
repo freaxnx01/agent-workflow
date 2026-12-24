@@ -51,10 +51,12 @@ do not have this problem because they sort at render time.
 - [ ] **Step 2: Verify the snippet**
 
 Run:
+
 ```bash
 ids=$'7\n6\n4\n1'; wip=$'6'
 echo "$ids" | grep -vxFf <(echo "$wip") | tr '\n' ' '
 ```
+
 Expected: `7 4 1 `
 
 ### Task 2: Pointer in queue.md

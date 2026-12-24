@@ -56,7 +56,7 @@ models seem prone to it, so one benchmark pass is not enough to admit a model.
 
 ### 3. Pointer direction fix
 
-`:135`: "see the fleet note below" → "see [Retired models](#retired-models) above".
+`:135`: "see the fleet note below" → "see [Retired models](#retired-models) above". <!-- markdownlint-disable-line MD051 -- verbatim quote of the replacement text for another document -->
 
 ## Non-goals
 

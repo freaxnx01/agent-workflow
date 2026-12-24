@@ -75,7 +75,7 @@ ceiling, and extracting it would cost a file for a single conditional `printf`.
 
 Runs after the PR is known to exist, alongside `verify-or-recover-pr.sh`.
 
-```
+```text
 Required env: PR_NUMBER
 Optional env: REPO (default $GITHUB_REPOSITORY), APP_TOKEN_CONFIGURED
               (the workflow passes `${{ env.PIPELINE_APP_ID != '' }}`),

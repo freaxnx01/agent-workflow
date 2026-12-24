@@ -243,7 +243,7 @@ In each fence below, put `source "$HOME/.claude/scripts/lib/gh-retry.sh"` on the
    gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-ongoing") != null'
    ```
 
-   Below it, add: *"Anything but `true` means the lock did not land. Headless: follow [Never wait](#never-wait). Otherwise tell the user and stop."*
+   Below it, add: *"Anything but `true` means the lock did not land. Headless: follow [Never wait](#never-wait). Otherwise tell the user and stop."* <!-- markdownlint-disable-line MD051 -- verbatim quote of commands/enrich.md, where the anchor lives -->
 3. ***Releasing early*** fence: `with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing`.
 4. **Step 6 → Write the size label**: `with_backoff gh issue edit $ISSUE --add-label "size:$size" --remove-label "${others%,}"`. Put the `source` of `gh-retry.sh` after the existing `source … plan-size.sh` line.
 5. **Step 6 → Clear the readiness labels**: wrap all three edits. Then append:

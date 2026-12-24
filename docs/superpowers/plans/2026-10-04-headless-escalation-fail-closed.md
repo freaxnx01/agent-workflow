@@ -400,7 +400,6 @@ git commit -m "fix(enrich): headless mode creates needs-human and never waits
 Refs #458"
 ```
 
-
 ---
 
 ### Task 3: Do not escalate over a held lock (amendment after the PR #471 review)

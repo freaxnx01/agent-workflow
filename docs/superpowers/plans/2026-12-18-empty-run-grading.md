@@ -507,10 +507,12 @@ assert_contains "$transcript_block" '.claude/projects/**/*.jsonl' "transcript up
      ```
 
   3. In `Post run report` (`:1643`) env, after `SALVAGED:`, add:
+
      ```yaml
           # #362: text only — the grade stays on this job's own find_pr.
           EMPTY_SHAPE: ${{ needs.implement.outputs.empty-shape }}
      ```
+
   4. Replace the `Fail the job when the agent run failed` step's `if:` and `run:`, and extend its `env:`. Keep its comment block, and add one line to it:
      "#362: also red on a clean exit with no PR — the issue already says ai:failed."
 

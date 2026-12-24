@@ -214,7 +214,6 @@ with
 #   3  missing dependency (enrich_runtime=cli also claude; sdk also node or the runner's node_modules)
 ```
 
-
 In `commands/autopilot.md`, change the exit-3 bullet to:
 
 ```markdown

@@ -293,7 +293,7 @@ Expected: the 7 new checks fail, and every existing check passes.
 
 In `commands/enrich.md`, in `## Quick mode`, directly after the paragraph that starts `Confidence is \`[high]\`/\`[med]\`/\`[low]\``, insert:
 
-~~~markdown
+````markdown
 **Assumptions that contradict the issue.** When the repo shows that what the
 issue asks for is wrong (its premise conflicts with the code, a file header, or
 the repo's settings), tag the entry `[contradicts-issue]`, directly after its
@@ -309,7 +309,7 @@ be certain of the contradiction and still not be the one to overrule the issue
 ```
 
 Attended quick mode writes the tag and shows the entry like any other; it routes nothing. Only [headless mode](#headless-mode) acts on it.
-~~~
+````
 
 - [ ] **Step 4: Add the headless trigger and the gate**
 
@@ -322,7 +322,7 @@ In `## Headless mode`, add a bullet to the trigger list directly after the `[low
 
 After the paragraph that starts ``\`[low]\` routing to a human follows #252``, insert:
 
-~~~markdown
+````markdown
 `[contradicts-issue]` routes at any confidence for a different reason.
 Reviewing the Assumptions block asynchronously can catch a wrong guess, but a
 finding that the issue itself is wrong needs the issue's author before anyone
@@ -344,7 +344,7 @@ is a one-way door, Blocked, `[low]` (without accept-low) or a contradiction of
 the issue, even when its marker is written out of position. `size:l` comes from
 Step 5.6, not from the gate. If the call exits non-zero, follow
 [Never wait](#never-wait).
-~~~
+````
 
 - [ ] **Step 5: Keep the category under the Accept-low policy**
 

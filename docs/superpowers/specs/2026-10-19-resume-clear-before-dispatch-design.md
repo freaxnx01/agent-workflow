@@ -58,7 +58,7 @@ stays silent on stdout/stderr. The **callers** decide what a failure means:
 |---|---|
 | `pipeline-resume.sh`, issue to dispatch | warn, skip the dispatch (above) |
 | `pipeline-resume.sh`, issue without `ai-implement` (`:111-114`) | warn `could not remove ai:paused from #<n>`, continue. No dispatch happens on this path, so nothing can double |
-| `check-pipeline-pause.sh:115` (run that proceeds) | `|| true`, unchanged behaviour. The label may not even exist in a repo that was never paused, and the gate's verdict must not depend on it |
+| `check-pipeline-pause.sh:115` (run that proceeds) | `\|\| true`, unchanged behaviour. The label may not even exist in a repo that was never paused, and the gate's verdict must not depend on it |
 
 The library header comment for `paused_issue_clear` changes from "a silent
 no-op when absent" to "returns 1 when the label could not be removed; removing

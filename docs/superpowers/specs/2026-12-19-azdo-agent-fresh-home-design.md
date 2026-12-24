@@ -71,7 +71,7 @@ No file an agent call writes may be read or executed by a later agent call:
 
 ## Approaches
 
-**Deletion mechanism**
+### Deletion mechanism
 
 - **A: `awf-agent-reap --purge` (chosen).** It kills every agent process the
   way reap already does, and only then deletes. Kill-before-delete is the
@@ -83,7 +83,7 @@ No file an agent call writes may be read or executed by a later agent call:
   does not kill first, so a surviving process could write back.
 - **C: a fourth entry point.** It widens the sudoers rule for no gain over A.
 
-**HOME location**
+### HOME location
 
 - **Sibling root (chosen).** The home is `/home/awf-agent/home/<workspace
   basename>`. `seed` creates it together with the workspace.
@@ -92,7 +92,7 @@ No file an agent call writes may be read or executed by a later agent call:
   CLI, so it cannot clean up after itself. The home would also outlive its
   workspace with no name linking the two.
 
-**CLI location**
+### CLI location
 
 - **Root-owned install under `/opt/awf-agent-cli` at build time (chosen).**
   The native installer puts the binary under `$HOME/.local/`. Running it as

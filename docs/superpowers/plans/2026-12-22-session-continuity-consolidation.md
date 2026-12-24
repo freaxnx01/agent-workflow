@@ -180,7 +180,7 @@ which has no dry-run mode and commits and pushes `TODO.md`. Never send a bare
 `/wrap-up` as a probe.
 ```
 
-  - In the paragraph starting `` `--wait` can return ``, `the read showed` `` `/loose-ends` `` `still in the input line` becomes `the read showed the slash command still in the input line`.
+- In the paragraph starting `` `--wait` can return ``, `the read showed` `` `/loose-ends` `` `still in the input line` becomes `the read showed the slash command still in the input line`.
 
 - [ ] **Step 4: Run it again.** `bash tests/run-wrap-up-dry-run-doc-tests.sh` → exit 0. `bash tests/run-link-skills-tests.sh` → exit 0.
 

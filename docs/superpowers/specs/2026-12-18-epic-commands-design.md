@@ -43,7 +43,7 @@ progress without leaving Claude Code.
 
 ## Approaches considered
 
-**GitHub**
+### GitHub
 
 1. **Native sub-issues + `epic` label** *(chosen)*. GitHub keeps the relation and
    the progress count itself.
@@ -52,7 +52,7 @@ progress without leaving Claude Code.
 3. **Label only** (`epic:<name>` on each child). Rejected: a label is not a
    grouping mechanism (`docs/glossary.md:60-63`).
 
-**GitHub mechanics**
+### GitHub mechanics
 
 1. **Native `gh` flags** *(chosen)*: `gh issue edit --add-sub-issue` /
    `--remove-sub-issue`, and the JSON fields `parent`, `subIssues`,
@@ -62,7 +62,7 @@ progress without leaving Claude Code.
    More to get wrong, for no gain. `docs/glossary.md:48-51` still says `gh` has
    no sub-issue support (checked on 2.92.0); this issue corrects it.
 
-**Forgejo** (operator decision, 2026-12-22)
+### Forgejo (operator decision, 2026-12-22)
 
 1. **Checklist tracker issue labelled `epic`** *(chosen)*. `add` / `remove`
    rewrite its body. The same model applies on any forge without native

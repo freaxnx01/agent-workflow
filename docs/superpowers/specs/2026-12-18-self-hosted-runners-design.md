@@ -40,23 +40,23 @@ re-baseline. Each gap is judged against the repo as it is today.
 
 ## Approaches considered
 
-**git preflight**
+### git preflight
 
 - *A (chosen): an unconditional git check in `ensure-toolchain.sh`.* It runs in every agent-bearing job before the agent (`agent-implement.yml:650,777,1309,1451,1998`). It has to run even when `TOOLS` overrides the list (e.g. `:1308`). It must **not** try to apt-install git: checkout has already run without git, so installing it afterwards leaves a workspace with no `.git`. The script fails instead, with a dedicated exit code and a message that explains this. Scripts only, and covered by Layer-1 tests.
 - *B: an inline `command -v git` step before each checkout.* Fails earlier, but it is roughly 10 workflow edits and would trip the #646 dispatch block. Rejected.
 - *C: docs only.* Does not meet the "fails fast with a named-tool error" AC. Rejected.
 
-**checkout `clean`**
+### checkout `clean`
 
 - *A (chosen): an enforced contract, with no YAML edits.* A Layer-1 test fails if any `actions/checkout` step in a reusable workflow sets `clean: false`, and the ADR records that the pipeline relies on the default `clean: true`. No `always()` cleanup step: the next job's checkout cleans the workspace anyway, and `$HOME` state is covered by gate placement.
 - *B: add `clean: true` to every checkout* (about 14 steps across `agent-implement.yml` and `chain-dispatch.yml`). Explicit in YAML, but has the same #646 dispatch cost as above for a value that is already the default. Rejected.
 
-**chain-dispatch**
+### chain-dispatch
 
 - *A (chosen): stays hosted, documented.* It is a 5-minute job holding `actions: write` that decides what gets dispatched next, which is the same trust profile as the gate jobs. ADR-020 keeps those off persistent runners.
 - *B: follow `gate-runner-labels`.* Adds an input and a consumer-stub change for a few hosted minutes per merge. Rejected for now. Can be revisited.
 
-**Docs home**
+### Docs home
 
 - `docs/CONSUMER-SETUP.md` gets a new `## Self-hosted runners` section. Consumers already read this doc, and it holds the stub snippets.
 - `docs/RUNNER-REQUIREMENTS.md` stays the toolchain reference.

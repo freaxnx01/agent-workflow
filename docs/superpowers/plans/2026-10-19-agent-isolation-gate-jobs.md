@@ -385,8 +385,8 @@ for o in outcome cost-usd num-turns failure-class retry-decision; do
 done
 ```
 
-  - `tests/run-pipeline-alarm-tests.sh:779-781`: the count of `steps.pause_gate.outputs.paused != 'true'` goes `3` → `4`, message "attempt cap, Claude, OpenCode and the gate's agent-eligible output are all gated".
-  - `tests/run-plan-coverage-tests.sh:325`: the AI-merge coverage grep becomes `&& (inputs.dry-run || needs.implement_gate.outputs.plan-coverage == 'complete')`; the message "the implement job exports plan-coverage" becomes "the implement gate exports plan-coverage" (same regex).
+- `tests/run-pipeline-alarm-tests.sh:779-781`: the count of `steps.pause_gate.outputs.paused != 'true'` goes `3` → `4`, message "attempt cap, Claude, OpenCode and the gate's agent-eligible output are all gated".
+- `tests/run-plan-coverage-tests.sh:325`: the AI-merge coverage grep becomes `&& (inputs.dry-run || needs.implement_gate.outputs.plan-coverage == 'complete')`; the message "the implement job exports plan-coverage" becomes "the implement gate exports plan-coverage" (same regex).
 
   Run `bash tests/run-all.sh` → the new and changed assertions fail. Any other structural assertion that breaks in Step 8 is re-targeted at the job the step moved to, never loosened or deleted.
 
@@ -425,7 +425,7 @@ done
       salvaged:            ${{ steps.verify_pr.outputs.salvaged }}
 ```
 
-  - Insert immediately before `- name: Run Claude Code` (`:708`):
+- Insert immediately before `- name: Run Claude Code` (`:708`):
 
 ```yaml
       - name: Mark the agent step reached
@@ -435,7 +435,7 @@ done
         run: printf 'reached=true\n' >> "$GITHUB_OUTPUT"
 ```
 
-  - Insert after `- name: Adapt execution_file -> result.json` (after `:975`):
+- Insert after `- name: Adapt execution_file -> result.json` (after `:975`):
 
 ```yaml
       - name: Export result for the gate
@@ -449,8 +449,8 @@ done
         run: bash .claude-pipeline/scripts/export-result-output.sh
 ```
 
-  - In `Verify or recover PR` (`:1077-1089`) change only `IS_ERROR:` to `IS_ERROR: ${{ steps.export_result.outputs.is-error }}`.
-  - **Cut** these steps out of the implement job (they move in Step 5): `Classify failure`, `Raise pipeline alarm`, `Alert on model not found`, `Plan retry`, `Extract job outputs from result.json`, `Ensure issue labels exist`, `Check plan coverage`, `Check the PR's required checks can run`, `Post run report`, `Fail the job when the agent run failed`. `Verify or recover PR` stays and is now the implement job's last step.
+- In `Verify or recover PR` (`:1077-1089`) change only `IS_ERROR:` to `IS_ERROR: ${{ steps.export_result.outputs.is-error }}`.
+- **Cut** these steps out of the implement job (they move in Step 5): `Classify failure`, `Raise pipeline alarm`, `Alert on model not found`, `Plan retry`, `Extract job outputs from result.json`, `Ensure issue labels exist`, `Check plan coverage`, `Check the PR's required checks can run`, `Post run report`, `Fail the job when the agent run failed`. `Verify or recover PR` stays and is now the implement job's last step.
 
 - [ ] **Step 5: Add the gate job** between `implement` and `ai_review_ai_merge`:
 
@@ -501,11 +501,11 @@ done
 ```
 
   Edits to the moved steps (everything else verbatim):
-  - Every `steps.claude.outputs.result-file || steps.opencode_adapt.outputs.result-file || steps.stub_run.outputs.result-file` → `steps.result.outputs.result-file`; every `if:` test on those three → `steps.result.outputs.result-file != ''`.
-  - `Post run report`: `EXECUTION_FILE: ${{ steps.result.outputs.execution-file }}`, `MODEL: ${{ needs.implement.outputs.model }}`, `AGENT: ${{ needs.implement.outputs.agent }}`, `MAX_TURNS: ${{ needs.implement.outputs.max-turns }}`, `HAS_PLAN: ${{ needs.implement.outputs.has-plan }}`, `SALVAGED: ${{ needs.implement.outputs.salvaged }}`, `PR_PRESENT: ${{ !inputs.dry-run && (steps.find_pr.outputs.found || 'false') || '' }}`, `CHECKS_*`/`PLAN_COVERAGE*`/`MISSING_TASKS` unchanged (same step ids).
-  - `Alert on model not found`: `steps.triage.outputs.model || inputs.default-model` → `needs.implement.outputs.model`.
-  - `Check plan coverage` and `Check the PR's required checks can run`: `if:` → `always() && !inputs.dry-run && steps.find_pr.outputs.found == 'true'`; `PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}`.
-  - New step:
+- Every `steps.claude.outputs.result-file || steps.opencode_adapt.outputs.result-file || steps.stub_run.outputs.result-file` → `steps.result.outputs.result-file`; every `if:` test on those three → `steps.result.outputs.result-file != ''`.
+- `Post run report`: `EXECUTION_FILE: ${{ steps.result.outputs.execution-file }}`, `MODEL: ${{ needs.implement.outputs.model }}`, `AGENT: ${{ needs.implement.outputs.agent }}`, `MAX_TURNS: ${{ needs.implement.outputs.max-turns }}`, `HAS_PLAN: ${{ needs.implement.outputs.has-plan }}`, `SALVAGED: ${{ needs.implement.outputs.salvaged }}`, `PR_PRESENT: ${{ !inputs.dry-run && (steps.find_pr.outputs.found || 'false') || '' }}`, `CHECKS_*`/`PLAN_COVERAGE*`/`MISSING_TASKS` unchanged (same step ids).
+- `Alert on model not found`: `steps.triage.outputs.model || inputs.default-model` → `needs.implement.outputs.model`.
+- `Check plan coverage` and `Check the PR's required checks can run`: `if:` → `always() && !inputs.dry-run && steps.find_pr.outputs.found == 'true'`; `PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}`.
+- New step:
 
 ```yaml
       - name: Find pipeline-opened PR
@@ -740,23 +740,23 @@ assert_contains "$aigate" "needs.ai_review_ai_merge.outputs.self-fix-outcome == 
 ```
 
   Then the four cut steps, in order, with these edits (rest verbatim):
-  - `Wait for required checks (post self-fix approve)`: `if:` → `steps.binding.outputs.bound == 'true' && steps.verdict.outputs.iterations-used != '0' && inputs.stub-review-verdict == ''`; `PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}`.
-  - `Check merge envelope`: `if:` → `steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage == 'complete')`.
-  - `Promote draft to ready + enable auto-merge`: `if:` → `steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'`; add `HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}` to `env:`; second command becomes `gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"`.
-  - `Mark issue blocked when review or envelope refuses`: `if:` →
+- `Wait for required checks (post self-fix approve)`: `if:` → `steps.binding.outputs.bound == 'true' && steps.verdict.outputs.iterations-used != '0' && inputs.stub-review-verdict == ''`; `PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}`.
+- `Check merge envelope`: `if:` → `steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage == 'complete')`.
+- `Promote draft to ready + enable auto-merge`: `if:` → `steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'`; add `HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}` to `env:`; second command becomes `gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"`.
+- `Mark issue blocked when review or envelope refuses`: `if:` →
 
-```yaml
-        if: |
-          needs.ai_review_ai_merge.outputs.self-mod-blocked == 'true'
-          || needs.ai_review_ai_merge.outputs.found != 'true'
-          || steps.verdict.outputs.value != 'approve'
-          || steps.binding.outputs.bound != 'true'
-          || (!inputs.dry-run && steps.coverage.outputs.coverage != 'complete')
-          || steps.envelope.outputs.envelope != 'pass'
-```
+    ```yaml
+            if: |
+              needs.ai_review_ai_merge.outputs.self-mod-blocked == 'true'
+              || needs.ai_review_ai_merge.outputs.found != 'true'
+              || steps.verdict.outputs.value != 'approve'
+              || steps.binding.outputs.bound != 'true'
+              || (!inputs.dry-run && steps.coverage.outputs.coverage != 'complete')
+              || steps.envelope.outputs.envelope != 'pass'
+    ```
 
     env: `PR_NUMBER`/`FOUND` from `needs.ai_review_ai_merge.outputs.{pr-number,found}`, `VERDICT: ${{ steps.verdict.outputs.value }}`, `REVIEW_REASON: ${{ needs.ai_review_ai_merge.outputs.reason }}`, `SELF_FIX_OUTCOME: ${{ needs.ai_review_ai_merge.outputs.self-fix-outcome }}`, `SELF_MOD_BLOCKED: ${{ needs.ai_review_ai_merge.outputs.self-mod-blocked }}`, `SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}`, add `BINDING_REASON: ${{ steps.binding.outputs.reason }}` and `PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage }}`; `ENVELOPE*`/`FAILED_GATES`/`SELF_FIX_MAX` unchanged.
-  - Then `Verify gh mock log (test mode)` verbatim.
+- Then `Verify gh mock log (test mode)` verbatim.
 
 - [ ] **Step 5: Verify** — `actionlint`; `bash tests/run-all.sh`; `just test-act` if available: `verify-ai-merge-*` (approve-safe merges, unsafe-github / request-changes / block / review-failed do not, outcome label asserted, self-fix approve/exhausted) all pass. In the stub path the review job's `head-sha` and the gate's `find_pr` both read `stubsha`, so the binding holds.
 

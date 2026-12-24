@@ -396,7 +396,7 @@ the WIQL, apply the Area Path guard, drop WIP by active PR, resolve fields, rend
 
 Expected table:
 
-```
+```text
   ID   STATE     TAGS           TITLE
   1    To Do     -              A linked to an active PR (section 7)
   4    To Do     alpha; beta    D plain control - should always appear

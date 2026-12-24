@@ -39,7 +39,7 @@ the only path still exposed.
 Everything identical between the two installers, and everything
 security-critical:
 
-```
+```text
 require_tool <name>
     command -v; on absence prints the tool and docs/RUNNER-REQUIREMENTS.md,
     then exits 64.
@@ -71,7 +71,7 @@ installer — which is the intent: a failed fetch is terminal for both.
 
 ### Component 2 — `scripts/install-opencode.sh` (new)
 
-```
+```text
 Optional env: OPENCODE_VERSION (default 1.15.13, matching ensure-toolchain.sh),
               INSTALLER_URL (default https://opencode.ai/install),
               INSTALLER_SHA256 (fc3c1b21…f297e, captured 2026-09-23),
@@ -131,7 +131,7 @@ With opencode moved, no pipeline path uses npm. Therefore in
 
 **Layer 0** — `shellcheck -x` over `scripts/`, `scripts/lib/` and `tests/`.
 
-**Layer 1**
+### Layer 1
 
 `tests/run-fetch-verified-installer-tests.sh` (new) — the helper alone:
 

@@ -320,6 +320,7 @@ git commit -m "docs(azdo): add PR build validation setup and pipeline-file rule 
 - [ ] **Step 6: Secret check.** In the validation run's log of Step 3, confirm that no step's environment holds a token. Check `.git/config` has no `extraheader`.
   Record: the result.
 - [ ] **Step 7: Write the run note and commit.** Write it as a checklist of Steps 1–6 with each observed result. Run the public-repo leak grep before committing.
+
   ```bash
   git add docs/ai-notes/2026-11-XX-azdo-pr-validation-run.md docs/AZDO-PIPELINE-SETUP.md
   git commit -m "docs(azdo): record PR validation live proof (#573)"

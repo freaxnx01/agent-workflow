@@ -99,7 +99,7 @@ The AI-merge lane of the review-only rerun (`agent-review.yml`, #739) is the env
 Under the stub, this keeps the act approve path linked. Live, it is empty, so the
 script queries.
 
-**Docs**
+### Docs
 
 - ADR-002 in `docs/DECISIONS.md` gains gate 8, and its "gates 1, 2, 3, 5, 6, 7"
   lists are updated.

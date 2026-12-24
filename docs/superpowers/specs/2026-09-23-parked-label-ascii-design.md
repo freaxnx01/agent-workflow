@@ -8,7 +8,7 @@
 
 Azure DevOps **rejects emoji in tag names**:
 
-```
+```text
 az boards work-item update --id 2 --fields "System.Tags=🧊 parked"
 → ERROR: TF401407: The tag name is invalid. It contains invalid characters.  (rc=1)
 ```

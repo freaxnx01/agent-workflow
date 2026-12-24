@@ -27,7 +27,7 @@ Observed directly: `work-org/work-uploader#164` carries
 The whole change is a string match, so the exact string is the load-bearing
 constraint. Verified against the repo where the label was introduced:
 
-```
+```text
 $ gh label list --repo work-org/work-uploader | grep -i roadmap
 roadmap    Planned for future work, not yet scheduled to a milestone    #0e8a16
 ```

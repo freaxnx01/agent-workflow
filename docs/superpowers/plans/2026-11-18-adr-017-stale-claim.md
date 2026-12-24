@@ -49,7 +49,7 @@ Expected: five FAILs "no longer says the pipeline is GitHub-only" (route.md's ph
 
 Old:
 
-```
+```markdown
 **Do not apply `needs-enrichment`.** That tag exists to gate GitHub's
 `/gh:implement`, and there is no pipeline dispatch on this forge (ADR-017), so it
 would signal a readiness state nothing here acts on.
@@ -57,7 +57,7 @@ would signal a readiness state nothing here acts on.
 
 New:
 
-```
+```markdown
 **Do not apply `needs-enrichment`.** That tag exists to gate GitHub's
 `/gh:implement`. On this forge the dispatch trigger is the `ai-implement` tag
 (ADR-017, amended 2026-11-02) and nothing reads `needs-enrichment`, so it would
@@ -73,7 +73,7 @@ signal a readiness state nothing here acts on.
 
 Old:
 
-```
+```markdown
 - **There is no `ai-implement` dispatch here.** agent-workflow's pipeline is
   GitHub-only (ADR-017), so the "hand it to the pipeline" route is unavailable.
   Recommend local execution instead, and say why rather than silently dropping
@@ -82,7 +82,7 @@ Old:
 
 New:
 
-```
+```markdown
 - **`ai-implement` dispatch depends on the Azure Pipeline being installed.**
   Tagging a work item `ai-implement` dispatches agent-workflow's pipeline where
   that pipeline is set up (ADR-017, amended 2026-11-02; setup in
@@ -101,7 +101,7 @@ New:
 
 Old:
 
-```
+```markdown
 - **No pipeline dispatch.** agent-workflow's pipeline is GitHub-only (ADR-017),
   so there is no `ai-implement` label to apply and no draft PR to wait on.
   `/enrich` can now write acceptance criteria and plan pointers onto the work
@@ -111,7 +111,7 @@ Old:
 
 New:
 
-```
+```markdown
 - **No pipeline dispatch from this command.** It never applies `ai-implement`
   and has no draft PR to wait on, so its Azure DevOps path is local execution
   only. `/enrich` writes acceptance criteria and plan pointers onto the work item
@@ -129,7 +129,7 @@ New:
 
 Old:
 
-```
+```markdown
 **Release the lock** with `azdo_remove_tag "$ISSUE" enrichment-ongoing`. The
 lock comment stays as an audit trail. There is no readiness tag to clear — per
 ADR-017 nothing on this forge dispatches, so `/new` never applies one.
@@ -140,7 +140,7 @@ report the paths and stop.
 
 New:
 
-```
+```markdown
 **Release the lock** with `azdo_remove_tag "$ISSUE" enrichment-ongoing`. The
 lock comment stays as an audit trail. There is no readiness tag to clear — on
 this forge the dispatch trigger is the `ai-implement` tag and nothing reads a
@@ -161,14 +161,14 @@ Where the Azure Pipeline is installed an enriched item is dispatchable
 
 Old:
 
-```
+```markdown
 There is no `ai-implement` dispatch on this forge — the pipeline is GitHub-only —
 so report readiness, and don't offer to dispatch.
 ```
 
 New:
 
-```
+```markdown
 Dispatch on this forge depends on the Azure Pipeline being installed: tagging a
 work item `ai-implement` triggers it (ADR-017, amended 2026-11-02). This command
 does not apply the tag, so report readiness, and don't offer to dispatch.

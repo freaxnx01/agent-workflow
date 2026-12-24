@@ -66,7 +66,7 @@ substring**, never the full sentence.
 
 Front-matter, then three sections — detection, code variant, docs-only variant.
 
-```markdown
+````markdown
 ---
 description: The implementation contract posted onto an issue before dispatch — code (TDD) and docs-only variants
 ---
@@ -149,7 +149,7 @@ Replace `<N>` with the actual issue number.
 
 If a real dispatch shows the detection rule misfiring, fix the rule here and update
 this file for the future.
-```
+````
 
 - [ ] **Step 2: Verify**
 

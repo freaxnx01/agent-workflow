@@ -16,7 +16,7 @@ Issue #164 claims the `openrouter/` prefix double-nests the model ID. It does no
 OpenRouter model ID, slash and all. Evidence from the failing run's
 `opencode-raw-output` artifact (run 30215244908):
 
-```
+```text
 INFO  service=provider providerID=opencode found
 ERROR ... {"providerID":"openrouter","modelID":"openai/gpt-oss-120b","suggestions":["openai/gpt-oss-120b"],"_tag":"ProviderModelNotFoundError"}
 ```

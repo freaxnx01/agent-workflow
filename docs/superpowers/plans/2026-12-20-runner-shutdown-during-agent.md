@@ -389,7 +389,7 @@ elif [[ "$SUBTYPE" == "error_runner_shutdown" ]]; then
   STATUS_LABEL='ai:failed'
 ```
 
-  - next to `MODEL_FIX_BLOCK`, build a block and render it right after
+- next to `MODEL_FIX_BLOCK`, build a block and render it right after
     `${MODEL_FIX_BLOCK}` in the comment template (`${CHECKS_BLOCKED_BLOCK}${MODEL_FIX_BLOCK}${RUNNER_SHUTDOWN_BLOCK}`):
 
 ```bash
@@ -675,7 +675,7 @@ assert_not_contains "$pretry" 'post-run-report.sh' "the retry job reports nothin
 
   (d) `implement_prefail` — permissions unchanged (`actions: read`; it stays
   report-only, #597).
-  - add a job output under the job (new `outputs:` block, after `timeout-minutes`):
+- add a job output under the job (new `outputs:` block, after `timeout-minutes`):
 
 ```yaml
     outputs:
@@ -683,10 +683,10 @@ assert_not_contains "$pretry" 'post-run-report.sh' "the retry job reports nothin
       retry-decision: ${{ steps.retry.outputs.decision }}
 ```
 
-  - update the job's header comment: it reports a pre-agent failure **or** a
+- update the job's header comment: it reports a pre-agent failure **or** a
     runner lost under the agent step (#975); for the latter it decides on a
     retry, and `implement_prefail_retry` dispatches it;
-  - after `Find the failed step`, add:
+- after `Find the failed step`, add:
 
 ```yaml
       - name: Detect a runner shutdown
@@ -719,7 +719,7 @@ assert_not_contains "$pretry" 'post-run-report.sh' "the retry job reports nothin
         run: bash .claude-pipeline/scripts/retry-dispatch.sh
 ```
 
-  - `Post the pre-agent failure report` — env and run become:
+- `Post the pre-agent failure report` — env and run become:
 
 ```yaml
           PRE_AGENT_STEP: ${{ steps.runner_shutdown.outputs.shutdown != 'true' && steps.failed_step.outputs.step || '' }}

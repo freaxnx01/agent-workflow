@@ -1286,12 +1286,14 @@ Expected: clean.
 - [ ] **Step 3: Exercise the backfill's dry run end to end against the mock**
 
 Run:
+
 ```bash
 d="$(mktemp -d)"; : > "$d/gh"
 printf '%s\t%s\n' 'milestones?state=open' "$PWD/tests/fixtures/backlog-milestone/milestones-two-pages.json" 'milestone=none' "$PWD/tests/fixtures/backlog-milestone/unmilestoned-two-pages.json" > "$d/map"
 PATH="$PWD/tests/mocks:$PATH" GH_MOCK_LOG="$d/gh" GH_MOCK_STDOUT_MAP="$d/map" bash scripts/backfill-backlog-milestone.sh -R freaxnx01/sample
 grep -c PATCH "$d/gh" || true; rm -rf "$d"
 ```
+
 Expected output contains `backfill: 3 open issues without a milestone` and
 `DRY_RUN: would assign backlog (#7) to 3 issues`. The PATCH count is `0`.
 

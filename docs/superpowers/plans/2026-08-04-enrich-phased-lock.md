@@ -103,7 +103,7 @@ running unlocked. The 24h staleness window covers a genuinely abandoned run.
 
 Find this exact block:
 
-```markdown
+````markdown
 2. Clear the readiness labels — `needs-enrichment` and `❓ to-be-defined` mean
    "not ready yet," and the issue now is. `/gh:implement` treats either as a
    hard stop regardless of body content, so leaving one on is a silent trap:
@@ -115,7 +115,7 @@ Find this exact block:
 
    (run each on its own line with `|| true` — a repo that doesn't define one of
    the two label conventions would otherwise error on the `--remove-label`)
-```
+````
 
 Replace it with the same step plus a third line,
 `gh issue edit <issue> --remove-label enrichment-ongoing`, **after** the two
@@ -184,7 +184,7 @@ No edit, for the same reason as Task 1 Step 3.
 
 Find this exact block:
 
-```markdown
+````markdown
 2. Clear the readiness labels — `needs-enrichment` and `❓ to-be-defined` mean "not
    ready yet," and the issue now is. `tea` has no per-issue label add/remove
    subcommand, so read-filter-PUT:
@@ -194,7 +194,7 @@ Find this exact block:
    kept=$(echo "$current" | jq -c '[.[] | select(. != "needs-enrichment" and . != "❓ to-be-defined")]')
    tea api --login git-home -X PUT "repos/$repo/issues/<issue>/labels" -f labels="$kept" >/dev/null
    ```
-```
+````
 
 Replace it with the same read-filter-PUT extended to also drop
 `enrichment-ongoing`, plus the read guard. All three labels clear in one write,

@@ -681,7 +681,7 @@ Add four more callers on the same template:
 | `call-request-changes` | `stub-review-verdict: request_changes` |
 | `call-refused-author` | author `"some-human"` |
 | `call-refused-fork` | `"isCrossRepository":true` |
-| `call-idempotent` | `stub-existing-comments` = `<!-- review-pr:0123456789abcdef0123456789abcdef01234567 -->` + newline + `<!-- ai-review: {"v":1,"verdict":"approve","head_sha":"0123456789abcdef0123456789abcdef01234567"} -->` (use a `|` block scalar) |
+| `call-idempotent` | `stub-existing-comments` = `<!-- review-pr:0123456789abcdef0123456789abcdef01234567 -->` + newline + `<!-- ai-review: {"v":1,"verdict":"approve","head_sha":"0123456789abcdef0123456789abcdef01234567"} -->` (use a `\|` block scalar) |
 | `call-ai-merge-approve` | `ai-review-ai-merge: true` instead of human-merge, `stub-issue-labels: ai-review-ai-merge`, `stub-pr-files: \|` with `src/foo.ts` and `tests/foo.test.ts` |
 
 The body keyword (`Closes #9100`) is used instead of `closingIssuesReferences` so the fixture names no repository.

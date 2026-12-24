@@ -1040,7 +1040,7 @@ Append to `docs/DECISIONS.md`, following the file's existing `## ADR-00N — Tit
 
 Rename every occurrence in the copy-paste consumer stub and prose, then add a migration section:
 
-```markdown
+````markdown
 ### Migrating from `auto-review` / `pre-preview` (ADR-009)
 
 The old input and label names still work but warn on every run, and are
@@ -1067,7 +1067,7 @@ gh issue list --label ai-auto-review --json number --jq '.[].number' \
 
 Run `scripts/ensure-issue-labels.sh` first so the new labels exist. The old
 labels are left in place — delete them yourself once no issue carries them.
-```
+````
 
 - [ ] **Step 4: Update the command docs**
 

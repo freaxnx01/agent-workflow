@@ -175,7 +175,9 @@ Step 6's composition. It therefore inherits the strip with no change of its own.
 
 - **A1** [confirmed] Re-enrichment replaces the previous sections. Answer, quoted:
   "Replace the sections: swap out the previous ## Acceptance Criteria /
+
   ## Implementation Plan / ## Spec sections, preserve everything above them."
+
   Both forges (GitHub and Azure DevOps) must behave the same, and the Azure DevOps
   path must keep its read-modify-write guard: a failed read must never become a
   write.

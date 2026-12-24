@@ -42,10 +42,13 @@
 - [ ] **Step 1: Add fixtures**
 
 `rules-none.json`:
+
 ```json
 []
 ```
+
 `rules-required.json` has two rulesets that both require `ci`, which must count once:
+
 ```json
 [
   {"type": "required_status_checks", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 1,
@@ -56,7 +59,9 @@
    "parameters": {"strict_required_status_checks_policy": false, "required_status_checks": [{"context": "ci"}]}}
 ]
 ```
+
 `rules-other-only.json`:
+
 ```json
 [{"type": "pull_request", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 1, "parameters": {"required_approving_review_count": 1}}]
 ```

@@ -111,9 +111,9 @@ assert_equals "$(grep -c graphql "$g8_dir/gh.log")" "3" "gate 8: three read atte
 ```
 
   Also add a "retry recovers" case. Write a throwaway `gh` stub to `$g8_dir/bin/gh` and put that directory first on `PATH`. The stub:
-  - increments a counter file on every call
-  - exits 1 on the first call
-  - on the second call prints `o/r#42`, which is the already `--jq`-formatted line the real `gh` would print
+- increments a counter file on every call
+- exits 1 on the first call
+- on the second call prints `o/r#42`, which is the already `--jq`-formatted line the real `gh` would print
 
   Call `g8 PR_CLOSING_REFS= LINK_RETRY_SLEEP_CMD=true` and assert two things: `envelope=pass`, and the counter reads `2`. Do not add a fixture file. Clean up `$g8_dir` at the end of the section.
 

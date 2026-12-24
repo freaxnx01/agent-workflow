@@ -36,10 +36,12 @@ guessing (this repo's branching strategy, per base-instructions.md, is
   the command is run from — not agent-workflow itself, unless that's the repo
   being tested).
 - Contents — two lines, plain text:
-  ```
+
+  ```text
   commit: <full 40-char sha>
   date: <ISO 8601 timestamp, e.g. 2026-07-29T10:15:00+02:00>
   ```
+
 - **Local-only, gitignored.** Manual testing is done by one person at a time;
   a shared/committed bookmark would race if two people ran the command
   independently. This deliberately differs from `/handoff`'s committed
@@ -62,16 +64,20 @@ guessing (this repo's branching strategy, per base-instructions.md, is
    unset bookmark has no principled starting point.
 
 2. **Refresh `main`.**
+
    ```bash
    GIT_TERMINAL_PROMPT=0 git -c credential.helper= fetch -p origin main
    ```
+
    (belt-and-braces against credential-helper hangs, per this project's own
    fetch guidance — harmless when no auth is actually needed).
 
 3. **Validate the bookmark is still reachable.**
+
    ```bash
    git merge-base --is-ancestor <bookmark-hash> origin/main
    ```
+
    If this fails (non-zero exit), the bookmark predates a history rewrite on
    `main` (rare — `main` is protected, no force-push, per branch strategy —
    but the file could also just be stale/corrupted). Print a warning
@@ -79,10 +85,12 @@ guessing (this repo's branching strategy, per base-instructions.md, is
    to reset it. Stop — do not attempt a diff against an unreachable commit.
 
 4. **Collect commits since the bookmark**, excluding merge commits:
+
    ```bash
    git log <bookmark-hash>..origin/main --no-merges \
      --pretty=format:'%H%x09%s'
    ```
+
    If this list is empty: print `No changes since last test (<short-hash>,
    <date>) — nothing to verify.` and stop.
 

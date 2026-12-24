@@ -66,9 +66,9 @@ assert_not_contains "$out" 'never shipped'                "warning does not clai
 ```
 
   Rewrite the header comment (lines 3–19) to match. GitHub forms the reference by parsing the keyword, and normally does so for pipeline PRs whoever authored them. The header lists when the reference is missing:
-  - a closed PR (closing it drops the reference);
-  - a malformed keyword;
-  - rarely, after a merge, even though the merge closed the issue.
+- a closed PR (closing it drops the reference);
+- a malformed keyword;
+- rarely, after a merge, even though the merge closed the issue.
 
   It also names `ClosedEvent.closer` as what `/ai-stats` reads, cites #303, and keeps the paragraph "This script only reports…".
 

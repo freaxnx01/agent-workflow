@@ -125,7 +125,7 @@ any existing step's logic, `if:` condition, or env.
 
 ## Data flow summary
 
-```
+```text
 Self-fix loop (auto-review) → commit pushed
        │
        ▼

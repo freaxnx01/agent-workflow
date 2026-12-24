@@ -36,7 +36,7 @@ login can write labels.
   call of the session and every subagent `gh` call/push is wrapped; if it still
   fails, stop before dispatch and report the exact error. No interactive login.
 
-**Step 4 changes**
+### Step 4 changes
 
 - `isolation: "worktree"` stays only for the cwd-is-target case.
 - Otherwise the coordinator creates each worktree itself, serially, before

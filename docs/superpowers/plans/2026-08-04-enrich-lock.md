@@ -104,7 +104,7 @@ Backs the /enrich concurrency lock (docs/superpowers/specs/2026-08-04-enrich-loc
 
 Find this exact block (current lines 19-26):
 
-```markdown
+````markdown
 ### Step 1 — Read the issue
 
 ```bash
@@ -114,11 +114,11 @@ gh issue view $ARGUMENTS --comments
 If the issue is closed, already has `ai-implement` label, or is `🧊 parked`, stop and say so.
 
 ### Step 2 — Assess readiness
-```
+````
 
 Replace it with (inserting the new Step 1.5 between the existing Step 1 and Step 2):
 
-```markdown
+````markdown
 ### Step 1 — Read the issue
 
 ```bash
@@ -158,7 +158,7 @@ Remember which lock comments you saw here — Step 2.5's race re-check needs to 
 them apart from ones posted after this point.
 
 ### Step 2 — Assess readiness
-```
+````
 
 - [ ] **Step 2: Insert Step 2.5 (acquire the lock) between Step 2 and Step 3**
 
@@ -172,7 +172,7 @@ If the issue is already complete, tell the user and suggest running `/gh:impleme
 
 Replace it with:
 
-```markdown
+````markdown
 If the issue is already complete, tell the user and suggest running `/gh:implement $ARGUMENTS` directly. Stop here.
 
 ### Step 2.5 — Acquire the enrichment lock
@@ -245,28 +245,28 @@ gh issue edit $ARGUMENTS --remove-label enrichment-ongoing 2>/dev/null || true
 ```
 
 ### Step 3 — Brainstorm spec
-```
+````
 
 - [ ] **Step 3: Add lock release to Step 6**
 
 Find this exact block (current lines 124-127):
 
-```markdown
+````markdown
 ```bash
 gh issue edit $ARGUMENTS --remove-label needs-enrichment 2>/dev/null || true
 gh issue edit $ARGUMENTS --remove-label "❓ to-be-defined" 2>/dev/null || true
 ```
-```
+````
 
 Replace it with:
 
-```markdown
+````markdown
 ```bash
 gh issue edit $ARGUMENTS --remove-label needs-enrichment 2>/dev/null || true
 gh issue edit $ARGUMENTS --remove-label "❓ to-be-defined" 2>/dev/null || true
 gh issue edit $ARGUMENTS --remove-label enrichment-ongoing 2>/dev/null || true
 ```
-```
+````
 
 Immediately below that block, the existing prose says:
 
@@ -333,7 +333,7 @@ See docs/superpowers/specs/2026-08-04-enrich-lock-design.md."
 
 Find this exact block:
 
-```markdown
+````markdown
 ### Step 1 — Read the issue
 
 ```bash
@@ -344,11 +344,11 @@ tea api --login git-home "repos/$repo/issues/$ARGUMENTS/comments"
 If the issue is closed or `🧊 parked`, stop and say so.
 
 ### Step 2 — Assess readiness
-```
+````
 
 Replace it with:
 
-```markdown
+````markdown
 ### Step 1 — Read the issue
 
 ```bash
@@ -389,7 +389,7 @@ Remember which lock comments you saw here — Step 2.5's race re-check needs to 
 them apart from ones posted after this point.
 
 ### Step 2 — Assess readiness
-```
+````
 
 - [ ] **Step 2: Insert Step 2.5 (acquire the lock) between Step 2 and Step 3**
 
@@ -404,7 +404,7 @@ Stop here.
 
 Replace it with:
 
-```markdown
+````markdown
 If it's already complete, tell me and suggest running `/work $ARGUMENTS` directly.
 Stop here.
 
@@ -487,29 +487,29 @@ tea api --login git-home -X PUT "repos/$repo/issues/$ARGUMENTS/labels" -f labels
 ```
 
 ### Step 3 — Brainstorm spec
-```
+````
 
 - [ ] **Step 3: Add lock release to Step 6**
 
 Find this exact block:
 
-```markdown
+````markdown
 ```bash
 current=$(tea api --login git-home "repos/$repo/issues/$ARGUMENTS" | jq -r '[.labels[].name]')
 kept=$(echo "$current" | jq -c '[.[] | select(. != "needs-enrichment" and . != "❓ to-be-defined")]')
 tea api --login git-home -X PUT "repos/$repo/issues/$ARGUMENTS/labels" -f labels="$kept" >/dev/null
 ```
-```
+````
 
 Replace it with:
 
-```markdown
+````markdown
 ```bash
 current=$(tea api --login git-home "repos/$repo/issues/$ARGUMENTS" | jq -r '[.labels[].name]')
 kept=$(echo "$current" | jq -c '[.[] | select(. != "needs-enrichment" and . != "❓ to-be-defined" and . != "enrichment-ongoing")]')
 tea api --login git-home -X PUT "repos/$repo/issues/$ARGUMENTS/labels" -f labels="$kept" >/dev/null
 ```
-```
+````
 
 Also update the sentence introducing that block — it currently says "PUT back the
 set with those two names filtered out"; make it "with those names — plus the
