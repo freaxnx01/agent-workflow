@@ -215,6 +215,52 @@ for s in impl_steps:
                         "outside a mint's private-key (#592 F8, #1026)")
 if "PIPELINE_APP_PRIVATE_KEY" in json.dumps({k: impl_job.get(k) for k in ("env", "outputs")}):
     problems.append("implement: job-level env/outputs expose PIPELINE_APP_PRIVATE_KEY (#592 F8, #1026)")
+
+# #1026 hardening: the steps that hold the fresh token run the scripts packed
+# BEFORE the agent (post_agent_snapshot), restored after it
+# (post_agent_scripts); from the restore on, no step runs the checkout's
+# .claude-pipeline/scripts/, which the agent can rewrite. The restore and the
+# token readers run under a pinned shell with BASH_ENV and the loader variables
+# blanked, as $GITHUB_ENV and $GITHUB_PATH are agent-writable.
+def at(step_id): return next((i for i, s in enumerate(impl_steps) if s.get("id") == step_id), None)
+first_agent_at = min((i for i, s in enumerate(impl_steps) if is_impl_agent(s)), default=None)
+snap_at, restore_at = at("post_agent_snapshot"), at("post_agent_scripts")
+if snap_at is None:
+    problems.append("implement: no post_agent_snapshot step (#1026)")
+elif first_agent_at is not None and snap_at > first_agent_at:
+    problems.append("implement: post_agent_snapshot runs after the agent step "
+                    f"'{impl_steps[first_agent_at].get('name')}' (#1026)")
+if restore_at is None:
+    problems.append("implement: no post_agent_scripts step (#1026)")
+else:
+    if last_agent_at is not None and restore_at < last_agent_at:
+        problems.append("implement: post_agent_scripts restores before the agent step "
+                        f"'{impl_steps[last_agent_at].get('name')}' (#1026)")
+    if post_at is not None and restore_at > post_at:
+        problems.append("implement: post_agent_scripts restores after the post_agent_token mint (#1026)")
+    for s in impl_steps[restore_at:]:
+        if ".claude-pipeline/scripts" in text(s):
+            problems.append(f"implement: '{s.get('name')}' runs the checkout's "
+                            ".claude-pipeline/scripts after the restore (#1026)")
+BLANKED = ("BASH_ENV", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")
+for s in impl_steps:
+    sid = s.get("id")
+    if sid not in POST_TOKEN_READERS | {"post_agent_scripts", "post_agent_token"}:
+        continue
+    env = s.get("env") or {}
+    for key in BLANKED if sid != "post_agent_token" else BLANKED[1:]:
+        if str(env.get(key, "<unset>")) != "":
+            problems.append(f"implement: '{s.get('name')}' must blank {key} in its env (#1026)")
+    if sid == "post_agent_token":
+        continue
+    if not str(s.get("shell") or "").startswith("/bin/bash -p "):
+        problems.append(f"implement: '{s.get('name')}' must run under the pinned shell "
+                        "'/bin/bash -p' (#1026)")
+    if sid in POST_TOKEN_READERS and "PIPELINE_TRUSTED_DIR/scripts/" not in str(s.get("run")):
+        problems.append(f"implement: '{s.get('name')}' must run the restored scripts (#1026)")
+push_step = impl_steps[at("push_commits")] if at("push_commits") is not None else {}
+if push_step and push_step.get("continue-on-error") is not True:
+    problems.append("implement: push_commits must be continue-on-error — it must never fail the job (#1026)")
 print("\n".join(problems))
 PY
 }
@@ -347,6 +393,25 @@ mutate_unlisted_mint() {
   yaml_edit "$1" 'm = copy.deepcopy(step("post_agent_token")); m["id"] = "extra_token"; steps.insert(steps.index(step("verify_pr")), m)'
 }
 mutate_drop_post_mint() { yaml_edit "$1" 'steps.remove(step("post_agent_token"))'; }
+# move_after <path> <step id> <anchor id> — moves the step to just after the anchor.
+move_after() {
+  yaml_edit "$1" "m = step('$2'); steps.remove(m); steps.insert(steps.index(step('$3')) + 1, m)"
+}
+mutate_drop_snapshot() { yaml_edit "$1" 'steps.remove(step("post_agent_snapshot"))'; }
+mutate_snapshot_after_agent() { move_after "$1" post_agent_snapshot claude_run; }
+mutate_restore_before_agent() {
+  yaml_edit "$1" "m = step('post_agent_scripts'); steps.remove(m); steps.insert(steps.index(step('stub_run')), m)"
+}
+mutate_restore_after_mint() { move_after "$1" post_agent_scripts post_agent_token; }
+mutate_export_after_restore() { move_after "$1" export_result post_agent_scripts; }
+mutate_push_runs_checkout_script() {
+  yaml_edit "$1" 'step("push_commits")["run"] = "bash .claude-pipeline/scripts/push-agent-commits.sh"'
+}
+mutate_verify_default_shell() { yaml_edit "$1" 'del step("verify_pr")["shell"]'; }
+mutate_push_keeps_bash_env() { yaml_edit "$1" 'del step("push_commits")["env"]["BASH_ENV"]'; }
+mutate_restore_keeps_ld_preload() { yaml_edit "$1" 'del step("post_agent_scripts")["env"]["LD_PRELOAD"]'; }
+mutate_mint_keeps_ld_preload() { yaml_edit "$1" 'del step("post_agent_token")["env"]["LD_PRELOAD"]'; }
+mutate_push_fatal() { yaml_edit "$1" 'del step("push_commits")["continue-on-error"]'; }
 }
 
 # Each #1026 mutator must be caught for its own reason, not because the
@@ -364,6 +429,17 @@ POST_MINT_MUTATORS=(
   "mutate_agent_gets_private_key|'Run Claude Agent SDK' exposes PIPELINE_APP_PRIVATE_KEY"
   "mutate_unlisted_mint|unlisted mint 'extra_token'"
   "mutate_drop_post_mint|implement/post_agent_token: no create-github-app-token step"
+  "mutate_drop_snapshot|no post_agent_snapshot step"
+  "mutate_snapshot_after_agent|post_agent_snapshot runs after the agent step"
+  "mutate_restore_before_agent|post_agent_scripts restores before the agent step"
+  "mutate_restore_after_mint|post_agent_scripts restores after the post_agent_token mint"
+  "mutate_export_after_restore|'Export result for the gate' runs the checkout's .claude-pipeline/scripts after the restore"
+  "mutate_push_runs_checkout_script|'Push the agent's unpushed commits' runs the checkout's .claude-pipeline/scripts"
+  "mutate_verify_default_shell|'Verify or recover PR' must run under the pinned shell"
+  "mutate_push_keeps_bash_env|'Push the agent's unpushed commits' must blank BASH_ENV"
+  "mutate_restore_keeps_ld_preload|'Restore the post-agent scripts from the snapshot' must blank LD_PRELOAD"
+  "mutate_mint_keeps_ld_preload|'Mint a fresh App token for the post-agent steps' must blank LD_PRELOAD"
+  "mutate_push_fatal|push_commits must be continue-on-error"
 )
 for entry in "${POST_MINT_MUTATORS[@]}"; do
   mutator="${entry%%|*}"; want="${entry#*|}"

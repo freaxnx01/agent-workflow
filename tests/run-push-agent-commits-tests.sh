@@ -40,11 +40,14 @@ assert_contains() {
 field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | tail -1; }
 
 # fresh_case <name> — a bare remote with one commit on main, cloned to work.
-# Sets REMOTE and WORK.
+# Sets SRV, REMOTE and WORK. The remote sits at $SRV/o/r.git: with a token the
+# script pushes to PIPELINE_SERVER_URL/REPO.git, never to the checkout's origin
+# (#1026 hardening), and run_push points that at the same bare repo.
 fresh_case() {
   local dir="$T/$1"
-  mkdir -p "$dir"
-  REMOTE="$dir/remote.git"
+  mkdir -p "$dir/srv/o"
+  SRV="$dir/srv"
+  REMOTE="$SRV/o/r.git"
   WORK="$dir/work"
   git init -q --bare -b main "$REMOTE"
   git clone -q "$REMOTE" "$dir/seed" 2>/dev/null
@@ -63,7 +66,8 @@ run_push() {
   local ec=0
   (
     cd "$WORK" || exit 99
-    env DEFAULT_BRANCH=main PUSH_APPLY=1 "$@" bash "$PUSH" 2>"$T/stderr"
+    env DEFAULT_BRANCH=main PUSH_APPLY=1 PIPELINE_SERVER_URL="file://$SRV" REPO=o/r \
+      "$@" bash "$PUSH" 2>"$T/stderr"
   ) || ec=$?
   printf '%s' "$ec" > "$T/ec"
 }

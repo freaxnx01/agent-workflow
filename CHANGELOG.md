@@ -22,7 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   review (#1023).
 - **pipeline:** an agent run longer than the one-hour App token no longer loses
   work: after the agent, the pipeline mints a fresh token, pushes the agent's
-  unpushed commits and opens or updates the draft PR with it (#1026).
+  unpushed commits and opens or updates the draft PR with it (#1026). The
+  fresh token never reaches git in the agent's checkout: the commits are pushed
+  from a bare repo the pipeline configures, and the post-agent steps run a
+  snapshot of the pipeline scripts taken before the agent started.
 
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 

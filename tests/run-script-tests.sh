@@ -4748,10 +4748,11 @@ assert_contains "$push_if" "steps.agent_reached.outputs.reached == 'true'" "push
 assert_contains "$push_if" "always()" "push_commits runs after a failed or timed-out agent step (#1026)"
 assert_not_contains "$push_if" 'result-file' "push_commits does not depend on the result file (#1026)"
 
-# #1026: git in verify runs with the fresh token. A stub git first on PATH logs
-# the GIT_CONFIG_COUNT it was started with and fails; it never execs the real
-# git, so no case reaches a network remote. BRANCH_REMOTE_EXISTS is unset so
-# the ls-remote probe runs through it.
+# #1026: verify's remote-branch probe runs with the fresh token (outside the
+# checkout, through lib/post-agent-git.sh). A stub git first on PATH logs the
+# GIT_CONFIG_COUNT it was started with and fails; it never execs the real git,
+# so no case reaches a network remote. BRANCH_REMOTE_EXISTS is unset so the
+# ls-remote probe runs through it.
 fresh_git_dir="$(mktemp -d)"; fresh_git_log="$fresh_git_dir/git.log"
 # shellcheck disable=SC2016  # the stub expands at run time, not here
 printf '#!/usr/bin/env bash\nprintf "GIT_CONFIG_COUNT=%%s\\n" "${GIT_CONFIG_COUNT:-}" >> "%s"\nexit 1\n' \

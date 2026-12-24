@@ -16,9 +16,17 @@
 #
 # Required env: ISSUE_NUMBER. Optional: REPO (default $GITHUB_REPOSITORY),
 # DEFAULT_BRANCH, IS_ERROR (default false), GH_TOKEN/ambient, GIT_PUSH_TOKEN
-# (#1026: the App token minted after the agent; git — ls-remote and the salvage
-# push — uses it through a per-process override, never .git/config. Empty:
-# git keeps the header checkout persisted).
+# (#1026: the App token minted after the agent, for the remote-branch probe and
+# the salvage push. Empty: both run in the checkout with the header checkout
+# persisted, as before #1026), PIPELINE_SERVER_URL (the trusted remote).
+#
+# #1026 hardening: the agent wrote this checkout's .git/config and attributes,
+# so no git command that runs in it ever has a token in its environment. Both
+# tokens are read into shell variables and unset before anything runs. The
+# probe and the push with GIT_PUSH_TOKEN go through lib/post-agent-git.sh (a
+# bare repo the pipeline configured, an explicit https URL); every gh call runs
+# in that lib's sandbox (cwd, GIT_DIR, GH_CONFIG_DIR). Under Actions the script
+# first re-execs itself under `env -i` with an allowlist that drops the seams.
 # Seams (tests): PIPELINE_PRS_JSON, BRANCH, BRANCH_REMOTE_EXISTS, BRANCH_AHEAD,
 #                WORKTREE_DIRTY, SALVAGE_APPLY.
 #
@@ -45,15 +53,29 @@ source "$_VRP_HERE/lib/forge.sh"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=scripts/lib/gh-retry.sh disable=SC1091  # hook runs without -x; SC1091 is conventionally suppressed
 source "$HERE/lib/gh-retry.sh"
-# shellcheck source=scripts/lib/git-fresh-auth.sh
-source "$HERE/lib/git-fresh-auth.sh"
+# shellcheck source=scripts/lib/post-agent-git.sh
+source "$HERE/lib/post-agent-git.sh"
+
+if [[ "${1:-}" == --env-scrubbed ]]; then
+  shift
+else
+  post_agent_scrub_env "${BASH_SOURCE[0]}" ISSUE_NUMBER REPO DEFAULT_BRANCH IS_ERROR \
+    GH_TOKEN GIT_PUSH_TOKEN AUTHOR_ALLOWLIST SALVAGE_APPLY
+fi
 
 if [[ -z "${ISSUE_NUMBER:-}" ]]; then
   printf 'error: ISSUE_NUMBER must be set\n' >&2
   exit 2
 fi
-# #1026: the first App token may be past its one-hour life by now.
-git_fresh_auth_export "${GIT_PUSH_TOKEN:-}"
+# #1026: no child process inherits either token; gh and the trusted push get
+# them explicitly.
+# shellcheck disable=SC2031  # post_agent_gh sets GH_TOKEN in its own subshell only
+gh_token="${GH_TOKEN:-}"
+push_token="${GIT_PUSH_TOKEN:-}"
+unset GH_TOKEN GIT_PUSH_TOKEN
+post_agent_init
+trap post_agent_cleanup EXIT
+(git_fresh_auth_export "$push_token")
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
 IS_ERROR="${IS_ERROR:-false}"
 
@@ -86,7 +108,7 @@ open_draft_pr() {
   # created PR differently and normalising that is the adapter's job, not this
   # script's. The regex guard below still matters -- on the `exists` and
   # `failed` paths $out is an error message, not a number.
-  out="$(GH_TOKEN="${GH_TOKEN:-}" with_backoff \
+  out="$(post_agent_gh "$gh_token" with_backoff \
     forge_pr_create_draft "$head" "$default_branch" \
       "Implement #${ISSUE_NUMBER}" "$body" "$ISSUE_NUMBER" 2>&1)" || ec=$?
   if [[ "$ec" -eq 0 ]]; then
@@ -107,7 +129,7 @@ if [[ "$IS_ERROR" == "true" ]]; then
 fi
 
 # 2. Does a pipeline PR already exist?
-pr_out="$(ISSUE_NUMBER="$ISSUE_NUMBER" REPO="$REPO" \
+pr_out="$(post_agent_gh "$gh_token" env ISSUE_NUMBER="$ISSUE_NUMBER" REPO="$REPO" \
   PIPELINE_PRS_JSON="${PIPELINE_PRS_JSON:-}" bash "$HERE/find-pipeline-pr.sh" 2>/dev/null || printf 'found=false')"
 if [[ "$pr_out" == *"found=true"* ]]; then
   # find-pipeline-pr.sh already knows the number; it reports all four fields on
@@ -120,12 +142,20 @@ fi
 
 # 3. Recovery eligibility — discover the agent's branch from the live checkout
 #    (the workflow leaves HEAD on the branch the agent created and pushed).
-branch="${BRANCH:-$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf '')}"
+# The full ref, stripped by hand: with a tag named like the branch,
+# `rev-parse --abbrev-ref` and `symbolic-ref --short` both print heads/<branch>.
+head_ref="$(git symbolic-ref -q HEAD 2>/dev/null || printf '')"
+[[ "$head_ref" == refs/heads/* ]] && head_ref="${head_ref#refs/heads/}" || head_ref=HEAD
+branch="${BRANCH:-$head_ref}"
 default_branch="${DEFAULT_BRANCH:-}"
 
 remote_exists() {
   [[ -n "${BRANCH_REMOTE_EXISTS:-}" ]] && { [[ "$BRANCH_REMOTE_EXISTS" == "true" ]]; return; }
-  git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1
+  if [[ -n "$push_token" ]]; then
+    post_agent_ls_remote_has_branch "$branch" "$push_token" 2>/dev/null
+  else
+    git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1
+  fi
 }
 branch_ahead() {
   [[ -n "${BRANCH_AHEAD:-}" ]] && { [[ "$BRANCH_AHEAD" == "true" ]]; return; }
@@ -158,16 +188,25 @@ salvage_worktree() {
     printf 'salvage: not applying git writes (set SALVAGE_APPLY=1 to force)\n' >&2
     return 0
   }
-  git checkout -b "$head" >/dev/null 2>&1 || git checkout "$head" >/dev/null 2>&1 || return 1
+  # No token in these commands' environment (#1026): the agent's filters,
+  # fsmonitor or gpg.program may still run, but get nothing. Hooks and commit
+  # signing are off: the pipeline's own commit needs neither.
+  local -a ws=(-c core.hooksPath=/dev/null -c commit.gpgsign=false)
+  git "${ws[@]}" checkout -b "$head" >/dev/null 2>&1 \
+    || git "${ws[@]}" checkout "$head" >/dev/null 2>&1 || return 1
   bash "$HERE/exclude-sandbox-placeholders.sh" . >&2
-  git add -A || return 1
-  git -c user.name="${SALVAGE_AUTHOR_NAME:-github-actions[bot]}" \
+  git "${ws[@]}" add -A || return 1
+  git "${ws[@]}" -c user.name="${SALVAGE_AUTHOR_NAME:-github-actions[bot]}" \
       -c user.email="${SALVAGE_AUTHOR_EMAIL:-github-actions[bot]@users.noreply.github.com}" \
       commit -m "chore(salvage): uncommitted work from the run on #${ISSUE_NUMBER}" || return 1
   # No -u: setting the upstream writes .git/config, and a .git/config.lock
   # placeholder left by the sandboxed agent (#835) makes git print a lock
   # error after the push. Nothing here reads the upstream.
-  git push origin "HEAD:refs/heads/$head" || return 1
+  if [[ -n "$push_token" ]]; then
+    post_agent_push "$PWD" "$head" "$push_token" || return 1
+  else
+    git push origin "HEAD:refs/heads/$head" || return 1
+  fi
 }
 
 if [[ -z "$branch" || "$branch" == "HEAD" || "$branch" == "$default_branch" ]] \

@@ -14,8 +14,13 @@
 # GIT_CONFIG_VALUE_n (git >= 2.31). `http.extraheader` is a multi-valued key;
 # `git help config` documents that an empty value resets the list, so the
 # first pair drops the persisted header and the second adds the fresh one.
-# Exactly one Authorization header is sent. The third pair disables repo hooks:
-# the agent could have planted a pre-push hook that would run with the token.
+# Exactly one Authorization header is sent. The third pair sets core.hooksPath
+# to /dev/null, which only stops the repo's hook scripts. It is NOT a sandbox:
+# git still runs every program the repo's own config or attributes name
+# (core.sshCommand, an ext:: or insteadOf URL, credential helpers, filters,
+# core.fsmonitor ...), and those inherit the token from the environment. So the
+# post-agent scripts never give the token to git inside the agent's checkout;
+# they push from a repo the pipeline configured itself (lib/post-agent-git.sh).
 #
 # Function:
 #   git_fresh_auth_export <token>
@@ -25,6 +30,8 @@
 #     Env read: GITHUB_SERVER_URL (default https://github.com), GIT_CONFIG_COUNT.
 #     Stdout: one `::add-mask::<base64 header value>` line, never the token.
 #     Must not be called inside $(...): the exports would die with the subshell.
+#     lib/post-agent-git.sh calls it in a subshell and copies the three pairs
+#     onto one `env -i` command line, so only that git process gets them.
 #
 # Exit codes: 0 always.
 

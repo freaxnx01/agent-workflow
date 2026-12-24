@@ -855,6 +855,17 @@ jobs:
           ENABLED: ${{ inputs.stub-human-merge-enabled }}
         run: printf 'enabled=%s\n' "$ENABLED" >> "$GITHUB_OUTPUT"
 
+      - name: Snapshot the post-agent scripts and tools
+        # #1026: the steps after the agent run with a fresh App token, and the
+        # agent can write .claude-pipeline/scripts/ in the checkout. This packs
+        # the scripts plus the git/gh/jq paths and hashes now, before any agent
+        # step; the digest output is held by the runner. "Restore the post-agent
+        # scripts" checks it and the post-agent steps run that copy only.
+        id: post_agent_snapshot
+        if: ${{ !inputs.dry-run }}
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/snapshot-post-agent.sh
+
       - name: Mark the agent step reached
         # #535: its output is captured before any agent runs, so the gate can
         # trust "an agent was due" even when no result comes back.
@@ -1245,6 +1256,43 @@ jobs:
           echo "result-file=$out" >> "$GITHUB_OUTPUT"
           echo "execution-file=$EXECUTION_FILE" >> "$GITHUB_OUTPUT"
 
+      - name: Export result for the gate
+        # #535 / ADR-020: everything from here on is evidence. implement_gate
+        # makes every decision from these outputs on its own runner.
+        id: export_result
+        if: always() && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '')
+        env:
+          RESULT_FILE: ${{ steps.claude.outputs.result-file || steps.opencode_adapt.outputs.result-file || steps.stub_run.outputs.result-file }}
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution-file || steps.opencode_adapt.outputs.execution-file }}
+        run: bash .claude-pipeline/scripts/export-result-output.sh
+
+      - name: Restore the post-agent scripts from the snapshot
+        # #1026: everything from here to the end of the job holds the fresh
+        # token, so nothing below runs the checkout's .claude-pipeline/scripts/
+        # (the agent could have rewritten them). The snapshot is copied to a new
+        # dir, its sha256 checked against the pre-agent output, then extracted;
+        # restore-post-agent.sh (from the snapshot) re-checks git/gh/jq. A
+        # mismatch fails this step, and the mint, push and verify steps skip.
+        # Absolute shell, -p (no BASH_ENV, no imported functions) and a fixed
+        # PATH: $GITHUB_ENV and $GITHUB_PATH are agent-writable.
+        id: post_agent_scripts
+        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_snapshot.outputs.digest != '' }}
+        continue-on-error: true
+        shell: /bin/bash -p -e {0}
+        env:
+          # #1026: the agent can write $GITHUB_ENV; the step env wins over it.
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          SNAPSHOT_TAR: ${{ steps.post_agent_snapshot.outputs.tar }}
+          SNAPSHOT_DIGEST: ${{ steps.post_agent_snapshot.outputs.digest }}
+        run: |
+          PATH=/usr/bin:/bin; d="$(mktemp -d /tmp/post-agent.XXXXXX)"; cp "$SNAPSHOT_TAR" "$d/snapshot.tar"
+          printf '%s  %s\n' "$SNAPSHOT_DIGEST" "$d/snapshot.tar" | sha256sum -c --quiet
+          tar -xf "$d/snapshot.tar" -C "$d" && rm -f "$d/snapshot.tar"
+          bash -p "$d/scripts/restore-post-agent.sh" "$d"
+
       - name: Mint a fresh App token for the post-agent steps
         # #1026: the token from "Mint pipeline App token" lives one hour, and an
         # agent step may run longer (claude-timeout-minutes allows 100 min). By
@@ -1255,11 +1303,23 @@ jobs:
         # Gated on agent_reached, not on a result file: an agent that hit its
         # wall-clock timeout leaves none, and its commits still need a push.
         id: post_agent_token
-        if: ${{ always() && env.PIPELINE_APP_ID != '' && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run }}
+        if: ${{ always() && env.PIPELINE_APP_ID != '' && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_scripts.outputs.dir != '' }}
         # Same rule as the first mint: a 422 must not end the job. Readers fall
         # back to the first App token, then github.token.
         continue-on-error: true
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        # #1026: the private key is in this step's process. Blank what the
+        # agent could have put in $GITHUB_ENV to load code into node or to
+        # weaken its TLS. (The runner itself refuses NODE_OPTIONS there.)
+        env:
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          NODE_OPTIONS: ''
+          NODE_EXTRA_CA_CERTS: ''
+          NODE_TLS_REJECT_UNAUTHORIZED: ''
+          SSL_CERT_FILE: ''
+          SSL_CERT_DIR: ''
         with:
           app-id: ${{ secrets.PIPELINE_APP_ID }}
           private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
@@ -1273,29 +1333,45 @@ jobs:
         # #1026: commits the agent made after its token expired. Runs before
         # "Verify or recover PR" and whatever that script decides, so they reach
         # an existing draft PR's branch, and a branch never pushed is created.
-        # Never forced, never the default branch or a detached HEAD; auth is a
-        # per-process override, .git/config is not written.
+        # Never forced, never the default branch or a detached HEAD. The script
+        # is the snapshot's copy; it fetches the commits out of the checkout
+        # with no token and pushes from a bare repo it configured itself, to
+        # PIPELINE_SERVER_URL/REPO (lib/post-agent-git.sh). Never fails the job.
         id: push_commits
-        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run }}
+        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_scripts.outputs.dir != '' }}
+        continue-on-error: true
+        shell: /bin/bash -p -e {0}
         env:
+          # #1026: the agent can write $GITHUB_ENV; the step env wins over it.
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          PIPELINE_HARDENED: 'true'
+          PIPELINE_TRUSTED_DIR: ${{ steps.post_agent_scripts.outputs.dir }}
+          PIPELINE_TRUSTED_PATH: ${{ steps.post_agent_scripts.outputs.path }}
+          PIPELINE_SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           GIT_PUSH_TOKEN: ${{ steps.post_agent_token.outputs.token }}
-        run: bash .claude-pipeline/scripts/push-agent-commits.sh
-
-      - name: Export result for the gate
-        # #535 / ADR-020: everything from here on is evidence. implement_gate
-        # makes every decision from these outputs on its own runner.
-        id: export_result
-        if: always() && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '')
-        env:
-          RESULT_FILE: ${{ steps.claude.outputs.result-file || steps.opencode_adapt.outputs.result-file || steps.stub_run.outputs.result-file }}
-          EXECUTION_FILE: ${{ steps.claude.outputs.execution-file || steps.opencode_adapt.outputs.execution-file }}
-        run: bash .claude-pipeline/scripts/export-result-output.sh
+        run: PATH="$PIPELINE_TRUSTED_PATH" exec /bin/bash -p "$PIPELINE_TRUSTED_DIR/scripts/push-agent-commits.sh"
 
       - name: Verify or recover PR
         id: verify_pr
-        if: always() && !inputs.dry-run && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '')
+        # #1026: the snapshot's copy of the script, as for the push step above;
+        # git in the checkout never gets a token, gh runs in a sandbox.
+        if: always() && !inputs.dry-run && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '') && steps.post_agent_scripts.outputs.dir != ''
+        shell: /bin/bash -p -e {0}
         env:
+          # #1026: the agent can write $GITHUB_ENV; the step env wins over it.
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          PIPELINE_HARDENED: 'true'
+          PIPELINE_TRUSTED_DIR: ${{ steps.post_agent_scripts.outputs.dir }}
+          PIPELINE_TRUSTED_PATH: ${{ steps.post_agent_scripts.outputs.path }}
+          PIPELINE_SERVER_URL: ${{ github.server_url }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           REPO: ${{ github.repository }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -1307,7 +1383,7 @@ jobs:
           # #478: without it find-pipeline-pr.sh only accepts github-actions[bot],
           # misses an App-authored PR, and pr-number comes back empty.
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
-        run: bash .claude-pipeline/scripts/verify-or-recover-pr.sh
+        run: PATH="$PIPELINE_TRUSTED_PATH" exec /bin/bash -p "$PIPELINE_TRUSTED_DIR/scripts/verify-or-recover-pr.sh"
 
   implement_prefail:
     # #597: the implement job died BEFORE the agent started — a toolchain

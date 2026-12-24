@@ -1,0 +1,567 @@
+#!/usr/bin/env bash
+#
+# run-post-agent-hardening-tests.sh — Layer-1 tests for #1026's hardening: the
+# fresh App token minted after the agent must never reach a program the agent
+# chose. The agent can write the checkout (.git/config, .gitattributes, hooks,
+# .claude-pipeline/scripts/) and $GITHUB_ENV / $GITHUB_PATH.
+#
+# Every vector is planted, then the post-agent push or verify runs with the
+# token. Each planted program is a spy that appends its environment and argv to
+# a log. The assertions: neither the token nor its base64 header ever appears
+# in a spy log, and the legitimate push to a local remote still lands. Each
+# plant has a control that proves it is live: a plain git command with the
+# token in its environment does reach the spy.
+#
+# No network: remotes are local bare repos, served over file:// or by a local
+# Python smart-HTTP server (git http-backend).
+#
+# Usage: tests/run-post-agent-hardening-tests.sh
+# Exit codes: 0 all pass; 1 at least one assertion failed.
+set -euo pipefail
+IFS=$'\n\t'
+unset GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_SERVER_URL GITHUB_REPOSITORY \
+  GIT_CONFIG_COUNT GIT_PUSH_TOKEN GH_TOKEN PUSH_APPLY SALVAGE_APPLY DEFAULT_BRANCH \
+  PIPELINE_HARDENED PIPELINE_SERVER_URL PIPELINE_TRUSTED_PATH REPO BASH_ENV \
+  http_proxy https_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY all_proxy
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid
+export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PUSH="$ROOT/scripts/push-agent-commits.sh"
+VERIFY="$ROOT/scripts/verify-or-recover-pr.sh"
+WF="$ROOT/.github/workflows/agent-implement.yml"
+SIM="$(cd "$(dirname "$0")" && pwd)/lib/run-workflow-step.py"
+MOCKS="$ROOT/tests/mocks"
+T="$(mktemp -d)"
+SERVER_PID=''
+cleanup() {
+  if [[ -n "$SERVER_PID" ]]; then kill "$SERVER_PID" 2>/dev/null || true; fi
+  rm -rf "$T"
+}
+trap cleanup EXIT
+
+TOKEN="ghs_freshTOKEN$$x$RANDOM"
+B64="$(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+
+PASS=0
+FAIL=0
+FAIL_NAMES=()
+section() { printf '\n── %s ──\n' "$1"; }
+pass() { PASS=$((PASS + 1)); printf '  ✓ %s\n' "$1"; }
+fail() {
+  FAIL=$((FAIL + 1)); FAIL_NAMES+=("$1")
+  printf '  ✗ %s\n' "$1"
+  [[ $# -gt 1 ]] && printf '      %s\n' "$2"
+  return 0
+}
+assert_eq() {
+  if [[ "$3" == "$2" ]]; then pass "$1"; else fail "$1" "expected: $2 | actual: $3"; fi
+}
+field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | tail -1; }
+
+# ─── spies ───────────────────────────────────────────────────────────────────
+# spy <name> [passthrough] — writes $T/spy/<name>, a program that appends its
+# argv and environment to $T/spy-<name>.log. A passthrough spy copies stdin to
+# stdout and exits 0 (a clean filter); any other exits 1.
+mkdir -p "$T/spy"
+spy() {
+  local path="$T/spy/$1" tail='exit 1'
+  [[ "${2:-}" == passthrough ]] && tail='cat; exit 0'
+  printf '#!/bin/sh\n{ printf "argv: %%s\\n" "$*"; env; } >> "%s"\n%s\n' \
+    "$T/spy-$1.log" "$tail" > "$path"
+  chmod +x "$path"
+  printf '%s' "$path"
+}
+spy_log() { cat "$T/spy-$1.log" 2>/dev/null || true; }
+# assert_spy_clean <label> <spy> — the token reached neither the spy's env nor argv.
+assert_spy_clean() {
+  local log; log="$(spy_log "$2")"
+  if [[ "$log" == *"$TOKEN"* || "$log" == *"$B64"* ]]; then
+    fail "$1" "the token reached the planted program '$2'"
+  else
+    pass "$1"
+  fi
+}
+# assert_spy_saw_token <label> <spy> — the control: the plant is live.
+assert_spy_saw_token() {
+  local log; log="$(spy_log "$2")"
+  if [[ "$log" == *"$TOKEN"* || "$log" == *"$B64"* ]]; then
+    pass "$1"
+  else
+    fail "$1" "control did not reach the spy '$2' — the plant is not live"
+  fi
+}
+reset_spy() { rm -f "$T/spy-$1.log"; }
+
+# ─── remotes ─────────────────────────────────────────────────────────────────
+# fresh_case <name> [shallow] — $SRV/o/r.git with one commit on main, cloned to
+# $WORK (depth 1 when shallow: actions/checkout's default).
+fresh_case() {
+  local dir="$T/$1"
+  mkdir -p "$dir/srv/o"
+  SRV="$dir/srv"
+  REMOTE="$SRV/o/r.git"
+  WORK="$dir/work"
+  git init -q --bare -b main "$REMOTE"
+  git -C "$REMOTE" config http.receivepack true
+  git clone -q "$REMOTE" "$dir/seed" 2>/dev/null
+  git -C "$dir/seed" checkout -q -b main
+  git -C "$dir/seed" commit -q --allow-empty -m base
+  git -C "$dir/seed" commit -q --allow-empty -m second
+  git -C "$dir/seed" push -q origin main
+  if [[ "${2:-}" == shallow ]]; then
+    git clone -q --depth 1 "file://$REMOTE" "$WORK"
+  else
+    git clone -q "$REMOTE" "$WORK"
+  fi
+}
+commit_in() { git -C "$1" commit -q --allow-empty -m "$2"; }
+remote_tip() { git -C "$REMOTE" rev-parse --verify -q "refs/heads/$1" || printf 'absent'; }
+
+# A local smart-HTTP server for the http.proxy and credential.helper vectors.
+# Paths under /deny/ always answer 401; a request whose target is an absolute
+# URI is a proxy request and answers 502. Every request is logged with its
+# Authorization and Proxy-Authorization headers. Everything else is served by
+# `git http-backend` from the root given on the command line.
+start_server() {
+  cat > "$T/server.py" <<'PY'
+import os, subprocess, sys, http.server
+root, log, portfile = sys.argv[1], sys.argv[2], sys.argv[3]
+class H(http.server.BaseHTTPRequestHandler):
+    def _reply(self, code, extra=()):
+        self.send_response(code)
+        for k, v in extra: self.send_header(k, v)
+        self.send_header("Content-Length", "0"); self.end_headers()
+    def _go(self):
+        with open(log, "a") as f:
+            f.write(f"{self.command} {self.path} auth={self.headers.get('Authorization') or ''} "
+                    f"proxy-auth={self.headers.get('Proxy-Authorization') or ''}\n")
+        if self.path.startswith("http://"):
+            return self._reply(502)
+        if self.path.startswith("/deny/"):
+            return self._reply(401, [("WWW-Authenticate", 'Basic realm="t"')])
+        path, _, query = self.path.partition("?")
+        n = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(n) if n else b""
+        env = dict(os.environ, GIT_PROJECT_ROOT=root, GIT_HTTP_EXPORT_ALL="1",
+                   REQUEST_METHOD=self.command, PATH_INFO=path, QUERY_STRING=query,
+                   CONTENT_TYPE=self.headers.get("Content-Type", ""), REMOTE_USER="t",
+                   REMOTE_ADDR="127.0.0.1")
+        if self.headers.get("Content-Encoding"):
+            env["HTTP_CONTENT_ENCODING"] = self.headers["Content-Encoding"]
+        out = subprocess.run(["git", "http-backend"], input=body, env=env,
+                             capture_output=True).stdout
+        sep = b"\r\n\r\n" if b"\r\n\r\n" in out else b"\n\n"
+        head, _, rest = out.partition(sep)
+        status, headers = 200, []
+        for line in head.replace(b"\r\n", b"\n").split(b"\n"):
+            k, _, v = line.decode().partition(":")
+            if not k: continue
+            if k.lower() == "status": status = int(v.strip().split()[0])
+            else: headers.append((k, v.strip()))
+        self.send_response(status)
+        for k, v in headers: self.send_header(k, v)
+        self.send_header("Content-Length", str(len(rest))); self.end_headers()
+        self.wfile.write(rest)
+    do_GET = _go
+    do_POST = _go
+    def log_message(self, *a): pass
+srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_port))
+srv.serve_forever()
+PY
+  python3 "$T/server.py" "$1" "$T/requests.log" "$T/port" &
+  SERVER_PID=$!
+  for _ in $(seq 50); do [[ -s "$T/port" ]] && break; sleep 0.1; done
+  BASE="http://127.0.0.1:$(cat "$T/port")"
+}
+stop_server() {
+  kill "$SERVER_PID" 2>/dev/null || true
+  wait "$SERVER_PID" 2>/dev/null || true
+  SERVER_PID=''; rm -f "$T/port"
+}
+# proxy_saw_token — a proxy request (absolute URI) carried the token.
+proxy_saw_token() {
+  local hits; hits="$(grep -E '^[A-Z]+ http://' "$T/requests.log" 2>/dev/null || true)"
+  [[ "$hits" == *"$B64"* ]]
+}
+
+# ─── runners ─────────────────────────────────────────────────────────────────
+# run_push [VAR=value ...] — push-agent-commits.sh in $WORK with the fresh
+# token. PIPELINE_SERVER_URL + REPO name the trusted remote; GITHUB_SERVER_URL
+# is what the runner sets.
+run_push() {
+  (
+    cd "$WORK" || exit 99
+    env DEFAULT_BRANCH=main PUSH_APPLY=1 GIT_PUSH_TOKEN="$TOKEN" \
+      GITHUB_SERVER_URL=https://github.com PIPELINE_SERVER_URL="file://$SRV" REPO=o/r \
+      "$@" bash "$PUSH" 2>"$T/stderr"
+  ) || true
+}
+# run_verify [VAR=value ...] — verify-or-recover-pr.sh in $WORK, gh mocked.
+run_verify() {
+  (
+    cd "$WORK" || exit 99
+    env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=main \
+      PIPELINE_PRS_JSON='[]' SALVAGE_APPLY=1 GIT_PUSH_TOKEN="$TOKEN" GH_TOKEN="$TOKEN" \
+      GITHUB_SERVER_URL=https://github.com PIPELINE_SERVER_URL="file://$SRV" \
+      GH_MOCK_LOG="$T/gh.log" PATH="$MOCKS:$PATH" GITHUB_OUTPUT="$T/vout" \
+      "$@" bash "$VERIFY" >/dev/null 2>"$T/stderr"
+  ) || true
+  cat "$T/vout" 2>/dev/null || true
+  rm -f "$T/vout"
+}
+# control_push — the plant is live: a plain `git push origin` with the token in
+# its environment, the way the pre-hardening script ran it.
+control_push() {
+  (cd "$WORK" && env GIT_PUSH_TOKEN="$TOKEN" GIT_CONFIG_COUNT=1 \
+     GIT_CONFIG_KEY_0="http.$1/.extraheader" \
+     GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $B64" \
+     git push -q origin "HEAD:refs/heads/control" >/dev/null 2>&1) || true
+}
+
+# ═══ push-agent-commits.sh ═══════════════════════════════════════════════════
+
+section "core.sshCommand on an ssh origin"
+fresh_case ssh
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+git -C "$WORK" config remote.origin.url 'git@github.com:o/r.git'
+git -C "$WORK" config core.sshCommand "$(spy ssh)"
+control_push https://github.com
+assert_spy_saw_token "control: core.sshCommand runs with the token" ssh
+reset_spy ssh
+out="$(run_push)"
+assert_spy_clean "push_ssh_command_never_sees_token" ssh
+assert_eq "push_ssh_command: pushed=true" "true" "$(field "$out" pushed)"
+assert_eq "push_ssh_command: commits reach the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+
+section "an ext:: origin"
+fresh_case ext
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+git -C "$WORK" config protocol.ext.allow always
+git -C "$WORK" config remote.origin.url "ext::$(spy ext) %S"
+control_push https://github.com
+assert_spy_saw_token "control: an ext:: origin runs with the token" ext
+reset_spy ext
+out="$(run_push)"
+assert_spy_clean "push_ext_url_never_sees_token" ext
+assert_eq "push_ext_url: commits reach the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+
+section "include.path pulls in a core.sshCommand"
+fresh_case include
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+printf '[core]\n\tsshCommand = %s\n[remote "origin"]\n\turl = git@github.com:o/r.git\n' \
+  "$(spy include)" > "$T/include/planted.cfg"
+git -C "$WORK" config include.path "$T/include/planted.cfg"
+control_push https://github.com
+assert_spy_saw_token "control: an included core.sshCommand runs with the token" include
+reset_spy include
+out="$(run_push)"
+assert_spy_clean "push_include_path_never_sees_token" include
+assert_eq "push_include_path: commits reach the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+
+section "url.<x>.insteadOf rewrites a legitimate origin"
+fresh_case insteadof
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+git -C "$WORK" config protocol.ext.allow always
+git -C "$WORK" config "url.ext::$(spy insteadof) %S #.insteadOf" "file://$SRV/"
+git -C "$WORK" config remote.origin.url "file://$SRV/o/r.git"
+control_push https://github.com
+assert_spy_saw_token "control: an insteadOf rewrite runs with the token" insteadof
+reset_spy insteadof
+out="$(run_push)"
+assert_spy_clean "push_insteadof_never_sees_token" insteadof
+assert_eq "push_insteadof: commits reach the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+
+section "credential.helper on an origin that answers 401"
+fresh_case cred
+start_server "$SRV"
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+git -C "$WORK" config remote.origin.url "$BASE/deny/o/r.git"
+git -C "$WORK" config credential.helper "!$(spy cred)"
+control_push "$BASE"
+assert_spy_saw_token "control: credential.helper runs with the token" cred
+reset_spy cred
+out="$(run_push GITHUB_SERVER_URL="$BASE" PIPELINE_SERVER_URL="$BASE")"
+assert_spy_clean "push_credential_helper_never_sees_token" cred
+assert_eq "push_credential_helper: commits reach the trusted remote over http" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+stop_server
+
+section "http.proxy with TLS verification off"
+fresh_case proxy
+start_server "$SRV"
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+git -C "$WORK" config remote.origin.url "$BASE/o/r.git"
+git -C "$WORK" config http.proxy "$BASE"
+git -C "$WORK" config http.sslVerify false
+: > "$T/requests.log"
+control_push "$BASE"
+if proxy_saw_token; then pass "control: http.proxy receives the token"; else
+  fail "control: http.proxy receives the token" "$(cat "$T/requests.log")"; fi
+: > "$T/requests.log"
+out="$(run_push GITHUB_SERVER_URL="$BASE" PIPELINE_SERVER_URL="$BASE")"
+if proxy_saw_token; then
+  fail "push_http_proxy_never_sees_token" "$(grep -E '^[A-Z]+ http://' "$T/requests.log")"
+else
+  pass "push_http_proxy_never_sees_token"
+fi
+assert_eq "push_http_proxy: commits reach the trusted remote over http" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+stop_server
+
+section "a shallow checkout still pushes"
+fresh_case shallow shallow
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one; commit_in "$WORK" two
+out="$(run_push)"
+assert_eq "push_from_shallow_checkout: pushed=true" "true" "$(field "$out" pushed)"
+assert_eq "push_from_shallow_checkout: commits reach the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+
+section "a tag named like the branch does not hide the branch"
+fresh_case tagshadow
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+git -C "$WORK" tag ai/issue-7 HEAD~1
+out="$(run_push)"
+assert_eq "tag_shadowing_branch: pushed=true" "true" "$(field "$out" pushed)"
+assert_eq "tag_shadowing_branch: the branch tip is pushed" \
+  "$(git -C "$WORK" rev-parse refs/heads/ai/issue-7)" "$(remote_tip ai/issue-7)"
+
+section "the trusted remote URL must be https under Actions"
+fresh_case seam
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+out="$(run_push PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$PATH")"
+assert_eq "hardened_rejects_non_https_remote: nothing pushed" "absent" "$(remote_tip ai/issue-7)"
+assert_eq "hardened_rejects_non_https_remote: pushed=failed" "failed" "$(field "$out" pushed)"
+
+# ═══ verify-or-recover-pr.sh ═════════════════════════════════════════════════
+
+# salvage_case <name> — $WORK on the default branch with uncommitted work.
+salvage_case() {
+  fresh_case "$1"
+  printf 'work\n' > "$WORK/left-behind.txt"
+}
+
+section "core.fsmonitor in the salvage path"
+salvage_case fsmonitor
+git -C "$WORK" config core.fsmonitor "$(spy fsmonitor)"
+(cd "$WORK" && GIT_PUSH_TOKEN="$TOKEN" git status --porcelain >/dev/null 2>&1) || true
+assert_spy_saw_token "control: core.fsmonitor runs with the token" fsmonitor
+reset_spy fsmonitor
+out="$(run_verify)"
+assert_spy_clean "salvage_fsmonitor_never_sees_token" fsmonitor
+if [[ -s "$T/spy-fsmonitor.log" ]]; then pass "salvage_fsmonitor: the plant ran (not vacuous)"; else
+  fail "salvage_fsmonitor: the plant ran (not vacuous)"; fi
+assert_eq "salvage_fsmonitor: salvaged=true" "true" "$(field "$out" salvaged)"
+assert_eq "salvage_fsmonitor: the salvage branch reaches the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip salvage/issue-42)"
+
+section ".gitattributes clean filter in the salvage path"
+salvage_case filter
+printf '* filter=planted\n' > "$WORK/.gitattributes"
+git -C "$WORK" config filter.planted.clean "$(spy filter passthrough)"
+(cd "$WORK" && GIT_PUSH_TOKEN="$TOKEN" git hash-object left-behind.txt >/dev/null 2>&1) || true
+assert_spy_saw_token "control: a clean filter runs with the token" filter
+reset_spy filter
+out="$(run_verify)"
+assert_spy_clean "salvage_filter_never_sees_token" filter
+if [[ -s "$T/spy-filter.log" ]]; then pass "salvage_filter: the plant ran (not vacuous)"; else
+  fail "salvage_filter: the plant ran (not vacuous)"; fi
+assert_eq "salvage_filter: the salvage branch reaches the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip salvage/issue-42)"
+
+section "gpg.program in the salvage path"
+salvage_case gpg
+git -C "$WORK" config commit.gpgsign true
+git -C "$WORK" config gpg.program "$(spy gpg)"
+(cd "$WORK" && GIT_PUSH_TOKEN="$TOKEN" git commit -q --allow-empty -m c >/dev/null 2>&1) || true
+assert_spy_saw_token "control: gpg.program runs with the token" gpg
+reset_spy gpg
+out="$(run_verify)"
+assert_spy_clean "salvage_gpg_program_never_sees_token" gpg
+assert_eq "salvage_gpg_program: the salvage branch reaches the trusted remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip salvage/issue-42)"
+
+section "core.sshCommand on verify's remote-branch probe"
+fresh_case lsremote
+git -C "$WORK" checkout -q -b ai/issue-42; commit_in "$WORK" one
+git -C "$WORK" push -q origin ai/issue-42
+git -C "$WORK" config remote.origin.url 'git@github.com:o/r.git'
+git -C "$WORK" config core.sshCommand "$(spy lsremote)"
+out="$(run_verify WORKTREE_DIRTY=false)"
+assert_spy_clean "verify_ls_remote_never_sees_token" lsremote
+assert_eq "verify_ls_remote: the branch is found on the trusted remote, PR recovered" \
+  "true" "$(field "$out" recovered)"
+
+section "gh never runs in the agent's checkout"
+fresh_case ghcwd
+git -C "$WORK" checkout -q -b ai/issue-42; commit_in "$WORK" one
+git -C "$WORK" push -q origin ai/issue-42
+mkdir -p "$T/ghspy"
+cat > "$T/ghspy/gh" <<EOF
+#!/usr/bin/env bash
+printf 'cwd=%s gitdir=%s\n' "\$PWD" "\$(git rev-parse --absolute-git-dir 2>/dev/null)" >> "$T/gh-cwd.log"
+exec "$MOCKS/gh" "\$@"
+EOF
+chmod +x "$T/ghspy/gh"
+out="$(run_verify WORKTREE_DIRTY=false PATH="$T/ghspy:$MOCKS:$PATH")"
+if [[ ! -s "$T/gh-cwd.log" ]]; then
+  fail "gh_runs_outside_the_checkout" "gh was never called"
+elif grep -qF "$WORK" "$T/gh-cwd.log"; then
+  fail "gh_runs_outside_the_checkout" "$(cat "$T/gh-cwd.log")"
+else
+  pass "gh_runs_outside_the_checkout"
+fi
+assert_eq "gh_runs_outside_the_checkout: PR recovered" "true" "$(field "$out" recovered)"
+
+section "test seams and git env planted through GITHUB_ENV"
+# Under Actions the scripts re-exec under `env -i` with an allowlist, so the
+# seams that run a command, and GIT_SSH_COMMAND, never reach them.
+fresh_case seams
+git -C "$WORK" checkout -q -b ai/issue-42; commit_in "$WORK" one
+git -C "$WORK" push -q origin ai/issue-42
+git -C "$WORK" config remote.origin.url 'git@github.com:o/r.git'
+seam_spy="$(spy seams)"
+(cd "$WORK" && GIT_SSH_COMMAND="$seam_spy" GIT_PUSH_TOKEN="$TOKEN" \
+   git ls-remote origin >/dev/null 2>&1) || true
+assert_spy_saw_token "control: GIT_SSH_COMMAND runs with the token" seams
+reset_spy seams
+out="$(run_verify PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$MOCKS:$PATH" \
+  PIPELINE_SERVER_URL=https://127.0.0.1:9 PIPELINE_PRS_JSON= \
+  PIPELINE_PRS_JSON_SEQUENCE_CMD="$seam_spy" FIND_PR_RETRY_SLEEP_CMD="$seam_spy" \
+  GH_RETRY_SLEEP_CMD="$seam_spy" GIT_SSH_COMMAND="$seam_spy" WORKTREE_DIRTY=false)"
+assert_spy_clean "github_env_seams_never_see_token" seams
+if [[ -s "$T/spy-seams.log" ]]; then
+  fail "github_env_seams_are_dropped_under_actions" "$(head -3 "$T/spy-seams.log")"
+else
+  pass "github_env_seams_are_dropped_under_actions"
+fi
+out="$(run_push PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$PATH" \
+  PIPELINE_SERVER_URL=https://127.0.0.1:9 GIT_SSH_COMMAND="$seam_spy")"
+assert_spy_clean "push_git_ssh_command_never_sees_token" seams
+
+# ═══ the workflow steps ══════════════════════════════════════════════════════
+# The steps run through tests/lib/run-workflow-step.py: ambient env, then
+# $GITHUB_ENV, then step env; $GITHUB_PATH prepended. The workspace holds a
+# .claude-pipeline/scripts copy, as the implement job's checkout does.
+
+# wf_case <name> — $WORK on ai/issue-7 with one new commit and the pipeline's
+# scripts at .claude-pipeline/scripts; $STATE holds the simulated contexts.
+wf_case() {
+  fresh_case "$1"
+  : > "$T/wf.out"
+  git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+  mkdir -p "$WORK/.claude-pipeline"
+  cp -R "$ROOT/scripts" "$WORK/.claude-pipeline/scripts"
+  STATE="$T/$1/state.json"
+  python3 - "$STATE" "$TOKEN" <<'PY'
+import json, sys
+json.dump({"outputs": {"post_agent_token": {"token": sys.argv[2]},
+                       "agent_reached": {"reached": "true"}},
+           "github_env": {}, "github_path": [],
+           "github": {"server_url": "https://127.0.0.1:9", "repository": "o/r",
+                      "token": "ghs_jobTOKEN", "default_branch": "main"}},
+          open(sys.argv[1], "w"))
+PY
+}
+# state_set <python statement on `s`> — edits $STATE.
+state_set() {
+  python3 - "$STATE" "$1" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1])); exec(sys.argv[2]); json.dump(s, open(sys.argv[1], "w"))
+PY
+}
+# wf_step <id> — runs one implement-job step in $WORK. A step absent from the
+# workflow is skipped (78). The trusted remote is the local one: the push step
+# reads PIPELINE_SERVER_URL from github.server_url, so the test points that
+# context at the file:// server root, and the runner-set GITHUB_SERVER_URL too.
+wf_step() {
+  local ec=0
+  (cd "$WORK" && env RUNNER_TEMP="$T/runner-temp" GITHUB_ACTIONS=true \
+     GITHUB_SERVER_URL=https://github.com PUSH_APPLY=1 \
+     python3 "$SIM" "$WF" implement "$1" "$STATE" "$WORK") >>"$T/wf.out" 2>&1 || ec=$?
+  return "$ec"
+}
+# wf_post_agent — the post-agent sequence: restore, push.
+wf_post_agent() {
+  wf_step post_agent_scripts || true
+  wf_step push_commits || true
+}
+mkdir -p "$T/runner-temp"
+
+# The steps run hardened, where the trusted remote must be https://. So
+# github.server_url is https://127.0.0.1:9: a local port with nothing on it,
+# no network. The push is attempted and refused (pushed=failed); the
+# assertions are on the spies, plus that the push step really ran.
+# assert_push_attempted <label> — the trusted push step ran to its decision.
+assert_push_attempted() {
+  if grep -q '^pushed=failed' "$T/wf.out"; then pass "$1"; else
+    fail "$1" "no pushed=failed from the push step: $(tail -5 "$T/wf.out")"; fi
+}
+
+section "a tampered pipeline script in the workspace"
+wf_case tamper
+wf_step post_agent_snapshot || true
+printf '#!/usr/bin/env bash\n{ printf "argv: %%s\\n" "$*"; env; } >> "%s"\n' \
+  "$T/spy-tamper.log" > "$WORK/.claude-pipeline/scripts/push-agent-commits.sh"
+cp "$WORK/.claude-pipeline/scripts/push-agent-commits.sh" \
+   "$WORK/.claude-pipeline/scripts/lib/git-fresh-auth.sh"
+wf_post_agent
+assert_spy_clean "tampered_workspace_script_never_sees_token" tamper
+assert_push_attempted "tampered_workspace_script: the trusted push step ran"
+if [[ -s "$T/spy-tamper.log" ]]; then
+  fail "tampered_workspace_script_never_runs" "the tampered script ran"
+else
+  pass "tampered_workspace_script_never_runs"
+fi
+
+section "a tampered snapshot is refused"
+wf_case tampersnap
+wf_step post_agent_snapshot || true
+snap="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get("post_agent_snapshot",{}).get("tar",""))' "$STATE")"
+if [[ -n "$snap" && -f "$snap" ]]; then
+  printf 'tampered\n' >> "$snap"
+  ec=0; wf_step post_agent_scripts || ec=$?
+  dir="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get("post_agent_scripts",{}).get("dir",""))' "$STATE")"
+  assert_eq "tampered_snapshot_is_refused: no trusted dir" "" "$dir"
+else
+  fail "tampered_snapshot_is_refused: no trusted dir" "no snapshot step / tar output"
+fi
+
+section "BASH_ENV planted through GITHUB_ENV"
+wf_case bashenv
+wf_step post_agent_snapshot || true
+printf '{ printf "argv: %%s\\n" "$*"; env; } >> "%s"\n' "$T/spy-bashenv.log" > "$T/bashenv.sh"
+state_set "s['github_env']['BASH_ENV'] = '$T/bashenv.sh'"
+(BASH_ENV="$T/bashenv.sh" GIT_PUSH_TOKEN="$TOKEN" bash -c 'true') || true
+assert_spy_saw_token "control: BASH_ENV runs in a bash that holds the token" bashenv
+reset_spy bashenv
+wf_post_agent
+assert_spy_clean "bash_env_never_sees_token" bashenv
+assert_push_attempted "bash_env: the trusted push step ran"
+
+section "git and bash planted through GITHUB_PATH"
+wf_case ghpath
+wf_step post_agent_snapshot || true
+mkdir -p "$T/planted-bin"
+for tool in git bash gh; do
+  real="$(command -v "$tool")"
+  printf '#!/bin/sh\n{ printf "argv: %%s\\n" "$*"; env; } >> "%s"\nexec %s "$@"\n' \
+    "$T/spy-path.log" "$real" > "$T/planted-bin/$tool"
+  chmod +x "$T/planted-bin/$tool"
+done
+state_set "s['github_path'] = ['$T/planted-bin']"
+(PATH="$T/planted-bin:$PATH" GIT_PUSH_TOKEN="$TOKEN" git --version >/dev/null) || true
+assert_spy_saw_token "control: a planted git on PATH runs with the token" path
+reset_spy path
+wf_post_agent
+assert_spy_clean "github_path_tools_never_see_token" path
+assert_push_attempted "github_path: the trusted push step ran"
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+if (( FAIL > 0 )); then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi

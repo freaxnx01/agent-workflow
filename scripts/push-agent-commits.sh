@@ -12,15 +12,25 @@
 # run that hit its wall-clock timeout is pushed too.
 #
 # Never force-pushes (a diverged remote branch fails and is reported), never
-# pushes the default branch or a detached HEAD, never writes .git/config: auth
-# is a per-process override (lib/git-fresh-auth.sh), which also disables the
-# repo's hooks so a hook the agent planted does not run with the token.
+# pushes the default branch or a detached HEAD, never writes .git/config.
+#
+# The token never reaches git in the agent's checkout: the agent wrote its
+# .git/config and could name a program there (core.sshCommand, an ext:: URL,
+# a credential helper ...) that git would run with the token in its
+# environment. With a token, the commits are fetched out of the checkout with
+# no token and pushed from a bare repo the pipeline configured, to the URL
+# built from PIPELINE_SERVER_URL and REPO (lib/post-agent-git.sh). Under
+# Actions the script first re-execs itself under `env -i` with an allowlist.
 #
 # cwd: the consumer checkout.
 # Env:
 #   DEFAULT_BRANCH  required — the repo's default branch, never pushed.
-#   GIT_PUSH_TOKEN  optional — the fresh App token. Empty: git uses the header
-#                   checkout persisted (today's behaviour).
+#   GIT_PUSH_TOKEN  optional — the fresh App token. Empty: `git push origin`
+#                   in the checkout with the header checkout persisted (the
+#                   behaviour before #1026; it hands the agent nothing new).
+#   PIPELINE_SERVER_URL, REPO  the trusted remote, with a token (see
+#                   lib/post-agent-git.sh). PIPELINE_HARDENED, PIPELINE_TRUSTED_PATH
+#                   are set by the workflow step.
 #   PUSH_APPLY      optional — 1 pushes, 0 only decides. Defaults to on ONLY
 #                   inside GitHub Actions (GITHUB_ACTIONS=true), the same rule
 #                   as verify-or-recover-pr.sh's SALVAGE_APPLY: on a developer
@@ -36,8 +46,19 @@ set -euo pipefail
 IFS=$'\n\t'
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=scripts/lib/git-fresh-auth.sh
-source "$HERE/lib/git-fresh-auth.sh"
+# shellcheck source=scripts/lib/post-agent-git.sh
+source "$HERE/lib/post-agent-git.sh"
+
+if [[ "${1:-}" == --env-scrubbed ]]; then
+  shift
+else
+  post_agent_scrub_env "${BASH_SOURCE[0]}" DEFAULT_BRANCH GIT_PUSH_TOKEN REPO PUSH_APPLY
+fi
+# The token stays in this shell only: no child process inherits it.
+push_token="${GIT_PUSH_TOKEN:-}"
+unset GIT_PUSH_TOKEN
+post_agent_init
+trap post_agent_cleanup EXIT
 
 if [[ -z "${DEFAULT_BRANCH:-}" ]]; then
   printf 'error: DEFAULT_BRANCH must be set\n' >&2
@@ -74,10 +95,16 @@ ahead_count() {
   git rev-list --count "refs/remotes/origin/${DEFAULT_BRANCH}..HEAD" 2>/dev/null || printf ''
 }
 
-# The mask line goes out before anything else the step prints.
-git_fresh_auth_export "${GIT_PUSH_TOKEN:-}"
+# The mask line goes out before anything else the step prints. A subshell:
+# the exports it makes must not outlive it.
+(git_fresh_auth_export "$push_token")
 
-branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || printf 'HEAD')"
+# The full ref, stripped by hand: with a tag named like the branch, both
+# `rev-parse --abbrev-ref` and `symbolic-ref --short` print `heads/<branch>`.
+# A detached HEAD reads as HEAD.
+ref="$(git symbolic-ref -q HEAD 2>/dev/null || printf '')"
+branch="${ref#refs/heads/}"
+[[ -n "$ref" && "$ref" == refs/heads/* ]] || branch=HEAD
 ahead="$(ahead_count)"
 
 if [[ "$branch" == "HEAD" || "$branch" == "$DEFAULT_BRANCH" ]]; then
@@ -106,7 +133,15 @@ fi
 
 # An explicit refspec without `+`, no --force and no -u: -u would write the
 # upstream into .git/config (#835 lock placeholder) and nothing reads it.
-if err="$(git push origin "refs/heads/${branch}:refs/heads/${branch}" 2>&1)"; then
+push_branch() {
+  if [[ -n "$push_token" ]]; then
+    post_agent_push "$PWD" "$branch" "$push_token"
+  else
+    git push origin "refs/heads/${branch}:refs/heads/${branch}"
+  fi
+}
+
+if err="$(push_branch 2>&1)"; then
   emit true
 else
   warn "git push of ${branch} failed; its commits stay unpushed: ${err}"
