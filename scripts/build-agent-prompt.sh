@@ -218,10 +218,15 @@ EOF
     # the work dir, the external_directory ask is rejected (#525), and the run
     # ends as error_agent_cut_off — a class that buys three full-length
     # redispatches, each one blind to the cause and each one having to finish
-    # inside the same one-hour token lifetime that just ran out. This does not
-    # keep the token alive (that is #974 Part B); it makes the run stop at the
-    # real cause and say so.
+    # inside the same one-hour token lifetime that just ran out.
     #
+    # #1026: after the agent, the pipeline mints a fresh token and pushes the
+    # commits the agent could not push (push-agent-commits.sh), then opens or
+    # updates the draft PR with it. So on an auth error the agent keeps working
+    # and committing locally and stops pushing; a run that finishes after the
+    # expiry is a success.
+    #
+    # Only a task that cannot be finished without gh or a push still stops.
     # Stopping cleanly is not enough on its own: a run that ends without an
     # error reads as a success everywhere downstream, so the gate would look up
     # the half-finished draft PR and feed it to review and auto-merge. Hence the
@@ -232,15 +237,17 @@ EOF
     printf '\n'
     printf 'If git push or gh fails with an authentication error (HTTP 401,\n'
     printf '"Bad credentials", "could not read Username"), the pipeline token has\n'
-    printf 'expired. Stop working: do NOT look for other credentials (no reading of\n'
+    printf 'expired. Then do NOT look for other credentials (no reading of\n'
     # shellcheck disable=SC2088  # prose for the agent, not a path to expand:
     # the literal "~/.git-credentials" is what it must not go reading.
-    printf '~/.git-credentials, ~/.config/gh, or the environment for tokens).\n'
-    printf 'Commits you already pushed are kept; anything committed only in this\n'
-    printf 'workspace is discarded with the runner.\n'
+    printf '~/.git-credentials, ~/.config/gh, or the environment for tokens), and\n'
+    printf 'make no further git push or gh calls. Instead,\n'
+    printf 'keep working and commit each finished task locally.\n'
+    printf 'After you finish, the pipeline pushes your commits with a fresh token\n'
+    printf 'and opens or updates the draft PR.\n'
     printf '\n'
-    printf 'When that happens, end the run with a closing message whose FIRST line\n'
-    printf 'is exactly:\n'
+    printf 'Only if the task cannot be finished without gh or a push, end the run\n'
+    printf 'with a closing message whose FIRST line is exactly:\n'
     printf '\n'
     printf 'PIPELINE-TOKEN-EXPIRED\n'
     printf '\n'
