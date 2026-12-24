@@ -83,10 +83,14 @@ for name in sorted(set(wi) - set(si)):
 for name in sorted(set(si) - set(wi)):
     problems.append(f"claude-implement.yml: input '{name}' not in agent-implement.yml")
 for name in sorted(set(wi) & set(si)):
-    for key in ("type", "required"):
-        if wi[name].get(key) != si[name].get(key):
-            problems.append(f"claude-implement.yml: input '{name}' {key} differs: "
-                            f"{si[name].get(key)!r} vs agent-implement.yml's {wi[name].get(key)!r}")
+    if wi[name].get("type") != si[name].get("type"):
+        problems.append(f"claude-implement.yml: input '{name}' type differs: "
+                        f"{si[name].get('type')!r} vs agent-implement.yml's {wi[name].get('type')!r}")
+    # An omitted `required:` means `required: false` in GitHub Actions, as for secrets below.
+    if bool(si[name].get("required")) != bool(wi[name].get("required")):
+        problems.append(f"claude-implement.yml: input '{name}' required differs: "
+                        f"{bool(si[name].get('required'))!r} vs "
+                        f"agent-implement.yml's {bool(wi[name].get('required'))!r}")
     want = FROZEN.get(name, wi[name].get("default"))
     if si[name].get("default") != want:
         problems.append(f"claude-implement.yml: input '{name}' default is "
@@ -177,6 +181,9 @@ elif kind == "drop-shim-secret":
     drop("claude-implement.yml", block("claude-implement.yml", shim, "secrets"), "secret", "NTFY_URL")
 elif kind == "add-shim-secret":
     block("claude-implement.yml", shim, "secrets")["SHIM_ONLY_SECRET"] = {"required": False}
+elif kind == "explicit-required-false":
+    # A semantic no-op: an omitted `required:` already means false.
+    entry("claude-implement.yml", shim, "inputs", "review-model")["required"] = False
 elif kind == "change-secret-required":
     entry("claude-implement.yml", shim, "secrets", "OPENROUTER_API_KEY")["required"] = True
 else:
@@ -239,5 +246,16 @@ for spec in \
     fail "flags $kind" "want: $want"$'\n'"got: ${got:-<clean>}"
   fi
 done
+
+printf '\n── #379 guard ignores a semantic no-op ──\n'
+if ! mutate explicit-required-false 2>"$T/err"; then
+  fail "ignores explicit required: false" "the mutation could not be applied: $(cat "$T/err")"
+elif ! got="$(check "$T/wf.yml" "$T/shim.yml" 2>"$T/err")"; then
+  fail "ignores explicit required: false" "the checker failed on the mutated copy: $(cat "$T/err")"
+elif [[ "$got" == "$out" ]]; then
+  pass "ignores explicit required: false"
+else
+  fail "ignores explicit required: false" "the report changed: ${got:-<clean>}"
+fi
 
 summary
