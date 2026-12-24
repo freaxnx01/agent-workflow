@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
   from that plan, even when its description mentions another plan file (#1056).
+- **self-fix:** a self-fix no longer reverts planned work to satisfy a review
+  note. The fix agent and the re-review now get the plan's tasks and acceptance
+  criteria, and a fix that removes all changes to a file named by a plan task is
+  not pushed: the PR stays a draft and a comment names the task (#1064). GitHub
+  only; on Azure DevOps the new prompt rules apply without the check.
 - **labels:** `ensure-issue-labels.sh` no longer reports every failed label
   create as `present:`. It reads the label list once to tell "already exists"
   from a real failure, prints `failed: <name>: <reason>`, and exits 64 under
