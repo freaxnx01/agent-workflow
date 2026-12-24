@@ -1093,6 +1093,15 @@ sentence rather than needing the comment that used to explain it.
   and output **keys** v1-spelled — that is its purpose — and only moves its
   values to the renamed downstream outputs.
 
+> **Amended 2026-12-24 (#379):** the shim now forwards every
+> `agent-implement.yml` input and secret, so it also declares the newer
+> inputs, including the v2-spelled `ai-review-ai-merge` and
+> `ai-review-human-merge`. A
+> `workflow_call` caller that passes an input the shim does not declare fails
+> hard, and current docs tell consumers to pass them. Its output keys stay
+> v1-spelled. The removal horizon moves from v2 to v3, together with the
+> `.claude-auto-merge-blocklist` rename (`docs/FACTORY-MAP.md`).
+
 ---
 
 ## ADR-010 — Milestone selection in `/new`; roadmap/parked carry no milestone (2026-09-09)
