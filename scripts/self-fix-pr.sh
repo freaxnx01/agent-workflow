@@ -254,7 +254,7 @@ hold_fix() {
       # shellcheck disable=SC2016
       printf -- '- Task %s: `%s`\n' "$task" "$path"
     done < "$lost"
-    printf '\nThe branch still has the complete work. Decide on the review%s concerns by hand, or correct the plan in the issue if this work is no longer wanted.\n' "'s"
+    printf '\n%s\n' "The branch still has the complete work. Decide on the review's concerns by hand, or correct the plan in the issue if this work is no longer wanted."
   } > "$body"
   if ! gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$body" >/dev/null 2>&1; then
     printf '::warning::self-fix-pr: could not comment on PR #%s about the held fix\n' "$PR_NUMBER"
