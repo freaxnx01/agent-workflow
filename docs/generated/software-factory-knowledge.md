@@ -741,7 +741,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@7d11839)
+# FILE: agent-workflow/docs/DECISIONS.md (@a9acc4a)
 
 # Architecture Decisions
 
@@ -3136,6 +3136,13 @@ converter the host does not have.
 + Mixed boards work: old HTML items and new Markdown items coexist.
 + #651's plan-file lookup is the fallback for HTML items.
 + No elision below 1,000,000 characters; above that the run stops.
+
+**Amendment (2026-12-23, #1056).** "A pointer still wins" is reversed: when the
+body has an inline `## Implementation Plan`, `classify_issue` sizes from it and
+does not look for a pointer. `azdo_plan_pointer` takes the first plan path
+anywhere in the description, so an item that merely mentioned an older plan was
+sized from that one. The pointer now applies only to a body without an inline
+plan, which is the HTML item of ADR-017.
 
 **Source:** `docs/superpowers/specs/2026-11-23-azdo-markdown-work-items-design.md`
 
