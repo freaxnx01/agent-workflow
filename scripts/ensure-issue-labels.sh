@@ -70,16 +70,41 @@
 #                /enrich and this script cannot drift (#694)
 #
 # Idempotent: existing labels are preserved unchanged (`gh label create` errors
-# when the label exists; we ignore that error rather than passing `--force`, so
-# consumers who customized colors aren't overridden).
+# when the label exists; we never pass `--force`, so consumers who customized
+# colors aren't overridden).
+#
+# One line per label, in three flavours:
+#   created: <name>           the create call succeeded
+#   present: <name>           the create failed and the label is there already
+#   failed: <name>: <reason>  the create failed and the label is NOT there
+#
+# Which of the last two a failed create gets is decided by ONE forge_label_names
+# read after all the creates, never by matching `gh`'s error text — that text is
+# not an API, and a wording change would read every existing label as failed
+# (#383). If that read itself fails, every failed create counts as `failed:`:
+# "could not tell" is reported as the expensive outcome, not the benign one.
+# So `present:` and `failed:` lines come after all the `created:` ones, rather
+# than inline in registry order.
 #
 # Required environment variables:
 #   REPO      owner/repo (e.g. $GITHUB_REPOSITORY).
 #   GH_TOKEN  (or ambient `gh auth`).
 #
+# Optional environment variables:
+#   ENSURE_LABELS_STRICT  set to 1 to exit 64 when any label is `failed:`.
+#                         scripts/autopilot.sh sets it, so a repo whose labels
+#                         cannot be created is skipped before a paid enrich
+#                         session. The implement-job step
+#                         (agent-implement.yml "Ensure issue labels exist") and
+#                         onboard-consumer.sh leave it unset and keep exiting 0:
+#                         `pipeline-ref` defaults to main, so a tag-pinned
+#                         consumer can run this script under older workflow
+#                         YAML that has no continue-on-error for it.
+#
 # Exit codes:
-#   0   all required labels are present (created or pre-existing)
+#   0   done; without ENSURE_LABELS_STRICT=1 also when a label is `failed:`
 #   2   REPO unset
+#   64  ENSURE_LABELS_STRICT=1 and at least one label is `failed:` (#383)
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -101,13 +126,38 @@ if [[ -z "${REPO:-}" ]]; then
   exit 2
 fi
 
+# Names whose create call failed, and the first stderr line of each. A failed
+# create is not yet a verdict: "already exists" fails too. report_failed_creates
+# settles each one by reading the label list once (#383).
+FAILED_NAMES=()
+declare -A FAILED_REASON=()
+MISSING=0
+
 create() {
-  local name="$1" color="$2" desc="$3"
-  if forge_label_ensure "$name" "$color" "$desc" >/dev/null 2>&1; then
+  local name="$1" color="$2" desc="$3" err
+  if err="$(forge_label_ensure "$name" "$color" "$desc" 2>&1 >/dev/null)"; then
     printf 'created: %s\n' "$name"
-  else
-    printf 'present: %s\n' "$name"
+    return 0
   fi
+  FAILED_NAMES+=("$name")
+  FAILED_REASON["$name"]="${err%%$'\n'*}"
+}
+
+report_failed_creates() {
+  (( ${#FAILED_NAMES[@]} > 0 )) || return 0
+  local names suffix="" name
+  if ! names="$(forge_label_names 2>/dev/null)"; then
+    names=""
+    suffix=" (label list unreadable)"
+  fi
+  for name in "${FAILED_NAMES[@]}"; do
+    if [[ -z "$suffix" ]] && grep -qxF -- "$name" <<<"$names"; then
+      printf 'present: %s\n' "$name"
+    else
+      printf 'failed: %s: %s%s\n' "$name" "${FAILED_REASON[$name]:-unknown error}" "$suffix"
+      MISSING=$((MISSING + 1))
+    fi
+  done
 }
 
 create ai-implement 1D76DB 'Trigger the agent-workflow to implement this issue'
@@ -164,3 +214,8 @@ create needs-human D93F0B 'Autopilot could not decide this unattended — a huma
 for size in s m l; do
   create "size:$size" "$(size_label_color "$size")" "$(size_label_desc "$size")"
 done
+
+report_failed_creates
+if (( MISSING > 0 )) && [[ "${ENSURE_LABELS_STRICT:-}" == "1" ]]; then
+  exit 64
+fi
