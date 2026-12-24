@@ -51,15 +51,30 @@
 #                     commit: the caller owns both. Used by the Azure DevOps
 #                     pipeline path, where the agent commits inside the user
 #                     boundary (#591) and WORK_DIR is clean by construction.
+#   ISSUE_BODY_FILE   The body of the issue the PR closes, carrying the
+#                     Implementation Plan. Filled by fetch-pr-plan.sh after the
+#                     clone; set directly by Layer-1 tests. Without it the plan
+#                     guard below is off and the prompt says no plan was read.
+#   PR_BASE_REF       The PR's base branch. Filled alongside ISSUE_BODY_FILE;
+#                     the guard measures the PR's own changes against
+#                     `git merge-base origin/$PR_BASE_REF HEAD`.
+#   SELF_FIX_SCOPE_FILE
+#                     File that receives the plan tasks and acceptance criteria
+#                     as Markdown (empty when no plan is known).
+#                     self-fix-loop.sh hands the same file to the re-review as
+#                     PLAN_SCOPE_FILE (#1064).
 #
 # Exit codes:
 #   0  fix committed (and pushed, unless SKIP_PUSH=1)
 #   1  checkout / agent / commit / push failure, or agent made no changes
 #   2  required env or args missing, or AGENT invalid
+#   3  the fix would drop plan work — nothing pushed, the PR is commented on
 set -euo pipefail
 IFS=$'\n\t'
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/plan-scope.sh
+source "$SCRIPT_DIR/lib/plan-scope.sh"
 
 require_env() {
   if [[ -z "${!1:-}" ]]; then
@@ -110,11 +125,19 @@ if [[ -z "${WORK_DIR:-}" ]]; then
   WORK_DIR_SUPPLIED=0
   WORK_DIR="$(mktemp -d)"
 fi
-PROMPT_FILE="$(mktemp)"
 
-if [[ "$WORK_DIR_SUPPLIED" == "0" ]]; then
-  trap 'rm -rf "$WORK_DIR"' EXIT
-fi
+# One scratch directory for everything this script writes, outside WORK_DIR so
+# it never lands in the fix commit. A caller-supplied WORK_DIR is still never
+# deleted -- Layer-1 tests assert against it after the script returns.
+TMP_ROOT="$(mktemp -d)"
+cleanup() {
+  rm -rf "$TMP_ROOT"
+  [[ "$WORK_DIR_SUPPLIED" == "0" ]] && rm -rf "$WORK_DIR"
+  return 0
+}
+trap cleanup EXIT
+
+PROMPT_FILE="$TMP_ROOT/prompt.md"
 
 if [[ "${SKIP_CLONE:-0}" != "1" ]]; then
   gh repo clone "$REPO" "$WORK_DIR" -- --quiet
@@ -125,17 +148,54 @@ if [[ "${SKIP_CLONE:-0}" != "1" ]]; then
   # remote URL instead. Never log it (no set -x, no echoing the URL).
   : "${GH_TOKEN:?GH_TOKEN must be set to push (or GITHUB_TOKEN via gh env)}"
   ( cd "$WORK_DIR" && git remote set-url origin "https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git" )
+
+  # The review flow knows the PR, never the issue, so the plan is derived from
+  # the PR (#1064). Not having one is not fatal: the fix still runs, with the
+  # guard below off.
+  if REPO="$REPO" PR_NUMBER="$PR_NUMBER" PLAN_DIR="$TMP_ROOT/plan" \
+       bash "$SCRIPT_DIR/fetch-pr-plan.sh"; then
+    ISSUE_BODY_FILE="$TMP_ROOT/plan/issue-body.md"
+    PR_BASE_REF="$(cat "$TMP_ROOT/plan/base-ref")"
+  else
+    printf '::warning::self-fix-pr: could not read the plan; the plan guard is off for this fix\n'
+  fi
+fi
+
+# --- the plan work the fix must not revert (#1064) ------------------------
+
+SCOPE_FILE="$TMP_ROOT/plan-scope.md"
+: > "$SCOPE_FILE"
+if [[ -n "${ISSUE_BODY_FILE:-}" && -r "${ISSUE_BODY_FILE:-}" ]]; then
+  plan_scope_markdown "$ISSUE_BODY_FILE" > "$SCOPE_FILE"
+fi
+# The loop forwards this to the re-review, which must see exactly what the fix
+# agent saw -- and nothing at all when no plan was read.
+if [[ -n "${SELF_FIX_SCOPE_FILE:-}" ]]; then
+  cat "$SCOPE_FILE" > "$SELF_FIX_SCOPE_FILE"
+fi
+
+PROMPT_SCOPE_FILE="$SCOPE_FILE"
+if [[ ! -s "$SCOPE_FILE" ]]; then
+  PROMPT_SCOPE_FILE="$TMP_ROOT/plan-scope-missing.md"
+  printf '(No plan could be read for this pull request.)\n' > "$PROMPT_SCOPE_FILE"
 fi
 
 concerns_md="$(jq -r '.concerns[] | "- **\(.severity)**: \(.message)"' "$CONCERNS_FILE" 2>/dev/null || true)"
 [[ -z "$concerns_md" ]] && concerns_md="(no concerns listed)"
 
-awk -v repo="$REPO" -v pr="$PR_NUMBER" -v ref="$HEAD_REF" -v concerns="$concerns_md" '
+# The plan is spliced from a file, not passed with -v: awk expands escape
+# sequences in a -v value, so a criterion naming a path such as `a\nb` would
+# reach the agent as two lines (review-pr.sh splices {{DIFF}} the same way).
+awk -v repo="$REPO" -v pr="$PR_NUMBER" -v ref="$HEAD_REF" -v concerns="$concerns_md" \
+    -v scope_path="$PROMPT_SCOPE_FILE" '
   {
     gsub(/\{\{REPO\}\}/, repo)
     gsub(/\{\{PR_NUMBER\}\}/, pr)
     gsub(/\{\{HEAD_REF\}\}/, ref)
-    if (index($0, "{{CONCERNS}}")) {
+    if (index($0, "{{PLAN_SCOPE}}")) {
+      while ((getline line < scope_path) > 0) print line
+      close(scope_path)
+    } else if (index($0, "{{CONCERNS}}")) {
       print concerns
     } else {
       print
@@ -156,6 +216,52 @@ fi
 # skips them, and swept again after it, so they are neither "changes" nor part
 # of the fix commit.
 bash "$SCRIPT_DIR/exclude-sandbox-placeholders.sh" "$WORK_DIR"
+
+# --- plan guard: the PR's own changed files, before the fix (#1064) -------
+
+# Measured against the merge base, not the base branch tip: a base branch that
+# moved on after the PR opened would otherwise put other people's files into
+# the list, and dropping one of those would read as work this fix removed.
+changed_files() {
+  ( cd "$WORK_DIR" && git -c core.quotePath=false diff --name-only --no-renames "$MERGE_BASE" HEAD )
+}
+
+PLAN_GUARD=0
+MERGE_BASE=''
+BEFORE_FILES="$TMP_ROOT/files-before.txt"
+if [[ -n "${ISSUE_BODY_FILE:-}" && -r "${ISSUE_BODY_FILE:-}" ]]; then
+  if MERGE_BASE="$( cd "$WORK_DIR" && git merge-base "origin/${PR_BASE_REF:-}" HEAD 2>/dev/null )" \
+     && [[ -n "$MERGE_BASE" ]]; then
+    changed_files > "$BEFORE_FILES"
+    PLAN_GUARD=1
+  else
+    printf '::warning::self-fix-pr: no merge base against origin/%s; the plan guard is off for this fix\n' \
+      "${PR_BASE_REF:-<unset>}"
+  fi
+fi
+
+# A fix that removes every change to a planned file is dropped whole, good
+# parts included: restoring single files would pair a restored file with code
+# the agent changed around it, and nobody would have looked at that (#1064).
+hold_fix() {
+  local lost="$1" body="$TMP_ROOT/plan-loss-comment.md" tasks task path
+  tasks="$(awk -F'\t' '!seen[$1]++ { printf "%sTask %s", (n++ ? ", " : ""), $1 } END { print "" }' "$lost")"
+  {
+    printf 'Self-fix held: iteration %s would have removed work the plan requires, so the fix was not pushed.\n\n' \
+      "$ITERATION"
+    while IFS=$'\t' read -r task path; do
+      # Backticks below are a Markdown code span, not a command substitution.
+      # shellcheck disable=SC2016
+      printf -- '- Task %s: `%s`\n' "$task" "$path"
+    done < "$lost"
+    printf '\nThe branch still has the complete work. Decide on the review%s concerns by hand, or correct the plan in the issue if this work is no longer wanted.\n' "'s"
+  } > "$body"
+  if ! gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$body" >/dev/null 2>&1; then
+    printf '::warning::self-fix-pr: could not comment on PR #%s about the held fix\n' "$PR_NUMBER"
+  fi
+  printf '::error::self-fix-pr: fix not pushed, it removes all changes to files of plan %s\n' "$tasks"
+  exit 3
+}
 
 if ! ( cd "$WORK_DIR" && "$FIX_AGENT_CMD" "$PROMPT_FILE" ); then
   printf 'error: fix agent invocation failed\n' >&2
@@ -178,6 +284,23 @@ if [[ "${SKIP_COMMIT:-0}" != "1" ]]; then
   FIX_GIT_NAME="${FIX_GIT_NAME:-github-actions[bot]}"
   FIX_GIT_EMAIL="${FIX_GIT_EMAIL:-github-actions[bot]@users.noreply.github.com}"
   ( cd "$WORK_DIR" && git add -A && git -c user.name="$FIX_GIT_NAME" -c user.email="$FIX_GIT_EMAIL" commit --quiet -m "address self-review (iteration $ITERATION)" )
+fi
+
+# --- plan guard: what the fix took away (#1064) ---------------------------
+
+if (( PLAN_GUARD == 1 )); then
+  AFTER_FILES="$TMP_ROOT/files-after.txt"
+  LOST_FILES="$TMP_ROOT/plan-loss.tsv"
+  changed_files > "$AFTER_FILES"
+  if ! ISSUE_BODY_FILE="$ISSUE_BODY_FILE" \
+       BEFORE_FILES_FILE="$BEFORE_FILES" AFTER_FILES_FILE="$AFTER_FILES" \
+       bash "$SCRIPT_DIR/check-plan-loss.sh" > "$LOST_FILES"; then
+    printf 'error: could not check the fix against the plan -- not pushing\n' >&2
+    exit 1
+  fi
+  if [[ -s "$LOST_FILES" ]]; then
+    hold_fix "$LOST_FILES"
+  fi
 fi
 
 if [[ "${SKIP_PUSH:-0}" != "1" ]]; then

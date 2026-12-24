@@ -35,6 +35,9 @@ fail() {
 assert_eq() {
   if [[ "$3" == "$2" ]]; then pass "$1"; else fail "$1" "expected: $2 | actual: $3"; fi
 }
+assert_ne() {
+  if [[ "$3" != "$2" ]]; then pass "$1"; else fail "$1" "expected anything but: $2"; fi
+}
 assert_contains() {
   if [[ "$3" == *"$2"* ]]; then pass "$1"; else fail "$1" "missing: $2 | in: $3"; fi
 }
@@ -140,6 +143,251 @@ assert_contains "scope keeps a criterion verbatim" \
   '- [ ] The prompt names R&D paths such as `a\nb` and {{DIFF}} literally.' "$scope"
 assert_not_contains "scope stops before the spec section" 'docs/spec.md' "$scope"
 assert_eq "no plan and no criteria renders nothing" "" "$(plan_scope_markdown "$T/plain.md")"
+
+# ---------------------------------------------------------------------------
+section "fetch-pr-plan.sh — the plan behind a PR (gh mocked)"
+
+FETCH_PLAN="$ROOT/scripts/fetch-pr-plan.sh"
+MOCKS="$ROOT/tests/mocks"
+
+cat > "$T/pr.json" <<'EOF'
+{
+  "number": 99,
+  "state": "OPEN",
+  "isDraft": true,
+  "isCrossRepository": false,
+  "headRefOid": "1111111111111111111111111111111111111111",
+  "headRefName": "fix-branch",
+  "author": { "login": "app/github-actions" },
+  "body": "Closes #1020",
+  "closingIssuesReferences": [
+    { "number": 1020, "repository": { "name": "r", "owner": { "login": "o" } } }
+  ]
+}
+EOF
+cat > "$T/pr-two-issues.json" <<'EOF'
+{
+  "number": 99,
+  "state": "OPEN",
+  "isDraft": true,
+  "isCrossRepository": false,
+  "headRefOid": "1111111111111111111111111111111111111111",
+  "headRefName": "fix-branch",
+  "author": { "login": "app/github-actions" },
+  "body": "Closes #1020 and closes #1021",
+  "closingIssuesReferences": [
+    { "number": 1020, "repository": { "name": "r", "owner": { "login": "o" } } },
+    { "number": 1021, "repository": { "name": "r", "owner": { "login": "o" } } }
+  ]
+}
+EOF
+printf 'main\n' > "$T/base-ref.txt"
+
+# First match in argv wins, so the PR lookup (which carries
+# closingIssuesReferences) is listed before the narrower baseRefName call.
+write_plan_map() {
+  { printf 'closingIssuesReferences\t%s\n' "$1"
+    printf 'issue view 1020\t%s\n' "$BODY"
+    printf 'baseRefName\t%s\n' "$T/base-ref.txt"
+  } > "$T/plan.map"
+}
+
+# fetch_plan <plan-dir> [extra env assignments...] → RC, OUT
+fetch_plan() {
+  local dir="$1"; shift
+  RC=0
+  OUT="$(env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$T/gh.log" GH_MOCK_STDOUT_MAP="$T/plan.map" \
+    REPO=o/r PR_NUMBER=99 PLAN_DIR="$dir" "$@" \
+    bash "$FETCH_PLAN" 2>&1)" || RC=$?
+}
+
+write_plan_map "$T/pr.json"
+fetch_plan "$T/plan-ok"
+assert_eq "a pipeline draft PR yields its issue's plan" "0" "$RC"
+assert_eq "the issue body is written verbatim" "$(cat "$BODY")" "$(cat "$T/plan-ok/issue-body.md" 2>/dev/null || true)"
+assert_eq "the PR's base branch is written" "main" "$(cat "$T/plan-ok/base-ref" 2>/dev/null || true)"
+
+: > "$T/step-output.txt"
+fetch_plan "$T/plan-go" GITHUB_OUTPUT="$T/step-output.txt"
+assert_eq "the lookup leaks nothing into the calling step's outputs" "" "$(cat "$T/step-output.txt")"
+
+write_plan_map "$T/pr-two-issues.json"
+fetch_plan "$T/plan-two"
+assert_eq "a PR closing two issues has no single plan" "1" "$RC"
+
+write_plan_map "$T/pr.json"
+printf 'issue view 1020\n' > "$T/plan-fail.map"
+fetch_plan "$T/plan-fail" GH_MOCK_FAIL_MAP="$T/plan-fail.map"
+assert_eq "an unreadable issue body is not available" "1" "$RC"
+
+rc=0
+env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$T/gh.log" REPO=o/r PLAN_DIR="$T/plan-env" \
+  bash "$FETCH_PLAN" >/dev/null 2>&1 || rc=$?
+assert_eq "a missing PR_NUMBER exits 2" "2" "$rc"
+
+# ---------------------------------------------------------------------------
+section "self-fix-pr.sh — a fix that drops plan work is not pushed"
+
+SELF_FIX_PR="$ROOT/scripts/self-fix-pr.sh"
+CONCERNS="$T/concerns.json"
+printf '%s' '{"verdict":"request_changes","summary":"x","concerns":[{"severity":"low","message":"mixed scope: the #1024 leftovers belong in their own PR"}]}' \
+  > "$CONCERNS"
+
+PLAN_FILES=(scripts/exclude.sh tests/run-exclude-tests.sh tests/run-scrub-tests.sh scripts/probe.sh docs/hardening.md)
+
+# A bare "remote" plus a work repo whose fix-branch changes all five plan
+# files and adds one file no task names.
+make_pr_repo() {
+  WORK="$(mktemp -d "$T/work.XXXXXX")"
+  REMOTE="$(mktemp -d "$T/remote.XXXXXX")"
+  git init --bare -q -b main "$REMOTE"
+  git init -q -b main "$WORK"
+  (
+    cd "$WORK"
+    git remote add origin "$REMOTE"
+    for f in "${PLAN_FILES[@]}"; do mkdir -p "$(dirname "$f")"; printf 'base\n' > "$f"; done
+    printf 'base\n' > other.txt
+    git add -A
+    git -c user.email=t@e -c user.name=t commit -q -m init
+    git push -q origin main
+    git checkout -q -b fix-branch
+    for f in "${PLAN_FILES[@]}"; do printf 'fixed\n' >> "$f"; done
+    printf 'notes\n' > notes.txt
+    git add -A
+    git -c user.email=t@e -c user.name=t commit -q -m 'the PR'
+    git push -q origin fix-branch
+  )
+}
+
+write_agent() {
+  local path="$T/$1"; shift
+  { printf '#!/usr/bin/env bash\nset -euo pipefail\n'; printf '%s\n' "$@"; } > "$path"
+  chmod +x "$path"
+}
+
+write_agent agent-revert-task3 \
+  'git checkout origin/main -- tests/run-scrub-tests.sh scripts/probe.sh docs/hardening.md' \
+  "printf 'more\\n' >> scripts/exclude.sh"
+write_agent agent-revert-probe \
+  'git checkout origin/main -- scripts/probe.sh' \
+  "printf 'more\\n' >> scripts/exclude.sh"
+write_agent agent-edit-probe "printf 'more\\n' >> scripts/probe.sh"
+write_agent agent-delete-unplanned 'git rm -q notes.txt'
+write_agent agent-capture-prompt \
+  "cp \"\$1\" '$T/prompt.txt'" \
+  "printf 'more\\n' >> scripts/exclude.sh"
+
+# run_fix <agent> [extra env assignments...] → RC, OUT, $T/sha.txt, $T/scope.txt,
+# $T/gh-body.log. A later assignment of the same name wins, so a case can turn
+# ISSUE_BODY_FILE off with `ISSUE_BODY_FILE=`.
+run_fix() {
+  local agent="$T/$1"; shift
+  : > "$T/sha.txt"; : > "$T/scope.txt"; : > "$T/gh.log"; : > "$T/gh-body.log"
+  rm -f "$T/prompt.txt"
+  RC=0
+  OUT="$(env PATH="$MOCKS:$PATH" GH_MOCK_LOG="$T/gh.log" GH_MOCK_BODY_LOG="$T/gh-body.log" \
+    WORK_DIR="$WORK" SKIP_CLONE=1 REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
+    ISSUE_BODY_FILE="$BODY" PR_BASE_REF=main \
+    SELF_FIX_SHA_FILE="$T/sha.txt" SELF_FIX_SCOPE_FILE="$T/scope.txt" \
+    FIX_AGENT_CMD="$agent" "$@" \
+    bash "$SELF_FIX_PR" 99 "$CONCERNS" 2>&1)" || RC=$?
+}
+
+remote_head() { git -C "$REMOTE" rev-parse fix-branch; }
+
+make_pr_repo
+before="$(remote_head)"
+run_fix agent-revert-task3
+comment="$(cat "$T/gh-body.log")"
+assert_eq "reverting a plan task exits 3" "3" "$RC"
+assert_eq "the branch on the remote did not move" "$before" "$(remote_head)"
+assert_eq "no pushed SHA is reported" "" "$(cat "$T/sha.txt")"
+assert_contains "the run is annotated as an error" '::error::self-fix-pr: fix not pushed' "$OUT"
+assert_contains "the error names the task" 'Task 3' "$OUT"
+assert_contains "the comment names the task" 'Task 3' "$comment"
+assert_contains "the comment names the scrub test" 'tests/run-scrub-tests.sh' "$comment"
+assert_contains "the comment names the probe" 'scripts/probe.sh' "$comment"
+assert_contains "the comment names the hardening doc" 'docs/hardening.md' "$comment"
+assert_not_contains "the comment does not name the task that survived" 'Task 1' "$comment"
+
+make_pr_repo
+run_fix agent-revert-probe
+comment="$(cat "$T/gh-body.log")"
+assert_eq "reverting one planned file also exits 3" "3" "$RC"
+assert_contains "the comment names the reverted file" 'scripts/probe.sh' "$comment"
+assert_not_contains "the comment stays to what was lost" 'docs/hardening.md' "$comment"
+
+make_pr_repo
+before="$(remote_head)"
+run_fix agent-edit-probe
+assert_eq "editing a planned file further is a normal fix" "0" "$RC"
+assert_ne "a normal fix reaches the remote" "$before" "$(remote_head)"
+
+make_pr_repo
+before="$(remote_head)"
+run_fix agent-delete-unplanned
+assert_eq "deleting an unplanned file the PR added is allowed" "0" "$RC"
+assert_ne "deleting an unplanned file reaches the remote" "$before" "$(remote_head)"
+
+make_pr_repo
+before="$(remote_head)"
+printf 'pr comment\n' > "$T/comment-fail.map"
+run_fix agent-revert-task3 GH_MOCK_FAIL_MAP="$T/comment-fail.map"
+assert_eq "a comment that cannot be posted still holds the fix" "3" "$RC"
+assert_eq "and the branch still did not move" "$before" "$(remote_head)"
+assert_contains "the failed comment is annotated" '::warning::' "$OUT"
+
+make_pr_repo
+before="$(remote_head)"
+run_fix agent-revert-task3 ISSUE_BODY_FILE=
+assert_eq "without a plan the fix goes ahead" "0" "$RC"
+assert_ne "without a plan the fix reaches the remote" "$before" "$(remote_head)"
+
+make_pr_repo
+run_fix agent-revert-task3 PR_BASE_REF=no-such-branch
+assert_eq "an unresolvable base branch does not block the fix" "0" "$RC"
+assert_contains "an unresolvable base branch is annotated" '::warning::' "$OUT"
+assert_contains "and says the guard is off" 'plan guard is off' "$OUT"
+
+make_pr_repo
+(
+  cd "$WORK"
+  git checkout -q main
+  printf 'moved\n' >> other.txt
+  git add -A
+  git -c user.email=t@e -c user.name=t commit -q -m 'base moved on'
+  git push -q origin main
+  git checkout -q fix-branch
+  git fetch -q origin
+)
+run_fix agent-edit-probe
+assert_eq "a base branch that moved on does not fire the guard" "0" "$RC"
+
+# ---------------------------------------------------------------------------
+section "self-fix prompt — the plan the fix agent must not revert"
+
+make_pr_repo
+run_fix agent-capture-prompt
+prompt="$(cat "$T/prompt.txt")"
+assert_contains "fix prompt lists the plan tasks" '- Task 3: Review leftovers' "$prompt"
+# Markdown needles: the backticks are code spans, the backslash is the
+# criterion's own text.
+# shellcheck disable=SC2016
+assert_contains "fix prompt keeps a criterion verbatim" 'R&D paths such as `a\nb` and {{DIFF}} literally' "$prompt"
+assert_contains "fix prompt: plan work is in scope" 'in scope by definition' "$prompt"
+assert_contains "fix prompt: no revert for a note" 'Never revert or delete it to satisfy a concern' "$prompt"
+assert_contains "fix prompt: low severity" 'never justifies deleting or reverting' "$prompt"
+assert_not_contains "no placeholder is left" '{{PLAN_SCOPE}}' "$prompt"
+assert_eq "the scope file carries the same list" \
+  "$(plan_scope_markdown "$BODY")" "$(cat "$T/scope.txt")"
+
+make_pr_repo
+run_fix agent-capture-prompt ISSUE_BODY_FILE=
+prompt="$(cat "$T/prompt.txt")"
+assert_contains "without a plan the prompt says so" \
+  '(No plan could be read for this pull request.)' "$prompt"
+assert_not_contains "and leaves no placeholder" '{{PLAN_SCOPE}}' "$prompt"
+assert_eq "and the scope file stays empty" "" "$(cat "$T/scope.txt")"
 
 printf '\npassed: %d   failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
