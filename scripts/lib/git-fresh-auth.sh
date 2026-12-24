@@ -30,8 +30,8 @@
 #     Env read: GITHUB_SERVER_URL (default https://github.com), GIT_CONFIG_COUNT.
 #     Stdout: one `::add-mask::<base64 header value>` line, never the token.
 #     Must not be called inside $(...): the exports would die with the subshell.
-#     lib/post-agent-git.sh calls it in a subshell and copies the three pairs
-#     onto one `env -i` command line, so only that git process gets them.
+#     lib/post-agent-git.sh calls it inside the subshell that emptied its
+#     environment and then execs git, so only that git process gets them.
 #
 # Exit codes: 0 always.
 

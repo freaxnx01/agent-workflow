@@ -5855,9 +5855,10 @@ assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secre
 
 # self-fix pushes; it must not be handed the ambient token.
 # #1026: verify_pr's GH_TOKEN now starts with the post-agent mint and falls
-# back to app_token, so it is counted by either first token.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -cE 'GH_TOKEN: ..\{ steps\.(app_token|post_agent_token)' || true)" "17" \
-  "7 implement (incl. the Agent SDK run, #752) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge (#482, #535, #752, #1554)"
+# back to app_token, so it is counted by either first token. Its pre-#1026
+# fallback (verify_pr_fallback) is one more implement reader.
+assert_equals "$(printf '%s' "$wf430_exec" | grep -cE 'GH_TOKEN: ..\{ steps\.(app_token|post_agent_token)' || true)" "18" \
+  "8 implement (incl. the Agent SDK run, #752, and the #1026 fallback verify) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge (#482, #535, #752, #1554)"
 
 section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
 aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"

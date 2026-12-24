@@ -238,10 +238,25 @@ else:
                         f"'{impl_steps[last_agent_at].get('name')}' (#1026)")
     if post_at is not None and restore_at > post_at:
         problems.append("implement: post_agent_scripts restores after the post_agent_token mint (#1026)")
+    # The one exception is the pre-#1026 fallback verify, and only while it
+    # runs exactly when the restore did not vouch for the snapshot and did not
+    # detect tampering either; it must never see the fresh token (the reader
+    # check above).
+    FALLBACK_IF = ("steps.post_agent_scripts.outputs.mode != 'trusted'",
+                   "steps.post_agent_scripts.outputs.mode != 'tampered'")
     for s in impl_steps[restore_at:]:
-        if ".claude-pipeline/scripts" in text(s):
-            problems.append(f"implement: '{s.get('name')}' runs the checkout's "
-                            ".claude-pipeline/scripts after the restore (#1026)")
+        if ".claude-pipeline/scripts" not in text(s):
+            continue
+        if s.get("id") == "verify_pr_fallback" and all(c in str(s.get("if")) for c in FALLBACK_IF):
+            continue
+        problems.append(f"implement: '{s.get('name')}' runs the checkout's "
+                        ".claude-pipeline/scripts after the restore (#1026)")
+    # The fresh token and the hardened steps run only on a vouched-for restore.
+    for sid in ("post_agent_token", "push_commits", "verify_pr"):
+        i = at(sid)
+        if i is not None and "steps.post_agent_scripts.outputs.mode == 'trusted'" not in str(impl_steps[i].get("if")):
+            problems.append(f"implement: '{impl_steps[i].get('name')}' must be gated on "
+                            "post_agent_scripts mode == 'trusted' (#1026)")
 BLANKED = ("BASH_ENV", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")
 for s in impl_steps:
     sid = s.get("id")
@@ -412,6 +427,12 @@ mutate_push_keeps_bash_env() { yaml_edit "$1" 'del step("push_commits")["env"]["
 mutate_restore_keeps_ld_preload() { yaml_edit "$1" 'del step("post_agent_scripts")["env"]["LD_PRELOAD"]'; }
 mutate_mint_keeps_ld_preload() { yaml_edit "$1" 'del step("post_agent_token")["env"]["LD_PRELOAD"]'; }
 mutate_push_fatal() { yaml_edit "$1" 'del step("push_commits")["continue-on-error"]'; }
+mutate_fallback_on_tamper() {
+  yaml_edit "$1" 'step("verify_pr_fallback")["if"] = step("verify_pr_fallback")["if"].replace(" && steps.post_agent_scripts.outputs.mode != \"tampered\"", "").replace(" && steps.post_agent_scripts.outputs.mode != '"'"'tampered'"'"'", "")'
+}
+mutate_mint_ungated() {
+  yaml_edit "$1" 'step("post_agent_token")["if"] = step("post_agent_token")["if"].replace("steps.post_agent_scripts.outputs.mode == '"'"'trusted'"'"'", "true")'
+}
 }
 
 # Each #1026 mutator must be caught for its own reason, not because the
@@ -440,6 +461,8 @@ POST_MINT_MUTATORS=(
   "mutate_restore_keeps_ld_preload|'Restore the post-agent scripts from the snapshot' must blank LD_PRELOAD"
   "mutate_mint_keeps_ld_preload|'Mint a fresh App token for the post-agent steps' must blank LD_PRELOAD"
   "mutate_push_fatal|push_commits must be continue-on-error"
+  "mutate_fallback_on_tamper|'Verify or recover PR (pre-#1026 fallback)' runs the checkout's .claude-pipeline/scripts after the restore"
+  "mutate_mint_ungated|'Mint a fresh App token for the post-agent steps' must be gated on post_agent_scripts mode == 'trusted'"
 )
 for entry in "${POST_MINT_MUTATORS[@]}"; do
   mutator="${entry%%|*}"; want="${entry#*|}"

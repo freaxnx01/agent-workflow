@@ -17,6 +17,9 @@
 #
 # Usage: tests/run-post-agent-hardening-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.
+# SC2031: shellcheck follows lib/post-agent-git.sh (sourced in a subshell by
+# url_of) and then flags every later "$PATH"; this file never changes PATH.
+# shellcheck disable=SC2031
 set -euo pipefail
 IFS=$'\n\t'
 unset GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_SERVER_URL GITHUB_REPOSITORY \
@@ -158,14 +161,18 @@ EOF
   # reads the sandbox's https://trusted.test origin as GitHub, as it reads
   # github.com in production.
   # The hardened scrub drops GH_MOCK_LOG, so the wrapper sets it.
-  printf '#!/bin/sh\nGH_MOCK_LOG=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
-    "$T/gh.log" "$MOCKS/gh" > "$TB/gh"
+  # It also logs the GH_TOKEN each call got, for the C1 fallback cases.
+  # shellcheck disable=SC2016  # $GH_TOKEN and $@ expand in the wrapper, not here
+  printf '#!/bin/sh\nprintf "%%s\\n" "$GH_TOKEN" >> %s\nGH_MOCK_LOG=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
+    "$T/gh-tokens.log" "$T/gh.log" "$MOCKS/gh" > "$TB/gh"
   chmod +x "$TB/git" "$TB/gh"
 }
 
 # A local smart-HTTP server for the http.proxy and credential.helper vectors.
 # Paths under /deny/ always answer 401; a request whose target is an absolute
-# URI is a proxy request and answers 502. Every request is logged with its
+# URI is a proxy request and answers 502. With SERVER_AUTH set, every request
+# whose Authorization is not exactly that answers 401; with SERVER_CERT set
+# (a PEM holding cert and key) the server speaks TLS. Every request is logged with its
 # Authorization and Proxy-Authorization headers. Everything else is served by
 # `git http-backend` from the root given on the command line.
 start_server() {
@@ -183,7 +190,8 @@ class H(http.server.BaseHTTPRequestHandler):
                     f"proxy-auth={self.headers.get('Proxy-Authorization') or ''}\n")
         if self.path.startswith("http://"):
             return self._reply(502)
-        if self.path.startswith("/deny/"):
+        need = os.environ.get("SERVER_AUTH")
+        if self.path.startswith("/deny/") or (need and self.headers.get("Authorization") != need):
             return self._reply(401, [("WWW-Authenticate", 'Basic realm="t"')])
         path, _, query = self.path.partition("?")
         n = int(self.headers.get("Content-Length") or 0)
@@ -212,6 +220,11 @@ class H(http.server.BaseHTTPRequestHandler):
     do_POST = _go
     def log_message(self, *a): pass
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+if os.environ.get("SERVER_CERT"):
+    import ssl
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(os.environ["SERVER_CERT"])
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
 open(portfile, "w").write(str(srv.server_port))
 srv.serve_forever()
 PY
@@ -219,6 +232,7 @@ PY
   SERVER_PID=$!
   for _ in $(seq 50); do [[ -s "$T/port" ]] && break; sleep 0.1; done
   BASE="http://127.0.0.1:$(cat "$T/port")"
+  PORT="$(cat "$T/port")"
 }
 stop_server() {
   kill "$SERVER_PID" 2>/dev/null || true
@@ -375,6 +389,46 @@ out="$(run_push)"
 assert_eq "tag_shadowing_branch: pushed=true" "true" "$(field "$out" pushed)"
 assert_eq "tag_shadowing_branch: the branch tip is pushed" \
   "$(git -C "$WORK" rev-parse refs/heads/ai/issue-7)" "$(remote_tip ai/issue-7)"
+
+section "hardened push authenticates with the fresh token (TLS, local server)"
+# The server answers 401 unless the Authorization header is exactly the fresh
+# token's. The push runs hardened (https:// only) against https://localhost.
+# $TLSBIN/git, the test's runner git, trusts the test CA; nothing else differs.
+fresh_case tlsauth
+git -C "$WORK" checkout -q -b ai/issue-7; commit_in "$WORK" one
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
+  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -keyout "$T/tls.key" -out "$T/tls.crt" >/dev/null 2>&1
+cat "$T/tls.crt" "$T/tls.key" > "$T/tls.pem"
+TLSBIN="$T/tlsbin"; mkdir -p "$TLSBIN"
+printf '#!/bin/sh\nexec %s -c http.sslCAInfo=%s "$@"\n' "$(command -v git)" "$T/tls.crt" > "$TLSBIN/git"
+chmod +x "$TLSBIN/git"
+SERVER_CERT="$T/tls.pem" SERVER_AUTH="basic $B64" start_server "$SRV"
+: > "$T/requests.log"
+"$TLSBIN/git" -C "$WORK" push -q "https://localhost:$PORT/o/r.git" \
+  "refs/heads/ai/issue-7:refs/heads/control" >/dev/null 2>&1 || true
+assert_eq "control: the server refuses a push without the header" "absent" "$(remote_tip control)"
+out="$(run_push PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$TLSBIN:$PATH" \
+  PIPELINE_SERVER_URL="https://localhost:$PORT")"
+assert_eq "hardened_push_authenticates: pushed=true" "true" "$(field "$out" pushed)"
+assert_eq "hardened_push_authenticates: commits reach the remote" \
+  "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip ai/issue-7)"
+if grep -q "POST /o/r.git/git-receive-pack auth=basic $B64" "$T/requests.log"; then
+  pass "hardened_push_authenticates: receive-pack carried the fresh header"
+else
+  fail "hardened_push_authenticates: receive-pack carried the fresh header" "$(cat "$T/requests.log")"
+fi
+stop_server
+
+section "the trusted remote URL accepts owner/.github, rejects dot parts"
+url_of() {
+  ( # shellcheck source=scripts/lib/post-agent-git.sh
+    source "$ROOT/scripts/lib/post-agent-git.sh"
+    REPO="$1" PIPELINE_HARDENED=true post_agent_remote_url ) || printf 'rejected'
+}
+assert_eq "remote_url_dot_github" "https://github.com/o/.github.git" "$(url_of o/.github)"
+assert_eq "remote_url_rejects_dotdot" "rejected" "$(url_of o/..)"
+assert_eq "remote_url_rejects_dot_owner" "rejected" "$(url_of ./r)"
 
 section "the trusted remote URL must be https under Actions"
 fresh_case seam
@@ -674,6 +728,112 @@ salvaged="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["out
 assert_eq "workflow_verify: salvaged=true" "true" "$salvaged"
 assert_eq "workflow_verify: the salvage branch reaches the trusted remote" \
   "$(git -C "$WORK" rev-parse HEAD)" "$(remote_tip salvage/issue-42)"
+
+# ═══ C1: which post-agent steps run, per restore outcome ═════════════════════
+# The steps run through the simulator with SIM_EVAL_IF=1, so their real `if:`
+# decides. ran_steps lists the ones that ran (exit != 79), in order.
+
+# wf_if_step <id> — like wf_step, but the step's `if:` is evaluated. Appends
+# "<id>" to $T/ran when the step was not skipped. The ambient
+# PIPELINE_TRUSTED_PATH stands for what the fallback verify inherits from the
+# runner env; it keeps the gh mock in front of the real gh (no network).
+wf_if_step() {
+  local ec=0
+  (cd "$WORK" && env RUNNER_TEMP="$T/runner-temp" GITHUB_ACTIONS=true \
+     GITHUB_SERVER_URL=https://github.com PUSH_APPLY=1 PATH="$TB:$PATH" \
+     PIPELINE_TRUSTED_PATH="$TB:$PATH" GH_MOCK_LOG="$T/gh.log" SIM_EVAL_IF=1 \
+     python3 "$SIM" "$WF" implement "$1" "$STATE" "$WORK") >>"$T/wf.out" 2>&1 || ec=$?
+  if (( ec != 79 && ec != 78 )); then printf '%s ' "$1" >> "$T/ran"; fi
+}
+# c1_case <name> — wf_case whose branch is already on the remote (so verify
+# can recover a PR) and whose state carries what the gates read.
+c1_case() {
+  wf_case "$1"
+  git -C "$WORK" push -q origin ai/issue-7
+  : > "$T/ran"; : > "$T/gh-tokens.log"
+  state_set "s['inputs'] = {'issue-number': '7', 'dry-run': False}; s['env'] = {'PIPELINE_APP_ID': '1'}; s['outputs']['stub_run'] = {'result-file': '/x'}; s['outputs']['app_token'] = {'token': 'ghs_FIRSTtoken'}"
+}
+# c1_post_agent — every step from the restore to the end of the job.
+c1_post_agent() {
+  local id
+  for id in post_agent_scripts post_agent_token push_commits verify_pr \
+            verify_pr_fallback post_agent_cleanup; do
+    wf_if_step "$id"
+  done
+}
+out_of() {
+  python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get(sys.argv[2],{}).get(sys.argv[3],""))' \
+    "$STATE" "$1" "$2"
+}
+
+section "C1: a good snapshot runs the hardened steps, not the fallback"
+c1_case c1trusted
+wf_if_step post_agent_snapshot
+c1_post_agent
+assert_eq "c1_trusted: mode" "trusted" "$(out_of post_agent_scripts mode)"
+assert_eq "c1_trusted: steps that ran" \
+  "post_agent_snapshot post_agent_scripts post_agent_token push_commits verify_pr post_agent_cleanup " \
+  "$(cat "$T/ran")"
+restored="$(out_of post_agent_scripts tmp)"
+if [[ -n "$restored" && ! -e "$restored" ]]; then pass "c1_trusted: the restored /tmp dir is removed"; else
+  fail "c1_trusted: the restored /tmp dir is removed" "${restored:-no tmp output} still exists"; fi
+
+section "C1: no snapshot warns and falls back to the pre-#1026 verify"
+c1_case c1nosnap
+c1_post_agent
+assert_eq "c1_no_snapshot: mode" "fallback" "$(out_of post_agent_scripts mode)"
+assert_eq "c1_no_snapshot: steps that ran" \
+  "post_agent_scripts verify_pr_fallback post_agent_cleanup " "$(cat "$T/ran")"
+if grep -q '::warning title=No post-agent snapshot::' "$T/wf.out"; then
+  pass "c1_no_snapshot: the restore step warns"; else fail "c1_no_snapshot: the restore step warns"; fi
+if grep -q '::warning title=Post-agent hardening off::' "$T/wf.out"; then
+  pass "c1_no_snapshot: the fallback verify warns"; else fail "c1_no_snapshot: the fallback verify warns"; fi
+assert_eq "c1_no_snapshot: the fallback verify recovers the PR" "true" "$(out_of verify_pr_fallback recovered)"
+gh_tokens="$(sort -u "$T/gh-tokens.log")"
+assert_eq "c1_no_snapshot: gh used the first App token only" "ghs_FIRSTtoken" "$gh_tokens"
+
+section "C1: a changed tool warns and falls back"
+c1_case c1tool
+wf_if_step post_agent_snapshot
+printf '# changed by an upgrade\n' >> "$TB/git"
+c1_post_agent
+assert_eq "c1_tool_changed: mode" "fallback" "$(out_of post_agent_scripts mode)"
+assert_eq "c1_tool_changed: steps that ran" \
+  "post_agent_snapshot post_agent_scripts verify_pr_fallback post_agent_cleanup " "$(cat "$T/ran")"
+if grep -q '::warning title=Post-agent tools changed::' "$T/wf.out"; then
+  pass "c1_tool_changed: the restore step warns"; else fail "c1_tool_changed: the restore step warns"; fi
+assert_eq "c1_tool_changed: the fallback verify recovers the PR" "true" "$(out_of verify_pr_fallback recovered)"
+
+section "C1: a tampered snapshot fails closed, with an error"
+c1_case c1tamper
+wf_if_step post_agent_snapshot
+printf 'tampered\n' >> "$(out_of post_agent_snapshot tar)"
+c1_post_agent
+assert_eq "c1_tampered: mode" "tampered" "$(out_of post_agent_scripts mode)"
+assert_eq "c1_tampered: steps that ran" \
+  "post_agent_snapshot post_agent_scripts post_agent_cleanup " "$(cat "$T/ran")"
+if grep -q '::error title=Post-agent snapshot changed::' "$T/wf.out"; then
+  pass "c1_tampered: the restore step errors"; else fail "c1_tampered: the restore step errors"; fi
+
+section "C1: a restore step that dies without a mode falls back"
+# Pure if: evaluation over the real workflow: the mode output decides.
+c1_matrix="$(python3 - "$SIM" "$WF" <<'MATRIX'
+import importlib.util, sys, yaml
+spec = importlib.util.spec_from_file_location("sim", sys.argv[1])
+sim = importlib.util.module_from_spec(spec); spec.loader.exec_module(sim)
+steps = {s.get("id"): s for s in yaml.safe_load(open(sys.argv[2]))["jobs"]["implement"]["steps"]}
+for mode in ("trusted", "tampered", "fallback", ""):
+    state = {"inputs": {"dry-run": False}, "env": {"PIPELINE_APP_ID": "1"},
+             "outputs": {"agent_reached": {"reached": "true"}, "stub_run": {"result-file": "/x"},
+                         "post_agent_scripts": {"mode": mode}}}
+    ran = [i for i in ("post_agent_token", "push_commits", "verify_pr", "verify_pr_fallback")
+           if sim.evaluate_if(str(steps[i]["if"]), state)]
+    print(f"{mode or '<none>'}:{','.join(ran)}")
+MATRIX
+)"
+assert_eq "c1_if_matrix" "$(printf '%s\n' \
+  'trusted:post_agent_token,push_commits,verify_pr' 'tampered:' \
+  'fallback:verify_pr_fallback' '<none>:verify_pr_fallback')" "$c1_matrix"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi

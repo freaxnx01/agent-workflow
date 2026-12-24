@@ -15,7 +15,11 @@ parts of the runner that the post-agent hardening depends on are modelled:
     term; any other expression resolves to ''.
   * key=value lines the step writes to $GITHUB_OUTPUT become its outputs.
 
-`if:` is NOT evaluated: the caller picks the steps to run.
+`if:` is evaluated only with SIM_EVAL_IF=1: always()/success() are true,
+failure()/cancelled() false; `!`, `&&`, `||`, `==`, `!=`, parentheses, string
+literals and the contexts above plus env.* (state "env", the job env). A false
+`if:` exits 79 without running. A `uses:` step whose `if:` is true exits 0
+without running (its outputs are whatever the state already holds).
 
 Usage: run-workflow-step.py <workflow> <job> <step-id> <state.json> <cwd>
 state.json: {"outputs": {step: {k: v}}, "github_env": {k: v},
@@ -23,7 +27,8 @@ state.json: {"outputs": {step: {k: v}}, "github_env": {k: v},
              token, default_branch}, "inputs": {name: value}}. Updated in
              place with the step's outputs.
 Exit: the step's exit code (0 when continue-on-error), 78 when the step id is
-absent from the job, 2 on usage errors.
+absent from the job (or has no `run:` without SIM_EVAL_IF), 79 when its `if:`
+is false, 2 on usage errors.
 """
 
 import json
@@ -63,6 +68,98 @@ def resolve_term(term, state):
     return ""
 
 
+TOKEN = re.compile(r"\s*(\|\||&&|==|!=|!|\(|\)|'[^']*'|[A-Za-z_][A-Za-z0-9_.-]*)")
+
+
+def tokenize(text):
+    pos, out = 0, []
+    text = text.strip()
+    while pos < len(text):
+        m = TOKEN.match(text, pos)
+        if not m:
+            raise ValueError(f"cannot parse if: {text!r} at {pos}")
+        out.append(m.group(1))
+        pos = m.end()
+    return out
+
+
+def truthy(value):
+    return value not in (None, False, "", 0)
+
+
+def evaluate_if(text, state):
+    """Evaluates a workflow `if:` the way the runner does, for this subset."""
+    text = text.strip()
+    if text.startswith("${{") and text.endswith("}}"):
+        text = text[3:-2]
+    toks = tokenize(text)
+    pos = [0]
+
+    def peek():
+        return toks[pos[0]] if pos[0] < len(toks) else None
+
+    def take():
+        pos[0] += 1
+        return toks[pos[0] - 1]
+
+    def primary():
+        tok = take()
+        if tok == "(":
+            value = disjunction()
+            take()
+            return value
+        if tok == "!":
+            return not truthy(primary())
+        if tok.startswith("'"):
+            return tok[1:-1]
+        if peek() == "(":
+            take()
+            take()
+            return {
+                "always": True,
+                "success": True,
+                "failure": False,
+                "cancelled": False,
+            }[tok]
+        if tok.startswith("inputs."):
+            return state.get("inputs", {}).get(tok[len("inputs.") :], "")
+        if tok.startswith("env."):
+            return state.get("env", {}).get(tok[len("env.") :], "")
+        if tok in ("true", "false"):
+            return tok == "true"
+        return resolve_term(tok, state)
+
+    def comparison():
+        left = primary()
+        while peek() in ("==", "!="):
+            op = take()
+            right = primary()
+            same = (
+                str(left if left is not None else "").lower()
+                == str(right if right is not None else "").lower()
+            )
+            left = same if op == "==" else not same
+        return left
+
+    def conjunction():
+        left = comparison()
+        while peek() == "&&":
+            take()
+            right = comparison()
+            left = right if truthy(left) else left
+        return left
+
+    def disjunction():
+        left = conjunction()
+        while peek() == "||":
+            take()
+            right = conjunction()
+            left = left if truthy(left) else right
+        return left
+
+    return truthy(disjunction())
+
+
 def resolve(value, state):
     def one(match):
         for term in match.group(1).split("||"):
@@ -82,9 +179,16 @@ def main():
     wf = yaml.safe_load(open(wf_path))
     steps = wf["jobs"][job]["steps"]
     step = next((s for s in steps if s.get("id") == step_id), None)
-    if step is None or "run" not in step:
+    if step is None:
         return 78
     state = json.load(open(state_path))
+    if os.environ.get("SIM_EVAL_IF") == "1":
+        if "if" in step and not evaluate_if(str(step["if"]), state):
+            return 79
+        if "run" not in step:
+            return 0
+    if "run" not in step:
+        return 78
 
     env = dict(os.environ)
     env.update(state.get("github_env", {}))

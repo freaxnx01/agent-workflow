@@ -494,7 +494,7 @@ jobs:
       # Evidence: produced after the agent ran, re-validated by implement_gate.
       result-json:         ${{ steps.export_result.outputs.result-json }}
       execution-usage:     ${{ steps.export_result.outputs.execution-usage }}
-      salvaged:            ${{ steps.verify_pr.outputs.salvaged }}
+      salvaged:            ${{ steps.verify_pr.outputs.salvaged || steps.verify_pr_fallback.outputs.salvaged }}
     env:
       # Optional GitHub App for PR creation (#55). Exposed as an env var so the
       # mint step's `if:` can test it (the `secrets` context isn't available in
@@ -1267,16 +1267,24 @@ jobs:
         run: bash .claude-pipeline/scripts/export-result-output.sh
 
       - name: Restore the post-agent scripts from the snapshot
-        # #1026: everything from here to the end of the job holds the fresh
-        # token, so nothing below runs the checkout's .claude-pipeline/scripts/
-        # (the agent could have rewritten them). The snapshot is copied to a new
+        # #1026: the steps below that hold the fresh token must not run the
+        # checkout's .claude-pipeline/scripts/ (the agent could have rewritten
+        # them); they run the copy this step restores. The snapshot is copied to a new
         # dir, its sha256 checked against the pre-agent output, then extracted;
-        # restore-post-agent.sh (from the snapshot) re-checks git/gh/jq. A
-        # mismatch fails this step, and the mint, push and verify steps skip.
+        # restore-post-agent.sh (from the snapshot) re-checks git/gh/jq.
         # Absolute shell, -p (no BASH_ENV, no imported functions) and a fixed
         # PATH: $GITHUB_ENV and $GITHUB_PATH are agent-writable.
+        # Output `mode`, which picks the steps below:
+        #   trusted   mint, push and verify run from the restored copy;
+        #   tampered  the snapshot changed after the agent: ::error::, and
+        #             mint, push and verify all skip (fails closed);
+        #   anything else (no snapshot, a tool changed, this step crashed):
+        #             ::warning::, no fresh token, no push, and verify runs the
+        #             pre-#1026 way ("Verify or recover PR (pre-#1026 fallback)").
+        # The sha check stays inline: a script from the snapshot cannot vouch
+        # for the snapshot, and one from the checkout is agent-writable.
         id: post_agent_scripts
-        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_snapshot.outputs.digest != '' }}
+        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run }}
         continue-on-error: true
         shell: /bin/bash -p -e {0}
         env:
@@ -1287,23 +1295,29 @@ jobs:
           LD_LIBRARY_PATH: ''
           SNAPSHOT_TAR: ${{ steps.post_agent_snapshot.outputs.tar }}
           SNAPSHOT_DIGEST: ${{ steps.post_agent_snapshot.outputs.digest }}
+          NO_SNAPSHOT: The pre-agent snapshot is missing (its step failed). No fresh token and no push of the agent commits; Verify or recover PR runs the pre-#1026 way.
+          TAMPERED: The pre-agent snapshot changed or vanished while the agent ran. No fresh token, no push, no Verify or recover PR.
         run: |
-          PATH=/usr/bin:/bin; d="$(mktemp -d /tmp/post-agent.XXXXXX)"; cp "$SNAPSHOT_TAR" "$d/snapshot.tar"
-          printf '%s  %s\n' "$SNAPSHOT_DIGEST" "$d/snapshot.tar" | sha256sum -c --quiet
-          tar -xf "$d/snapshot.tar" -C "$d" && rm -f "$d/snapshot.tar"
-          bash -p "$d/scripts/restore-post-agent.sh" "$d"
+          PATH=/usr/bin:/bin; d="$(mktemp -d /tmp/post-agent.XXXXXX)"; printf 'tmp=%s\n' "$d" >> "$GITHUB_OUTPUT"
+          if [[ -z "$SNAPSHOT_DIGEST" ]]; then printf '::warning title=No post-agent snapshot::%s\n' "$NO_SNAPSHOT"; printf 'mode=fallback\n' >> "$GITHUB_OUTPUT"; exit 0; fi
+          { cp "$SNAPSHOT_TAR" "$d/s.tar" && printf '%s  %s\n' "$SNAPSHOT_DIGEST" "$d/s.tar" | sha256sum -c --quiet; } \
+            || { printf '::error title=Post-agent snapshot changed::%s\n' "$TAMPERED"; printf 'mode=tampered\n' >> "$GITHUB_OUTPUT"; exit 1; }
+          tar -xf "$d/s.tar" -C "$d" && rm -f "$d/s.tar" && bash -p "$d/scripts/restore-post-agent.sh" "$d"
 
       - name: Mint a fresh App token for the post-agent steps
         # #1026: the token from "Mint pipeline App token" lives one hour, and an
         # agent step may run longer (claude-timeout-minutes allows 100 min). By
         # now it may have expired, so the push and verify steps below get a
         # fresh one. It is minted here, strictly after the last agent step, and
-        # no agent step may read it (#592 F8): the agent gets no credential it
-        # did not hold before. tests/run-agent-isolation-tests.sh enforces both.
+        # no agent step's definition references it (#592 F8);
+        # tests/run-agent-isolation-tests.sh enforces both. That is about the
+        # workflow, not the runner: a process the agent left running as the
+        # same user, or action/node code it modified on disk, can still reach
+        # this step's token and private key (see the #1026 PR's residual risk).
         # Gated on agent_reached, not on a result file: an agent that hit its
         # wall-clock timeout leaves none, and its commits still need a push.
         id: post_agent_token
-        if: ${{ always() && env.PIPELINE_APP_ID != '' && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_scripts.outputs.dir != '' }}
+        if: ${{ always() && env.PIPELINE_APP_ID != '' && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_scripts.outputs.mode == 'trusted' }}
         # Same rule as the first mint: a 422 must not end the job. Readers fall
         # back to the first App token, then github.token.
         continue-on-error: true
@@ -1338,7 +1352,7 @@ jobs:
         # with no token and pushes from a bare repo it configured itself, to
         # PIPELINE_SERVER_URL/REPO (lib/post-agent-git.sh). Never fails the job.
         id: push_commits
-        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_scripts.outputs.dir != '' }}
+        if: ${{ always() && steps.agent_reached.outputs.reached == 'true' && !inputs.dry-run && steps.post_agent_scripts.outputs.mode == 'trusted' }}
         continue-on-error: true
         shell: /bin/bash -p -e {0}
         env:
@@ -1360,7 +1374,7 @@ jobs:
         id: verify_pr
         # #1026: the snapshot's copy of the script, as for the push step above;
         # git in the checkout never gets a token, gh runs in a sandbox.
-        if: always() && !inputs.dry-run && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '') && steps.post_agent_scripts.outputs.dir != ''
+        if: always() && !inputs.dry-run && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '') && steps.post_agent_scripts.outputs.mode == 'trusted'
         shell: /bin/bash -p -e {0}
         env:
           # #1026: the agent can write $GITHUB_ENV; the step env wins over it.
@@ -1384,6 +1398,40 @@ jobs:
           # misses an App-authored PR, and pr-number comes back empty.
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
         run: PATH="$PIPELINE_TRUSTED_PATH" exec /bin/bash -p "$PIPELINE_TRUSTED_DIR/scripts/verify-or-recover-pr.sh"
+
+      - name: Verify or recover PR (pre-#1026 fallback)
+        # #1026: the restore did not vouch for the scripts and tools, but found
+        # no tampering either (no snapshot, a tool changed, the restore step
+        # crashed). Recovery must not be lost, so verify runs as it did before
+        # #1026: the checkout's script with the FIRST App token, no fresh token
+        # and no push step. That hands the agent nothing it did not hold: the
+        # first token is the one checkout persisted into .git/config.
+        id: verify_pr_fallback
+        if: always() && !inputs.dry-run && (steps.claude.outputs.result-file != '' || steps.opencode_adapt.outputs.result-file != '' || steps.stub_run.outputs.result-file != '') && steps.post_agent_scripts.outputs.mode != 'trusted' && steps.post_agent_scripts.outputs.mode != 'tampered'
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          IS_ERROR: ${{ steps.export_result.outputs.is-error }}
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          PIPELINE_SERVER_URL: ${{ github.server_url }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+        run: |
+          printf '::warning title=Post-agent hardening off::Verify or recover PR runs the pre-#1026 way: the checkout script, the first App token, no fresh token.\n'
+          bash .claude-pipeline/scripts/verify-or-recover-pr.sh
+
+      - name: Remove the restored post-agent scripts
+        # #1026: the restore's /tmp dir outlives the job on a self-hosted runner.
+        id: post_agent_cleanup
+        if: ${{ always() && steps.post_agent_scripts.outputs.tmp != '' }}
+        shell: /bin/bash -p -e {0}
+        env:
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          RESTORED_DIR: ${{ steps.post_agent_scripts.outputs.tmp }}
+        run: if [[ "$RESTORED_DIR" == /tmp/post-agent.* ]]; then /bin/rm -rf -- "$RESTORED_DIR"; fi
 
   implement_prefail:
     # #597: the implement job died BEFORE the agent started — a toolchain

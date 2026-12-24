@@ -9,11 +9,17 @@
 # tools.tsv against its recorded sha256 and links the matching ones into
 # <dir>/bin, which leads the PATH the post-agent steps use.
 #
+# A changed tool is not proof of tampering: an apt upgrade during a long agent
+# run changes git too. So it does not fail closed: it warns and reports
+# mode=fallback, and the workflow runs verify the pre-#1026 way (the first App
+# token, no fresh token, no push step).
+#
 # Usage: restore-post-agent.sh <dir>
 # Env: GITHUB_OUTPUT (optional).
-# Output: `dir=<dir>` and `path=<dir>/bin:/usr/local/bin:/usr/bin:/bin`, on
-#   stdout and in $GITHUB_OUTPUT. Nothing is written when a tool changed.
-# Exit codes: 0 restored; 1 a tool changed since the snapshot; 2 usage.
+# Output, on stdout and in $GITHUB_OUTPUT:
+#   mode=trusted, dir=<dir>, path=<dir>/bin:/usr/local/bin:/usr/bin:/bin
+#   mode=fallback  (a tool changed since the snapshot; one ::warning:: line)
+# Exit codes: 0 decided (either mode); 2 usage.
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -23,19 +29,23 @@ if [[ -z "$dir" || ! -f "$dir/tools.tsv" || ! -d "$dir/scripts" ]]; then
   exit 2
 fi
 
+emit() {
+  printf '%s\n' "$1"
+  if [[ -n "${GITHUB_OUTPUT:-}" ]]; then printf '%s\n' "$1" >> "$GITHUB_OUTPUT"; fi
+}
+
 mkdir -p "$dir/bin"
 while IFS=$'\t' read -r tool path want; do
   [[ -n "$tool" ]] || continue
   got="$(sha256sum "$path" 2>/dev/null | cut -d' ' -f1 || printf '')"
   if [[ "$got" != "$want" ]]; then
-    printf '::error title=Post-agent tools changed::%s (%s) is not the binary recorded before the agent ran; the post-agent push and PR steps are skipped.\n' "$tool" "$path"
-    exit 1
+    printf '::warning title=Post-agent tools changed::%s (%s) is not the binary recorded before the agent ran. No fresh token and no push of the agent commits; Verify or recover PR runs the pre-#1026 way with the first App token.\n' "$tool" "$path"
+    emit mode=fallback
+    exit 0
   fi
   ln -s "$path" "$dir/bin/$tool"
 done < "$dir/tools.tsv"
 
-out="$(printf 'dir=%s\npath=%s/bin:/usr/local/bin:/usr/bin:/bin\n' "$dir" "$dir")"
-printf '%s\n' "$out"
-if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
-  printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
-fi
+emit "dir=$dir"
+emit "path=$dir/bin:/usr/local/bin:/usr/bin:/bin"
+emit mode=trusted

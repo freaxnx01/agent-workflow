@@ -28,6 +28,19 @@
 # proxy sees only ciphertext. No secret is ever put on a command line
 # (/proc/<pid>/cmdline is world-readable).
 #
+# What this defends: agent-written git config and attributes in the checkout,
+# agent-written env files ($GITHUB_ENV, $GITHUB_PATH, BASH_ENV), a planted PATH,
+# and rewritten pipeline scripts in the checkout (with the workflow's snapshot).
+# What it does NOT defend:
+#   * action or node code the agent modified on disk (_work/_actions, the
+#     runner's node): the mint steps' processes hold INPUT_PRIVATE-KEY;
+#   * processes the agent left running as the same user: they can read the
+#     /proc/<pid>/environ of the git and gh processes below while those hold a
+#     token, and race the restored scripts dir or $GITHUB_OUTPUT;
+#   * an agent with sudo (hosted runners grant it);
+#   * tools other than git/gh/jq on the restored PATH (base64, awk, sed, ...
+#     under /usr/local/bin are not hashed).
+#
 # Functions:
 #   post_agent_hardened
 #     true under GitHub Actions, or when the workflow step sets
@@ -53,8 +66,10 @@
 #     restored from the pre-agent snapshot), else the system dirs. The test
 #     seams the scripts read are deliberately not in the allowlist. The secrets
 #     travel on fd 3, NUL-separated, never in the new environment or argv: the
-#     step shell, env and the script are one PID through exec, so after this no
-#     live process of the step has a token in its /proc/<pid>/environ.
+#     step shell, env and the script are one PID through exec, so the script's
+#     own /proc/<pid>/environ no longer holds them. The children that need a
+#     token (gh, the push and ls-remote git) do hold it in their environ while
+#     they run.
 #   post_agent_read_secrets <secret names, comma-separated>
 #     After --env-scrubbed: reads the secrets back from fd 3 into unexported
 #     shell variables of those names, then closes fd 3.
@@ -91,7 +106,10 @@ post_agent_remote_url() {
   local server="${PIPELINE_SERVER_URL:-https://github.com}"
   local repo="${REPO:-${GITHUB_REPOSITORY:-}}"
   server="${server%/}"
-  [[ "$repo" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*$ ]] || return 1
+  # owner/name; a name may start with a dot (owner/.github), but no part may
+  # be `.` or `..`.
+  [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || return 1
+  [[ "$repo" != .*/* && "$repo" != */. && "$repo" != */.. ]] || return 1
   if [[ ! "$server" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
     post_agent_hardened && return 1
     [[ "$server" =~ ^(file:///|http://127\.0\.0\.1:[0-9]+$) ]] || return 1
