@@ -492,6 +492,84 @@ ok "names the case" "not in ## Ordering" has "$ordering" 'outside the milestone'
 ok "says how to look the blocker up" "not in ## Ordering" \
   has "$ordering" 'gh issue view <n> --json state,milestone'
 
+# ============================================================================
+# /done
+# ============================================================================
+#
+# /done is the one command whose LIMITS have to move with the scope. It fetches
+# 30 rows (GitHub, Forgejo) or 30 days (Azure DevOps), and a milestone finished
+# months ago would come back all but empty through either.
+
+section "/done — arguments"
+check_args 'done'   # quoted: bare `done` is a shell keyword
+# shellcheck disable=SC2016  # $ARGUMENTS is the prompt's own placeholder, not an expansion
+ok "reads \$ARGUMENTS" "no \$ARGUMENTS in the file" \
+  grep -qF -- '$ARGUMENTS' "$CMDS/done.md"
+# A finished batch is usually a CLOSED milestone, so `state=open` would fail to
+# resolve exactly the names this command is asked for.
+gh_section="$(section_text "$CMDS/done.md" GitHub)"
+fj_section="$(section_text "$CMDS/done.md" Forgejo)"
+ok "the GitHub lookup covers closed milestones" "not state=all" \
+  has "$gh_section" 'milestones?state=all'
+ok "the Forgejo lookup covers closed milestones" "not state=all" \
+  has "$fj_section" 'milestones?state=all'
+
+section "/done — GitHub"
+# The unscoped command is left exactly as it was — that is the "output is
+# unchanged without the flag" half of the acceptance criterion.
+ok "the unscoped command is untouched" "the 30-row command is gone" \
+  grep -qF -- 'gh issue list --state closed --limit 30 --json number,title,closedAt,labels,stateReason' \
+    "$CMDS/done.md"
+
+run "$(blocks "$CMDS/done.md" GitHub 'Scoped to a milestone' 2 | scope_title 'v1.2 · goal')"
+ok "runs cleanly" "$OUT" test "$RC" -eq 0
+ok "passes the resolved title as ONE argument" "$(cat "$LOG")" \
+  grep -qF -- '[--milestone] [v1.2 · goal]' "$LOG"
+ok "a scoped run is not cut to 30 rows" "$(cat "$LOG")" grep -qF -- '[--limit] [100]' "$LOG"
+
+section "/done — Forgejo"
+code="$(fence "$CMDS/done.md" Forgejo 2)"
+ISSUES="$FIX_ISSUES_FJ" run "$code"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "unscoped still fetches 30" "$(cat "$LOG")" grep -qF -- 'limit=30' "$LOG"
+ok "unscoped lists exactly 1,2,3,4" "got: $(numbers "$OUT")" \
+  test "$(numbers "$OUT")" = "1,2,3,4"
+
+ISSUES="$FIX_ISSUES_FJ" run \
+  "$(scope_want 'v1.2 · goal' <<<"$code" | sed -e 's|^limit=30|limit=100|')"
+ok "scoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "scoped fetches 100" "$(cat "$LOG")" grep -qF -- 'limit=100' "$LOG"
+ok "scoped lists exactly 1,2" "got: $(numbers "$OUT")" test "$(numbers "$OUT")" = "1,2"
+# The filter is client-side, so the only honest truncation signal is how many
+# rows the server returned BEFORE it ran — not how many survived.
+ok "reports the pre-filter row count" "$OUT" has "$OUT" 'fetched=4'
+
+section "/done — Azure DevOps"
+printf 'workitemtypes\t%s\n--resource wiql\t%s\n' \
+  "$FIXTURES/azdo-workitemtypes-basic.json" "$FIXTURES/azdo-wiql-rows.json" > "$WORK/az-map-done"
+code="$(fence "$CMDS/done.md" "Azure DevOps" 2)"
+
+AZ_MAP="$WORK/az-map-done" run_azdo "$FIXTURES/azdo-wiql-rows.json" "$code"
+q="$(wiql)"
+ok "unscoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "unscoped keeps the 30-day window" "$q" has "$q" '@today - 30'
+no "unscoped adds no iteration clause" "$q" has "$q" 'IterationPath'
+
+AZ_MAP="$WORK/az-map-done" run_azdo "$FIXTURES/azdo-wiql-rows.json" \
+  "$(scope_iteration 'MyProject\Sprint 1' <<<"$code" | sed -e 's|^recency=.*|recency=""|')"
+q="$(wiql)"
+ok "scoped runs cleanly" "$OUT" test "$RC" -eq 0
+ok "scoped filters UNDER the sprint" "$q" \
+  has "$q" "AND [System.IterationPath] UNDER 'MyProject\\Sprint 1'"
+# The milestone IS the limit. A sprint that closed in March has nothing in the
+# last 30 days, so keeping the window would report it as empty.
+no "scoped drops the 30-day window" "$q" has "$q" '@today'
+ok "the clause precedes ORDER BY" "$q" before "$q" "IterationPath" "ORDER BY"
+
+section "docs"
+ok "commands/README.md documents the flag" "not in the README" \
+  grep -qF -- '--milestone <name>' "$CMDS/README.md"
+
 # --- summary ----------------------------------------------------------------
 
 printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"
