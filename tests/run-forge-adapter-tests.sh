@@ -284,6 +284,10 @@ assert_eq "label remove" "issue edit 42 --repo o/r --remove-label a" \
 assert_eq "label ensure" "label create x --repo o/r --color FF0000 --description d" \
   "$(run_write forge_label_ensure x FF0000 d)"
 
+assert_eq "label names reads every label, not gh's default 30" \
+  "label list --repo o/r --limit 1000 --json name --jq .[].name" \
+  "$(run_write forge_label_names)"
+
 section "write verbs refuse an unimplemented forge"
 
 # Same rule as the read verb: a write that silently does nothing is worse than
@@ -310,6 +314,7 @@ azdo_rc() {
 assert_eq "comment on an unimplemented forge returns 2"      "2" "$(azdo_rc forge_issue_comment 42 "$w_dir/body.md")"
 assert_eq "label add on an unimplemented forge returns 2"    "2" "$(azdo_rc forge_issue_label_add 42 'a')"
 assert_eq "label ensure on an unimplemented forge returns 2" "2" "$(azdo_rc forge_label_ensure x FF0000 d)"
+assert_eq "label names on an unimplemented forge returns 2" "2" "$(azdo_rc forge_label_names)"
 
 rm -rf "$w_dir" "$REPO_W" "$REPO_WA"
 

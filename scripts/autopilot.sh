@@ -223,22 +223,20 @@ log_issue() { printf '%s %s#%s %s\n' "$(now)" "$1" "$2" "$3" || handle_sigpipe; 
 # Ensures the labels dispatch and escalation depend on — ai-implement,
 # ai-review-ai-merge, needs-human, and the rest of ensure-issue-labels.sh's
 # registry — exist on $1 before this repo's first dispatch this run. That
-# script's own create() already treats "label exists" as success (a
-# per-label `gh label create` failure is swallowed by design, so a
-# consumer's customized color survives unchanged), so calling it once per
-# eligible repo with candidates is safe and cheap next to the nested session
-# it gates.
+# script's own create() already treats "label exists" as success (it never
+# passes --force, so a consumer's customized color survives unchanged), so
+# calling it once per eligible repo with candidates is safe and cheap next to
+# the nested session it gates.
 #
-# Because per-label failures are swallowed inside ensure-issue-labels.sh,
-# this can only ever fail for something that breaks the whole call — REPO
-# unset, the script missing or unreadable, the shell dying unexpectedly.
-# That is exactly what must stop THIS repo cold: proceeding to enrich an
-# issue we then cannot label is the live #380 failure — a paid nested
-# session spent on an issue that comes back enriched with zero labels and no
-# human flagged.
+# ENSURE_LABELS_STRICT=1 makes the script exit non-zero when any label is
+# still missing after its create, e.g. a token without issues: write (#383),
+# not only when the whole call breaks. That is exactly what must stop THIS
+# repo cold: proceeding to enrich an issue we then cannot label is the live
+# #380 failure, a paid nested session spent on an issue that comes back
+# enriched with zero labels and no human flagged.
 ensure_repo_labels() {
   local repo="$1"
-  REPO="$repo" bash "$ROOT/scripts/ensure-issue-labels.sh" >/dev/null 2>&1
+  REPO="$repo" ENSURE_LABELS_STRICT=1 bash "$ROOT/scripts/ensure-issue-labels.sh" >/dev/null 2>&1
 }
 
 # Holds the lock for the life of the process via fd 9. In the driver rather

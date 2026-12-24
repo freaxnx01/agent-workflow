@@ -303,6 +303,25 @@ forge_label_ensure() {
   esac
 }
 
+# forge_label_names
+#
+# Every label name defined on $REPO, one per line. ensure-issue-labels.sh uses
+# it to tell "create failed because the label exists" from a real failure,
+# without parsing gh's error text (#383). --limit matters: gh label list stops
+# at 30 by default, and every label after that would read as missing.
+forge_label_names() {
+  : "${REPO:?REPO must be set}"
+  case "$(detect_forge | awk '{print $1}')" in
+    github) gh label list --repo "$REPO" --limit 1000 --json name --jq '.[].name' ;;
+    azdo)
+      # forge_label_ensure is a no-op that succeeds on azdo, so nothing ever
+      # asks this question there. Empty and successful, not an error.
+      return 0
+      ;;
+    *) printf 'forge.sh: no label adapter for this forge yet (#253)\n' >&2; return 2 ;;
+  esac
+}
+
 # forge_issue_label_edit <issue-number> <add-csv> <remove-csv>
 #
 # Add and remove in ONE call. check-attempt-cap.sh parks an issue by adding the

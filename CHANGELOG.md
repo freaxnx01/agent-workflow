@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **labels:** `ensure-issue-labels.sh` no longer reports every failed label
+  create as `present:`. It reads the label list once to tell "already exists"
+  from a real failure, prints `failed: <name>: <reason>`, and exits 64 under
+  `ENSURE_LABELS_STRICT=1`. The `/autopilot` lane sets that flag, so a repo
+  whose labels cannot be created is skipped before a paid enrich session.
+  The implement-job step and onboarding keep exiting 0 (#383).
 - **ci:** Layer-2 test runs of different PRs no longer cancel each other. The
   called workflows' concurrency groups were keyed on fixed stub numbers; in stub
   runs they now also carry the ref. Real runs are unchanged (#1028).
@@ -20,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PIPELINE-TOKEN-EXPIRED` marker in a code fence or ends it with `.` or `,`.
   Before, such a run counted as a success and its unfinished draft went to
   review (#1023).
+- **pipeline:** an agent run longer than the one-hour App token no longer loses
+  work: after the agent, the pipeline mints a fresh token, pushes the agent's
+  unpushed commits and opens or updates the draft PR with it (#1026). The
+  fresh token never reaches git in the agent's checkout: the commits are pushed
+  from a bare repo the pipeline configures, and the post-agent steps run a
+  snapshot of the pipeline scripts taken before the agent started. If that
+  snapshot is missing or a hashed tool changed, a `::warning::` says so and
+  Verify or recover PR runs the pre-#1026 way with the first token; a snapshot
+  changed during the agent run fails closed with an `::error::`.
 
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 
