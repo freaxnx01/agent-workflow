@@ -230,10 +230,34 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
 
 > **Rename in progress:** the `agent-workflow` references below are the
 > **Migrating from `claude-implement.yml`?** The reusable workflow was renamed
-> `claude-implement.yml` → `agent-implement.yml`. The old path is kept as a thin
-> forwarding shim (same inputs/secrets/outputs) so existing `@v1` callers keep
-> running unchanged; it is removed at `v2`. Point new `uses:` references at
-> `agent-implement.yml`, and update existing ones when convenient.
+> `claude-implement.yml` → `agent-implement.yml`. Every consumer belongs on
+>
+> ```yaml
+> uses: freaxnx01/agent-workflow/.github/workflows/agent-implement.yml@v2
+> ```
+>
+> The old path is kept through v2 as a thin forwarding shim declaring the same
+> inputs and secrets (enforced by `tests/run-shim-lockstep-tests.sh`), so
+> existing callers keep running unchanged. It is **removed at `v3`**.
+>
+> Migrating is the `uses:` path change — **plus three defaults**. The shim's
+> `agent` (`claude`), `default-model` (`claude-sonnet-5`) and `max-turns` (`30`)
+> deliberately differ from `agent-implement.yml`'s (`opencode`, `z-ai/glm-5.2`,
+> `50`). If you relied on the shim's values, set them explicitly in `with:` when
+> you switch, otherwise the run moves to OpenCode and the OpenRouter model:
+>
+> ```yaml
+> with:
+>   agent: claude
+>   default-model: claude-sonnet-5
+>   max-turns: 30
+> ```
+>
+> **A shim pinned at `@v1` must migrate, not grow inputs.** `uses: ./…` resolves
+> at the ref you pinned, so an `@v1` shim forwards to the *v1*
+> `agent-implement.yml` and never sees an input added later (e.g.
+> `ai-review-ai-merge`). Passing one to it fails the run at startup. Move the
+> `uses:` to `agent-implement.yml@v2` instead.
 >
 > **Also rename your trigger stub `claude.yml` → `agent.yml`.** The shim only
 > covers the `uses:` path. Both the retry path and chain-dispatch now redispatch
