@@ -327,6 +327,10 @@ escape hatch returns rows in the same shell with the same token. Go through
 ```bash
 # $closed is the list derived in step 1 — never a literal.
 iteration=""   # step 5: the resolved iteration path when scoped
+# Fail loudly: without the helper the clause expands to nothing and a scoped
+# run silently becomes an unscoped one.
+declare -F azdo_iteration_clause >/dev/null \
+  || { echo "azdo.sh is not loaded: run the 'Azure DevOps access' fence first" >&2; exit 1; }
 wiql="SELECT [System.Id]
 FROM WorkItems
 WHERE [System.TeamProject] = @project
@@ -350,6 +354,11 @@ escaping breaks.
 `@project` resolves against `--route-parameters project=`, so the team-project
 clause needs no quoting of its own. The single backslash in `'$AZDO_PROJECT\\$AZDO_REPO'`
 is correct and survives bash → `az` → REST → the WIQL parser intact.
+
+The `declare -F` guard stops the fence when `azdo.sh` is not loaded in this
+shell. Shell functions do not survive from one tool call to the next, and a
+missing helper would otherwise expand to nothing and drop the milestone scope
+without a word.
 
 `azdo_iteration_clause` expands to **nothing** while `iteration` is empty, so an
 unscoped run sends exactly the query it always did. Step 5 fills `iteration` in

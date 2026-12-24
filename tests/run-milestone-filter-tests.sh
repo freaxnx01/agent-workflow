@@ -361,6 +361,16 @@ ok "scoped filters UNDER the sprint" "$q" \
 # difference between a scoped query and a parse error.
 ok "the clause precedes ORDER BY" "$q" before "$q" "IterationPath" "ORDER BY"
 
+# Without azdo.sh in the shell the clause helper is undefined, and a scoped run
+# would silently send the unscoped query. The fence has to stop before az runs.
+nolib_log="$WORK/az.log.nolib"; : > "$nolib_log"; RC=0
+OUT="$(PATH="$MOCKS:$PATH" AZ_MOCK_FIXTURE="$FIXTURES/azdo-wiql-rows.json" \
+  AZ_MOCK_LOG="$nolib_log" AZ_MOCK_STDIN_LOG=/dev/null AZDO_ORG=contoso \
+  AZDO_PROJECT=MyProject AZDO_REPO=my-repo \
+  bash -c "$AZ_PRELUDE$(scope_iteration 'MyProject\Sprint 1' <<<"$code")" 2>&1)" || RC=$?
+ok "scoped without azdo.sh fails" "rc=$RC: $OUT" test "$RC" -ne 0
+ok "scoped without azdo.sh never calls az" "$(cat "$nolib_log")" test ! -s "$nolib_log"
+
 az_section="$(section_text "$CMDS/issues.md" "Azure DevOps")"
 ok "step 5 resolves through azdo_iteration_dates" "not in the section" \
   has "$az_section" 'azdo_iteration_dates'
