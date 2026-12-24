@@ -1,0 +1,16 @@
+{
+  "type": "result",
+  "subtype": "error_token_expired",
+  "is_error": true,
+  "duration_ms": 3900000,
+  "num_turns": 37,
+  "total_cost_usd": 4.12,
+  "session_id": "s-974",
+  "result": "PIPELINE-TOKEN-EXPIRED\n\n`git push -u origin fix/42-thing` failed: remote: Invalid username or password. fatal: Authentication failed for 'https://github.com/example/repo/'. The pipeline token had expired, so I stopped without looking for another credential.",
+  "usage": {
+    "input_tokens": 182000,
+    "output_tokens": 24000,
+    "cache_creation_input_tokens": 31000,
+    "cache_read_input_tokens": 140000
+  }
+}

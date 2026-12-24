@@ -11,6 +11,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Human-merge lane: when the reviewer reports a test gate it could not run (e.g. a manual playtest), the promoted PR is labelled `needs-manual-verification` and the promotion comment names what is owed (#263)
 
+### Fixed
+
+- **ci:** Layer-2 test runs of different PRs no longer cancel each other. The
+  called workflows' concurrency groups were keyed on fixed stub numbers; in stub
+  runs they now also carry the ref. Real runs are unchanged (#1028).
+- **pipeline:** an expired-token stop is now detected when the agent puts the
+  `PIPELINE-TOKEN-EXPIRED` marker in a code fence or ends it with `.` or `,`.
+  Before, such a run counted as a success and its unfinished draft went to
+  review (#1023).
+
+## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
+
+### Security
+
+- **pipeline:** Claude agent steps keep the Claude OAuth token out of their Bash and
+  hook subprocesses via `CLAUDE_CODE_SUBPROCESS_ENV_SCRUB` (#835, #1015). The scrub
+  is only switched on when `bwrap` and `socat` are usable on the runner; otherwise it
+  stays off with a `::warning::` (see Fixed, #1024). GitHub-hosted runners get both
+  installed automatically; self-hosted runners must install `bubblewrap` and `socat`
+  to get the protection. Inside the sandbox `.git/config` is read-only to the agent,
+  and bubblewrap's placeholder files are kept out of every `git add` via
+  `.git/info/exclude`.
+
+### Fixed
+
+- **pipeline:** Claude steps no longer abort on a runner without a usable
+  bubblewrap. The subprocess env scrub (#835) is now decided per job by
+  `scripts/probe-subprocess-isolation.sh`: on when `bwrap` and `socat` resolve
+  and a test sandbox with the CLI's namespace flags runs, otherwise off (as
+  before #835) with a `::warning::` that the Claude token is exposed to agent
+  subprocesses and how to fix the runner. The CLI has no env-only fallback: with
+  the scrub on it exits at startup without `bwrap` and fails every agent Bash
+  call without `socat`, which the docs wrongly denied (#1024).
+
+- **pipeline:** an issue whose `## Implementation Plan` holds no countable
+  `## Task N` / `### Task N` headings now gets `UNPLANNED_MAX_TURNS` (120) instead of
+  the `max-turns` floor (50), with a reason that says the plan could not be measured.
+  `/gh:implement` refuses to dispatch such a plan, and `/ai-funnel` reports the
+  budget `classify-turns.sh` really picks (#297, #1018).
+
+- **prompt:** on an auth failure (expired App token) the agent stops instead of
+  hunting for credentials outside the work dir (#974, #1016).
+
+- **report:** detect the plan heading without a SIGPIPE race (#1009).
+
+- **commands:** the parked filter also matches the "🧊 parked" label spelling (#1008).
+
+## [2.13.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.0) - 2026-12-22
+
+### Added
+
+- **ai-stats:** Break down by dispatch lane/source and enrichment source (#850)
+- **azdo:** Create missing tag definitions and retry the write once
+
+### Fixed
+
+- **skills:** Gpu-resources checks every GPU browser, not just the primary (#988)
+- **opencode:** Surface a main-model 402 from opencode's log (#168) (#875)
+- **security:** Drop non-collaborator comments from the agent prompt (#995)
+- **autopilot:** Exit 126/127 stops the run instead of escalating every issue (#825) (#994)
+- **review:** Forward the dispatched pr-number through fromJSON (#999)
+- **implement:** End the workflow-guard plan section at enrich-owned headings (#998)
+- **ci:** Bump the pinned OpenCode installer checksum after reviewing the upstream diff (#1011)
+
+### Documentation
+
+- **review:** Add spec and plan for #981
+- **review:** Use file-list bullets in the #981 plan
+- **pipeline:** Add spec for #984 pre-agent setup script
+- **pipeline:** Add plan for #984 pre-agent setup script
+- **pipeline:** Add spec for #985 re-draft agent-readied PR
+- **pipeline:** Add plan for #985 re-draft agent-readied PR
+- **ideas:** Capture self-building agent-workflow from @v2 (#996)
+- **ideas:** Add the blank lines markdownlint requires around the new entry (#997)
+- **autopilot:** Add spec and plan for #991 Azure DevOps lane
+- **pipeline:** Re-scope the #835 spec to the Claude token scrub and add its plan
+
 ## [2.12.0](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.12.0) - 2026-12-20
 
 ### Added
@@ -789,9 +866,10 @@ additions are the optional `NTFY_TOKEN` secret and the
 - **cheatsheet:** Collapse a double blank line (MD012)
 - **changelog:** Fold the #319 entry into the existing Fixed section
 
-<!-- The stranded second [Unreleased] block (#661): hand entries belong under
-     the top-level one, and this is the one `just release` keeps re-stranding.
-     Drop this comment with the block when #661 folds it. -->
+<!-- A leftover from the v2.0.0 cut: this section sits between v2.0.0 and
+     v1.11.0 and holds content that shipped, so it is history, not the live
+     Unreleased section at the top of the file. Left as-is rather than
+     rewritten; the duplicate-heading rule is suppressed for this one heading. -->
 <!-- markdownlint-disable-next-line MD024 -->
 ## [Unreleased]
 

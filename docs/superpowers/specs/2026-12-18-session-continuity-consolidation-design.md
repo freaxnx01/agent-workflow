@@ -1,7 +1,8 @@
 # Consolidate the session-continuity commands — design (#200)
 
-Status: **draft, waiting on a human decision** (headless `/enrich`, 2026-12-18).
-No implementation plan yet. The plan depends on decisions D1 and D2 below.
+Status: **approved**. The operator decided D1 and D2 on 2026-12-22 (see
+*Decisions*). Plan:
+[2026-12-22-session-continuity-consolidation.md](../plans/2026-12-22-session-continuity-consolidation.md).
 
 Issue: [freaxnx01/agent-workflow#200](https://github.com/freaxnx01/agent-workflow/issues/200)
 
@@ -51,9 +52,9 @@ read-only member. It writes nothing, commits nothing, and pushes nothing
 - `setup/link-commands.sh:86-100` prunes every command removed from source on
   each machine's next update. A removed name is gone everywhere, with no alias.
 
-## Options
+## Approaches
 
-- **O1 (recommended): fold `/loose-ends` into `/wrap-up` as a dry-run mode**
+- **O1 (chosen): fold `/loose-ends` into `/wrap-up` as a dry-run mode**
   (`/wrap-up --dry-run` or `/wrap-up show`). Keep both pairs. This removes one
   description, and `reclaim-memory` switches to the new probe form.
 - **O2: one save command and one resume command with a target**
@@ -63,30 +64,62 @@ read-only member. It writes nothing, commits nothing, and pushes nothing
   their different rules.
 - **O3: keep all five, shorten the descriptions only.** No name changes. The
   saving is in tokens, not in the number of commands.
-- **O4: deprecation aliases.** Any of O1/O2 plus thin stub files for the old
+- **O4 (chosen, with O1): deprecation aliases.** Any of O1/O2 plus thin stub files for the old
   names, kept for one release, that redirect to the new form. This keeps
   `reset.py`, `reclaim-memory` and muscle memory working during the move. The
   cost is that the description count only drops after the stubs go.
 
-## Open decisions
+## Decisions
 
-- ⛔ **D1 — May any of the five command names be removed or renamed?** Every
-  option except O3 does this. It changes a public interface that two shipped
-  skills, the `SessionStart(clear)` hook and the operator's habits depend on. The
-  installer then prunes the old name on every machine (`setup/link-commands.sh:86-100`).
-- ⛔ **D2 — Which shape: O1, O2 or O3, and with or without O4 aliases?** The
-  issue itself is undecided ("Consider", "Likely", "if both artifacts are
-  genuinely needed"). The evidence above says both artifacts are genuinely
-  needed, which points at O1 (+O4). That is a judgement call, not something the
-  repo settles.
+- **D1 (operator, 2026-12-22):** command names may be removed, with one-release
+  redirect stubs (O4). Dependents change in the same PR.
+- **D2 (operator, 2026-12-22):** O1 + O4. Fold `/loose-ends` into `/wrap-up` as a
+  dry-run mode. Keep the `/handoff` + `/pickup` and `/wrap-up` + `/todo` pairs.
 
-## Testing (once decided)
+## Design
 
-The commands are Markdown with no runtime harness. Verification:
+### `/wrap-up --dry-run`
 
-- `tests/run-handoff-resume-tests.sh` and `tests/run-handoff-index-tests.sh`
-  stay green. They only matter if handoff naming changes.
-- `rg -w` over the repo finds no remaining reference to a removed name outside
-  `CHANGELOG.md` and historical docs.
-- A manual run of `skills/context-usage/scripts/reset.py` and of the
-  `reclaim-memory` probe against one Herdr pane.
+- `commands/wrap-up.md` gets `argument-hint: "[--dry-run]"` and reads `$ARGUMENTS`.
+- It owns the scan text. Today step 1 points at `/loose-ends`.
+- With `--dry-run` anywhere in the arguments it prints the loose ends and stops:
+  no file written, nothing staged, committed or pushed. With nothing open it
+  replies exactly `Nothing outstanding.`, as `/loose-ends` does today.
+- Any other argument that starts with `--` is reported as unknown and the command
+  stops. The default mode pushes, so a mistyped `--dryrun` must not reach it. Free
+  text stays allowed as extra context.
+- Without arguments nothing changes.
+
+### `/loose-ends` stub
+
+- A short redirect to `/wrap-up --dry-run`, deleted one release later.
+- It is a prompt, not an alias, so it repeats the read-only rule itself. A model
+  that drops the argument must still not commit.
+- `disable-model-invocation: true` keeps its description out of every session's
+  context, so the saving arrives now and not when the stub goes. Typing the
+  command still works.
+
+### Dependents
+
+- `skills/reclaim-memory/SKILL.md` sends the dry run as its probe. That skill
+  targets old idle sessions, and one of them may still hold the previous
+  `/wrap-up`, which commits and pushes. So the probe carries the rule in its own
+  text: `/wrap-up --dry-run (read-only: list loose ends, do not write, commit or push)`.
+- `skills/context-usage/scripts/reset.py` needs no edit. It sends only `/handoff`,
+  `/clear` and `/pickup` (`:162`, `:195`, `:215`), and D2 keeps those names. A
+  test pins that every custom command it sends exists.
+- `README.md`, `commands/README.md`, `commands/commands.md` and
+  `partials/README.md` name the new form.
+
+### Non-goals
+
+- No change to `/handoff`, `/pickup`, `/todo`, `/clear-check` or the hook.
+- No edit to historical specs, plans or ADRs, nor to `docs/generated/`, which a
+  workflow regenerates.
+
+## Testing
+
+- New `tests/run-wrap-up-dry-run-doc-tests.sh`: the dry-run contract, the stub, the
+  probe, the commands `reset.py` sends, and no stale `/loose-ends` reference.
+- `tests/run-handoff-resume-tests.sh` and `tests/run-handoff-index-tests.sh` stay
+  green, as does the whole suite (`just test`).

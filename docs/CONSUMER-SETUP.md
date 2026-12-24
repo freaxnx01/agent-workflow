@@ -198,6 +198,33 @@ after several clean draft-only runs, enable auto-merge per §2 — including the
    public API list prices regardless of how you authenticated. With a
    `claude setup-token` (Max subscription) token nothing is billed per-token —
    usage counts against subscription limits. Read it as "equivalent API cost".
+8. **The Claude agent runs in a sandbox: git config is read-only.** With the
+   subprocess scrub (#835) the CLI runs the agent's shell inside bubblewrap and
+   masks `.git/config`. The scrub is on only where bubblewrap works (normally on
+   GitHub-hosted runners, after the pipeline installs it); on a runner without a
+   usable `bwrap` the pipeline turns it off, warns that the Claude token is
+   exposed to agent subprocesses, and the rest of this item does not apply —
+   see `docs/RUNNER-REQUIREMENTS.md`. With the scrub on: inside the agent session `git push -u` pushes but then
+   errors on the upstream write, and `git branch --set-upstream-to`,
+   `git remote add` and `git config` fail. Plain `git push origin HEAD:<branch>`
+   and `gh pr create --head <branch>` work, and the prompt says so.
+   bubblewrap also leaves empty read-only placeholder files in the checkout.
+   `scripts/exclude-sandbox-placeholders.sh` lists them in `.git/info/exclude`,
+   so no `git add` stages them:
+   - files: `.bash_profile`, `.bashrc`, `.gitconfig`, `.gitmodules`, `.mcp.json`,
+     `.profile`, `.ripgreprc`, `.zprofile`, `.zshrc`, `.claude/settings.json`,
+     `.claude/settings.local.json`
+   - only as a plain file, a real directory of that name is staged normally:
+     `.claude`, `.claude/agents`, `.claude/commands`, `.idea`, `.vscode`, `scripts`
+   - any other untracked, empty file without a write bit — a placeholder by that
+     test alone. Each one is printed to the run log, the first time it is excluded,
+     as `sandbox placeholder excluded from git: <path>`.
+
+   Trade-off: the two fixed lists apply no such test, so a genuinely new, untracked
+   file on one of their paths is hidden from `git add -A` as well. The agent prompt
+   says so and tells the agent to stage it by name with `git add -f`, and the script
+   prints a `::warning::` for every fixed-list path that holds a real file rather
+   than a placeholder. A tracked file is never affected.
 
 ## 1. Minimum stub
 
@@ -586,6 +613,11 @@ Claude-path labels (`model:opus` / `model:sonnet` / `model:haiku` / `model:fable
 
 - The secret is declared `required: false` at the workflow boundary; consumers that never set `agent: opencode` don't need to provide it.
 - Inside the runner, the OpenCode step (added in #10) reads it via `${{ secrets.OPENROUTER_API_KEY }}`. The value is never logged: `set +x` is applied around any line that interpolates it, and the GitHub Actions runtime auto-masks secret values in log output by default.
+- **Only on the owner's personal-account repos.** opencode's shell tool can read
+  `OPENROUTER_API_KEY`: the Claude subprocess scrub (#835) does not cover it, and
+  isolating it is tracked in
+  [#1007](https://github.com/freaxnx01/agent-workflow/issues/1007). The key is a personal key, so repos of any other
+  account must never be given `OPENROUTER_API_KEY` and must run `agent: claude`.
 
 > **Troubleshooting — `ProviderModelNotFoundError` / "Model not found: openrouter/…".**
 > This is almost always a **missing `OPENROUTER_API_KEY`**, not a bad model id.

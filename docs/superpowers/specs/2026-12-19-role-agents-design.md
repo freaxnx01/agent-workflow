@@ -1,95 +1,104 @@
-# Role agent definitions (`enricher`, `doc-writer`) — draft design
+# Role agent definitions (`enricher`, `doc-writer`) — design
 
 **Issue:** #560
-**Date:** 2026-12-19
-**Status:** draft — written by a headless `/enrich` run and handed to a human
-(`needs-human`). The `[low]` decisions under *Open decisions* have to be settled
-before a plan is written; there is no plan yet on purpose.
+**Date:** 2026-12-19, approved 2026-12-22
+**Status:** approved. The operator confirmed the open decisions on #560 on
+2026-12-22. Where the issue's original sketch differs ("read-only tools and a
+strong model" for `enricher`), this document wins.
 
 ## Intent
 
-Commands that fan out subagents (`/enrich-batch`, `/work`, `/subagent-driven`)
-spawn `general-purpose` agents today and repeat the model and tool expectations
-in prose every time (`commands/enrich-batch.md:110-112`). A Claude Code role
-agent (`.claude/agents/<name>.md` with `model:` / `tools:` frontmatter) states
-that once, so a caller writes `subagent_type: "enricher"` and gets the right tool
-set and a short role prompt. Inspiration: the thin `frontend-dev` /
-`backend-dev` / `qa-engineer` configs in AlexPEClub/ai-coding-starter-kit, which
-set only model, tool access and turn limit.
+Commands that fan out subagents spawn `general-purpose` agents today and repeat
+the role expectations in prose (`commands/enrich-batch.md`, Step 4). A Claude
+Code role agent (`<name>.md` with `tools:` / `model:` frontmatter) states that
+once: a caller writes `subagent_type: "enricher"` and gets the right tool set
+and a short role prompt. Inspiration: the thin configs in
+AlexPEClub/ai-coding-starter-kit.
 
 ## Goals
 
-- Ship role agent definitions from this repo and install them the same way
-  commands, skills and partials are installed.
-- Callers in this repo use them by `subagent_type` instead of `general-purpose`.
-- No regression in the per-issue model choice made by `/enrich-batch`
-  (cost rules, #456).
+- Ship role agent definitions from this repo and install them the way commands,
+  skills and partials are installed.
+- `/enrich-batch` uses `enricher` instead of `general-purpose`.
+- No regression in the per-issue model choice of `/enrich-batch` (cost rules,
+  #456).
 
 ## Non-goals
 
-- The CI pipeline (`agent-implement.yml`). It runs `claude -p` with its own
-  prompt and `--model`; `--agents` injection is a separate change.
-- opencode: it has no agent-definition equivalent. The agents are Claude-only and
-  nothing may depend on them existing (a caller falls back to `general-purpose`).
-- Relying on nested spawning (subagents spawning subagents, Claude Code
-  ≥ 2.1.172). Reported flaky for `general-purpose`; no agent here gets the
-  `Agent` tool.
+- The CI pipeline (`agent-implement.yml`). It has no subagent fan-out.
+- opencode. It has no agent-definition equivalent, so nothing may depend on the
+  agents existing: a caller falls back to `general-purpose`.
+- Nested spawning. No agent here gets the `Agent` tool.
+- Implementer/reviewer leaf workers: #1040.
 
-## Findings that change the issue's sketch
+## Decisions
 
-1. **An `enricher` cannot be read-only.** `/enrich` writes the spec and plan,
-   commits, pushes (`commands/enrich.md:404`), takes and releases a label lock
-   (`commands/enrich.md:271`) and rewrites the issue body
-   (`commands/enrich.md:594`). Removing `Write`/`Edit`/`Bash` breaks every step
-   after brainstorming. The issue's "read-only tools" only fits a *research*
-   role, not the role that runs `/enrich`.
-2. **A pinned model fights the cost rules.** `/enrich-batch` picks Sonnet / Opus
-   / Fable per issue and passes it as the Agent tool's `model` parameter
-   (`commands/enrich-batch.md:68-112`). That parameter overrides the agent's
-   `model:` frontmatter, so a pinned "strong model" would only apply to callers
-   that forget to pass one — the exact case where a cheap default is wanted.
-3. **"Markdown-only" is not expressible as a tool list.** `tools:` allows or
-   denies `Write`/`Edit` as a whole; it cannot scope them to `*.md`. Enforcing it
-   needs either a prompt rule (advisory) or a `PreToolUse` hook (real, but a new
-   hook to ship through `setup/link-hooks.sh`).
+Confirmed by the operator (2026-12-22, "A2–A5: as proposed"):
+
+1. **`enricher` has write tools.** `/enrich` writes and commits the spec and
+   plan, pushes, holds a label lock and rewrites the issue body. A read-only
+   agent cannot run it.
+2. **`enricher` pins no model.** `/enrich-batch` passes `model` per issue, and
+   that parameter overrides frontmatter anyway. A pin would only hit callers
+   that forgot to pass one.
+3. **`doc-writer` is Markdown-only by its role prompt**, on Sonnet. `tools:`
+   cannot scope `Write`/`Edit` to `*.md`; a `PreToolUse` hook was rejected.
+4. **Leaf workers are a follow-up** (#1040).
 
 ## Approaches
 
-- **A. User-level agents, installed by `setup/link-agents.sh` (recommended).**
-  Source in `agents/*.md`, copied to `~/.claude/agents/` with a manifest for
-  pruning, exactly like `setup/link-skills.sh:39-97`; wired into
-  `setup/bootstrap.sh:53-56` before `link-partials`. Works from any repo, which
-  is where `/enrich` and `/work` run.
-- **B. Project-level `.claude/agents/` in each consumer**, distributed by
-  `/sync-ai-instructions`. Rejected: the commands that use the agents are
-  user-level, so the agent would be missing in every repo not yet re-synced.
-- **C. Pipeline-only via `claude -p --agents`.** Rejected for v1: the pipeline
-  has no subagent fan-out today, so there is no caller.
+- **A. User-level agents, installed by `setup/link-agents.sh` (chosen).** Source
+  in `agents/*.md`, copied to `~/.claude/agents/`. Works from any repo, which is
+  where the user-level commands run.
+- **B. Project-level `.claude/agents/`** through `/sync-ai-instructions`.
+  Rejected: missing in every repo not yet re-synced.
+- **C. Pipeline-only via `claude -p --agents`.** Rejected: no caller.
 
-## Proposed design (if A is accepted)
+## Design
 
-| Agent | `tools` | `model` | Role prompt (summary) |
+### Agents
+
+| Agent | `tools` | `model` | Role |
 |---|---|---|---|
-| `enricher` | Read, Grep, Glob, Bash, Write, Edit, Skill | omitted (inherit; callers pass `model`) | Run `/enrich <n> --quick --headless`; never prompt; follow the command's cost rules |
-| `doc-writer` | Read, Grep, Glob, Write, Edit | `sonnet` | Edit Markdown only; never touch code, workflows or scripts |
+| `enricher` | Read, Grep, Glob, Bash, Write, Edit, Skill | omitted | Run `/enrich <n> --headless` for one issue; never prompt; defer to the command for every rule |
+| `doc-writer` | Read, Grep, Glob, Write, Edit | `sonnet` | Edit Markdown files only; report needed code changes instead of making them |
 
-- `agents/README.md` lists each agent and its contract.
-- `/enrich-batch` switches `subagent_type` to `enricher`, still passing `model`.
-- `tests/` gains a fixture test for `link-agents.sh` (copy, idempotence, prune via
-  manifest, `--no-sync`), mirroring the existing `link-skills` test.
-- Implementer/reviewer leaf workers: deferred to a follow-up issue.
+Descriptions are narrow, because Claude also delegates on them unprompted.
+`agents/README.md` lists each agent and its contract.
 
-## Open decisions (for the human)
+### Installer
 
-See the `## Assumptions` block on #560. Most important first:
+`setup/link-agents.sh` takes `--copy` (default), `--link` and `--no-sync`, like
+its siblings. Agents are flat files, so:
 
-1. Is the `enricher` meant to run `/enrich` (needs write tools) or to be a
-   read-only research helper that `/enrich` itself spawns?
-2. Pin a model on `enricher` or leave it to the caller?
-3. Is a prompt-level "Markdown only" enough for `doc-writer`, or does it need a
-   `PreToolUse` hook?
-4. Are implementer/reviewer workers in scope now or a follow-up?
+- it installs every `agents/*.md` except `README.md`;
+- the manifest `~/.claude/agents/.agent-workflow-agents` lists the file names it
+  installed; a later run removes the ones gone upstream, including dangling
+  symlinks, and nothing else;
+- a file of the same name that it did not install is **kept**, with a warning on
+  stderr, unless its content already equals the source. The names are generic
+  enough (`doc-writer`) for a hand-written agent to collide. The run still
+  exits 0.
+
+`setup/bootstrap.sh` runs it after `link-skills` and before `link-partials`,
+which stays last because it can hard-fail on user-owned state.
+
+### Caller
+
+`/enrich-batch` Step 4 uses `subagent_type: "enricher"`, keeps `isolation` and
+`model`, and says: if the Agent tool does not know `enricher`, send the same call
+with `general-purpose`.
+
+## Consequences
+
+- A machine needs a `bootstrap.sh` / `/update-commands` run to get the agents.
+  Until then `/enrich-batch` uses the fallback.
+- `enricher` has no web or MCP tools, which `general-purpose` had. An enrichment
+  that needs web research works from the repo and `gh` only.
+- `doc-writer` has no Bash, so its caller lints and commits.
+- `doc-writer` has no caller in this repo yet; it is used by name or by
+  delegation on its description.
 
 ## Left to the builder
 
-Exact role-prompt wording, the test layout, and README placement.
+Test layout beyond the named cases and README prose.

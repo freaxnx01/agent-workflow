@@ -11,7 +11,9 @@
 #      use h3). More tasks means more file edits + test runs + a regression
 #      pass before the agent can commit/push/open a PR, so it needs a bigger
 #      budget. An issue with NO Implementation Plan section at all (never
-#      enriched) gets UNPLANNED_MAX_TURNS instead -- see below.
+#      enriched) gets UNPLANNED_MAX_TURNS instead -- and so does a plan
+#      section with zero countable task headings (#297), since its size is
+#      equally unknown -- see below.
 #
 # An un-enriched issue is not a small issue. With no plan, the agent has to do
 # the discovery an enriched plan would have handed it -- reading the codebase,
@@ -36,11 +38,12 @@
 #   GH_TOKEN      (or ambient gh auth)
 #
 # Optional environment variables:
-#   DEFAULT_MAX_TURNS  Fallback when an Implementation Plan section exists but
-#                      holds no `### Task N` headings to count.
+#   DEFAULT_MAX_TURNS  Budget for an Implementation Plan holding exactly one
+#                      task heading.
 #                      Default: 50 (matches agent-implement.yml's own default).
 #   UNPLANNED_MAX_TURNS  Budget when the issue has no Implementation Plan
-#                      section at all. Default: 120.
+#                      section, or one with no countable task headings.
+#                      Default: 120.
 #   ISSUE_LABELS       Newline- or space-separated labels. If set, skips the
 #                      `gh issue view --json labels` call. Used by tests.
 #   ISSUE_BODY         Free-form issue title+body string. If set, skips the
@@ -123,24 +126,27 @@ if [[ -z "$chosen" ]]; then
     #
     # Accept `## Task N` as well as `### Task N`. writing-plans emits h2 and
     # the pipeline counted h3 only, so a fully enriched plan could land with
-    # task_count=0 and silently take DEFAULT_MAX_TURNS -- #354 died at 51
+    # task_count=0 and silently take the floor budget -- #354 died at 51
     # turns against a 50 cap with a 6-task plan that should have earned 160
     # (#359).
     task_count="$(grep -cE '^#{2,3} Task [0-9]+' <<< "$ISSUE_BODY" || true)"
     if   (( task_count >= 6 )); then chosen=160; reason="heuristic: ${task_count} plan tasks"
     elif (( task_count >= 4 )); then chosen=120; reason="heuristic: ${task_count} plan tasks"
     elif (( task_count >= 2 )); then chosen=80;  reason="heuristic: ${task_count} plan tasks"
-    else
+    elif (( task_count == 1 )); then
       chosen="$DEFAULT_MAX_TURNS"; reason="heuristic: ${task_count} plan task(s), default budget enough"
-      if (( task_count == 0 )); then
-        # An Implementation Plan with no countable tasks is nearly always a
-        # heading-level mismatch (#359), not a genuinely task-free plan. Say
-        # so: silence here is what let #354 burn a run at the default budget.
-        printf 'warn: an Implementation Plan section is present but has no countable "## Task N" / "### Task N" headings; using the default budget of %s\n' \
-          "$DEFAULT_MAX_TURNS" >&2
-        printf '::warning::Implementation Plan has no countable task headings; budget defaulted to %s turns\n' \
-          "$DEFAULT_MAX_TURNS"
-      fi
+    else
+      # An Implementation Plan with no countable tasks is nearly always a
+      # heading-level mismatch (#359), not a genuinely task-free plan. Its
+      # size is unknown, exactly like a missing plan, so budget it up like
+      # one (#297) -- the floor here is what let #354 burn a run. Say so too:
+      # silence is what made the old floor invisible.
+      chosen="$UNPLANNED_MAX_TURNS"
+      reason='heuristic: plan present but no countable task headings, budgeting for discovery'
+      printf 'warn: an Implementation Plan section is present but has no countable "## Task N" / "### Task N" headings; using the discovery budget of %s\n' \
+        "$UNPLANNED_MAX_TURNS" >&2
+      printf '::warning::Implementation Plan has no countable task headings; budget defaulted to %s turns\n' \
+        "$UNPLANNED_MAX_TURNS"
     fi
   else
     chosen="$UNPLANNED_MAX_TURNS"

@@ -742,7 +742,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@5a6ce84)
+# FILE: agent-workflow/docs/DECISIONS.md (@e94c1a6)
 
 # Architecture Decisions
 
@@ -808,7 +808,7 @@ Every agent step normalizes its output to the existing
 | `duration_ms`                        | number  | wall time of the agent run. Read by `post-run-report.sh`.                                            |
 | `num_turns`                          | number  | conversation turns. Read by `post-run-report.sh`.                                                    |
 | `total_cost_usd`                     | number  | best-effort; `0` if the agent doesn't surface cost (document per-agent). Read by `post-run-report.sh`. |
-| `result`                             | string  | **Load-bearing on failure**: `classify-failure.sh` pattern-matches this to bucket the failure (`rate_limit` / `api_auth` / `transient` / `task_failure` / `bug`). An empty / missing `result` on `is_error: true` falls through to `bug`. On success, surfaced in the run-report comment. New-agent adapters MUST populate this on errors so the regex hits its OpenRouter-flavored cases (added in #10) or its existing Claude-flavored ones. |
+| `result`                             | string  | **Load-bearing on failure**: `classify-failure.sh` pattern-matches this to bucket the failure (`rate_limit` / `api_auth` / `transient` / `task_failure` / `bug`). An empty / missing `result` on `is_error: true` falls through to `bug`. On success, surfaced in the run-report comment. New-agent adapters MUST populate this on errors so the regex hits its OpenRouter-flavored cases (added in #10) or its existing Claude-flavored ones. Load-bearing on success too, but only its FIRST line: `detect-token-expiry.sh` (#974) reads the `PIPELINE-TOKEN-EXPIRED` marker there, so an adapter must carry the agent's closing message through verbatim rather than summarizing or re-wrapping it. |
 | `usage.input_tokens`                 | number  | totals across the run. Read by `post-run-report.sh`.                                                 |
 | `usage.output_tokens`                | number  | totals across the run.                                                                               |
 | `usage.cache_creation_input_tokens`  | number  | `0` for agents without prompt caching.                                                               |
@@ -2667,7 +2667,9 @@ retry model, which takes the pipeline as the single source of truth
    `counts` answers the cap's own question, so consumers need not re-implement
    it: `false` for a pause class, `false` for a non-start (`turns == 0` **and**
    `cost_usd == 0`, or the rejected headless ask of #525, which does turns and
-   spends money but is still not an attempt at the work), `true` otherwise. `attempt` is omitted when `counts` is
+   spends money but is still not an attempt at the work, or a pipeline-token
+   expiry of #974, `class` `token_expired`, which ends on the pipeline's own
+   credential), `true` otherwise. `attempt` is omitted when `counts` is
    `false`, because the cap computes its number before the agent runs and a
    non-start or pause would otherwise carry the same number as the next real
    run — this way every attempt number appears on exactly one marker. It is
@@ -5602,7 +5604,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@5e9ad0e)
+# FILE: bridge/README.md (@9af4b3e)
 
 # bridge
 
@@ -5621,7 +5623,7 @@ A repo picker and agent-session launcher. Walks `~/repos/`, presents an fzf pick
 └── git-forgejo/<repo>/
 ```
 
-Each forge directory has an `.envrc` (loaded by direnv) that exports the appropriate token: `GH_TOKEN`, `GITLAB_TOKEN`, `FORGEJO_TOKEN`. Discovery is purely path-pattern based — no sidecar config.
+Each forge directory has an `.envrc` (loaded by direnv) that exports the appropriate token: `GH_TOKEN`, `GITLAB_TOKEN`, `FORGEJO_TOKEN`. The Forgejo scope must also export `BRIDGE_FORGEJO_API` (the instance's base URL) — it has no default, and bridge refuses the call rather than send the token to a host you did not configure. Discovery is purely path-pattern based — no sidecar config.
 
 | Path pattern | Forge | Owner | Visibility |
 |---|---|---|---|
@@ -5876,7 +5878,7 @@ Tab completion: run `bridge.exe init --shell powershell` and paste the printed l
 - GitHub API `per_page=100`: owners with 100+ repos in a single visibility will be truncated.
 - Forgejo owner is hardcoded to `freax` in path-inference.
 
-# FILE: bridge/docs/cockpit.md (@abde21f)
+# FILE: bridge/docs/cockpit.md (@f532641)
 
 # Cockpit (WebUI), the Inbox and the Pipeline board
 
@@ -6053,6 +6055,15 @@ re-read on every refresh, so config edits show without restarting `serve`.
   nightly count/cap, global open PRs/cap, paused, last tick, and each lane's mode
   and count. Same figures as `bridge dispatch status`.
 
+The **global open-PR gate is an approximation.** The preview counts open agent
+PRs only in the repos this cockpit collects them for: in-scope repos (see "Repo
+scope"), and among those only wired GitHub repos with a Ready or Held candidate.
+The real tick counts them in every discovered GitHub repo. So when agent PRs
+are open in a hidden repo, or in a repo with no candidate, the strip can show
+the gate open and a Ready badge `next` while the tick refuses with the global
+open-PR cap. Closing the gap would cost forge calls for hidden repos, which the
+scope exists to avoid.
+
 A failed preview shows under `errors` with source `dispatch`; the last good
 preview is kept.
 
@@ -6071,6 +6082,13 @@ so it shows dry-run and live ticks alike. Read-only: no buttons.
   and opens the latest.
 - **Tick detail:** the ranked list from that tick: rank, verdict, deciding rung,
   skip reason, and the gates at that moment.
+- **Repo scope:** the summary and the tick detail list in-scope entries only,
+  but not silently — a note says "N entries from repos outside this instance's
+  scope" with a `show` / `hide` toggle that re-loads with `?scope=all`. The
+  dispatcher's repo set comes from `dispatch.json`, not from this instance's
+  scope, so it can still act on repos the cockpit hides, and those actions
+  spend budget and open PRs. A tick header's picked/skipped counts reflect the
+  in-scope decisions unless they are revealed.
 
 ## Stats area
 
@@ -6121,7 +6139,7 @@ you reach `usage.weekly_budget_usd` only when you have calibrated one.
 
 ### `GET /api/usage/weekly`
 
-Open and read-only, like `GET /api/dispatch/history`. Memoized for 60 s; the
+Read-only and guarded, like `GET /api/dispatch/history`. Memoized for 60 s; the
 first call after a restart scans the whole transcript tree and can take
 seconds. Other methods get `405`; a transcript, ledger or config read error
 gets `502`.
@@ -6164,6 +6182,68 @@ Classification is first match wins:
 4. `ai-implement`: already dispatched, not a candidate (its workflow run shows under Running).
 5. Otherwise, on a wired GitHub repo: `dispatch.Eligible` decides. Eligible: Ready. Rejected with `outside active milestone` or `open PR`: Held. Rejected with `no implementation plan` or `empty body`: Needs enrichment, with that reason shown as a badge on the card (these can be enriched; Enrich accepts them). Any other rejection is dropped. On unwired or non-GitHub repos such issues are dropped.
 
+## Repo scope
+
+One serve instance does not have to show every clone under the repos root. A
+host file names the repos this cockpit is about:
+
+`$XDG_CONFIG_HOME/bridge-serve/repos.json`, else
+`~/.config/bridge-serve/repos.json` — the directory that already holds serve's
+`env`.
+
+```json
+{
+  "scope": {
+    "exclude": ["github:freaxnx01/*"],
+    "include": ["github:freaxnx01/bridge",
+                "github:freaxnx01/ai-instructions",
+                "github:freaxnx01/agent-workflow"]
+  }
+}
+```
+
+- Keys are `forge:owner/name`; patterns are `path.Match` globs, so `*` does not
+  cross the `/`. Both sides are matched lower-cased, so a `FreaxNX01/Bridge`
+  clone cannot slip past `github:freaxnx01/*`.
+- A repo is **in scope unless** an `exclude` pattern matches it **and** no
+  `include` pattern does. No file, or no `scope` key, means every repo is in
+  scope — today's behaviour on a host that never wrote the file. Unknown
+  top-level keys are ignored.
+- The file is re-read on **every collect** (so at most 60 s old): a repo newly
+  hidden by an edit leaves the board within one runs tick. `GET /api/repos` and
+  the dispatcher history re-read it once **per request** — once, not once per
+  repo or per decision, so a single response judges everything it carries
+  against the same scope.
+
+What an out-of-scope repo does:
+
+- It costs **no forge call at all** — no issues, PRs, milestones, runs,
+  comments, merge evidence or repo detail. The scope is applied before the
+  per-repo fan-out, not after it.
+- It is absent from `GET /api/pipeline`, `GET /api/inbox`, `GET /api/repos`
+  (list and detail — the detail answers `404`), and from the board's sessions:
+  a session running in a hidden clone or one of its `.worktrees/` disappears
+  with it rather than showing as an unattributed card. A source error it raised
+  before it was hidden (`issues owner/name`, `runs owner/name`) leaves `errors`
+  with it, so the board stops naming it.
+- Enrich, dispatch, clear-lock, merge and diff refuse it exactly as they refuse
+  an unknown repo (`409 not on the board` / `not on the inbox`), because they
+  look the card up on the board first.
+
+The hiding is never silent: the header shows "N repos hidden by scope" with the
+patterns as its tooltip, and `GET /api/pipeline` carries `scopeHidden`.
+
+A malformed file — invalid JSON, a pattern `path.Match` rejects, a pattern
+without a `forge:` prefix, or `include` patterns with no `exclude` (which would
+hide nothing, since `include` only re-admits what an `exclude` hid) — keeps the **last good scope** (no scope at all when
+there has not been one yet, so a typo on a fresh host hides nothing). It shows
+under `errors` with source `scope` and logs one warning per distinct error, not
+one per minute.
+
+**Not scoped:** `bridge dispatch` (`dispatch.json` owns the dispatcher's repo
+set — see the Dispatcher area below), `GET /api/overview`, `GET /api/agents`,
+`/api/capture/` and `/api/tools/`.
+
 ## Refresh intervals and rate limits
 
 | Source | Interval |
@@ -6182,9 +6262,9 @@ while the old data stays on the board. To spare the GitHub rate limit:
   another head SHA, older than the issues interval, or had checks still
   running. Waiting agent PRs are single digits in practice.
 - The issue detail re-reads a thread at most once a minute; inside that window
-  it is answered from the collector's comment cache. The endpoint is open, so
-  without the window any page the operator visits could loop it and exhaust the
-  token's hourly REST quota.
+  it is answered from the collector's comment cache. It is the one read that
+  can reach the forge, so without the window a page looping it could exhaust
+  the token's hourly REST quota.
 - The merge card's diff is read only when the operator taps `[diff ▸]`: the PR's
   head, its files, and the head again (three calls), cached per
   `(repo, pr, headSha)`, and only ever for a PR the inbox is already showing. It
@@ -6192,9 +6272,9 @@ while the old data stays on the board. To spare the GitHub rate limit:
 
 ## API
 
-All JSON. `GET` is open (LAN) with one exception — `GET /api/inbox/diff`, the
-only read that serves source code, needs the bearer token — and `POST` is
-guarded (see Auth).
+All JSON. Every route below needs `BRIDGE_API_TOKEN` as
+`Authorization: Bearer <token>`, and answers `503` when the token is unset.
+Only the page itself and `GET /api/events` are open (see Auth).
 
 ### `GET /api/pipeline`
 
@@ -6208,7 +6288,9 @@ guarded (see Auth).
   "collectedAt": {"issues": "RFC3339", "runs": "RFC3339", "sessions": "RFC3339"},
   "intervalsSeconds": {"issues": 600, "runs": 60, "sessions": 5},
   "errors": [{"source": "issues owner/name", "error": "", "since": "RFC3339"}],
-  "skipped": [{"forge": "ado", "repos": 10}]
+  "skipped": [{"forge": "ado", "repos": 10}],
+  "scopeHidden": 0,
+  "scope": {"exclude": ["github:freaxnx01/*"], "include": ["github:freaxnx01/bridge"]}
 }
 ```
 
@@ -6223,9 +6305,13 @@ entry per forge with its repo count, sorted by forge; those repos are not
 errors. A GitHub or Forgejo repo without a token still shows under `errors`. `issue`, `url`,
 `sessionId` and `cwd` are omitted when empty.
 
+`scopeHidden` is how many local repos this instance's scope keeps off the board
+and is always present; `scope` names the patterns doing it and is omitted when
+no scope is active (see "Repo scope").
+
 ### `GET /api/inbox`
 
-Open and read-only, like `GET /api/pipeline`.
+Read-only and guarded, like `GET /api/pipeline`.
 
 ```json
 {
@@ -6263,14 +6349,13 @@ A `merge` card carries one extra field, omitted on every other kind:
 `review` is `null` when no trusted comment carried a verdict; `blocking` and
 `nits` are omitted for the `fallback` source, which does not carry counts.
 `reason` is `""` exactly when `canMerge` is true, and the card's own `reason` is
-`ready to merge` or that same blocker. `files` carries no `patch`: this endpoint
-is open, so it never serves source code — the patches come from
-`GET /api/inbox/diff` below.
+`ready to merge` or that same blocker. `files` carries no `patch`: the inbox payload never
+serves source code — the patches come from `GET /api/inbox/diff` below.
 
 ### `GET /api/inbox/{owner}/{repo}/{number}`
 
 One issue plus its full run history, newest first. The issue must be one of the
-collector's inbox candidates — the endpoint is open, so it reads nothing the
+collector's inbox candidates, so a caller with the token still reads nothing the
 inbox does not already list. The thread is read live unless it was read less
 than a minute ago (see Refresh intervals and rate limits):
 
@@ -6296,17 +6381,26 @@ than a minute ago (see Refresh intervals and rate limits):
                "evaluatedTicks": 14, "pickedTicks": 3, "topReason": "type: bug vs feat"}],
   "ticks": [{"at": "RFC3339", "mode": "dry-run|live", "trigger": "timer|manual",
              "outcome": "decided", "pickedCount": 1, "skippedCount": 6,
-             "candidates": [{"repo": "owner/name", "issue": 12, "dispatch": true}]}]
+             "candidates": [{"repo": "owner/name", "issue": 12, "dispatch": true}]}],
+  "scopeHidden": 0
 }
 ```
 
 `topReason` is the most frequent `rank_reason` among the ticks that picked the
 issue, else its most frequent skip reason.
 
+Decisions about repos outside this instance's scope are left out before the
+records are summarized; `scopeHidden` counts the distinct `owner/repo#issue`
+they cover. `?scope=all` puts them back — `scopeHidden` is reported either way,
+so the UI's note stays there to toggle back with.
+
 ### `GET /api/dispatch/ticks/{at}`
 
-One full journal record (`at` as RFC3339, exactly as in `ticks[].at`). `400` for a
-malformed timestamp, `404` when no tick has that time.
+One full journal record (`at` as RFC3339, exactly as in `ticks[].at`) plus
+`scopeHidden` for that record. `400` for a malformed timestamp, `404` when no
+tick has that time. `?scope=all` as above. The record's `repos` — the repos the
+tick scanned — is scoped like its decisions, so a hidden repo is not named
+there either.
 
 ### `POST /api/pipeline/refresh`
 
@@ -6400,13 +6494,12 @@ The read-only per-file diff of the PR on an issue's merge card, loaded lazily
 when the operator taps `[diff ▸]`. `number` is the **issue**; the PR is
 whichever one the card shows.
 
-**This is the only token-guarded `GET`.** Every other read is open on the LAN,
-but the diff is the one that serves source code — of private repos included —
-so it needs `BRIDGE_API_TOKEN` as `Authorization: Bearer <token>`
-(`requireTokenConfigured` + `requireBearer`). There is deliberately **no**
-Origin check, unlike the writes: browsers send no `Origin` on a same-origin
-`GET`, and a bearer header is never attached cross-site, so the read is not
-CSRF-able and an Origin requirement would only break legitimate clients.
+Like every read it needs `BRIDGE_API_TOKEN` as
+`Authorization: Bearer <token>` (`requireTokenConfigured` + `requireBearer`).
+**This is the one route with no Origin check at all** — not even the lenient
+one the other reads use: browsers send no `Origin` on a same-origin `GET`, and
+a bearer header is never attached cross-site, so the read is not CSRF-able and
+an Origin requirement would only break legitimate clients.
 
 The issue must be a `merge` card of the current snapshot; otherwise the answer
 is `409 not on the inbox` and **no forge call is made**. There is no way to ask
@@ -6480,12 +6573,43 @@ rejected for any other agent.
 
 ## Auth
 
-- Writes need `BRIDGE_API_TOKEN` as `Authorization: Bearer <token>`. If it is unset, the write endpoints answer `503` and do nothing.
-- `GET /api/inbox/diff` needs the same token (but no `Origin`): it is the one read that serves source code. See its section above.
-- `GET /api/usage/weekly` is open, like `GET /api/dispatch/history`. It serves no source code and no secrets, but it does name this host, its projects (home-relative; absolute for work outside `$HOME`), its worktrees and its session IDs — metadata about what you work on. That is fine on the loopback default and on the trusted LAN the service binds to. Reach the cockpit from a phone over a tunnel (or a VPN), not by binding it to a network you do not own.
+Every HTTP route that can return private-repo data requires `BRIDGE_API_TOKEN`
+as `Authorization: Bearer <token>`. If the token is unset, those routes answer
+`503`. Only the page itself and `/api/events` (event names, no data) are open.
+
+That is every route the server serves, except the two named open ones:
+
+| Route | Guard |
+|---|---|
+| `/api/tools/*`, `GET`/`POST /api/repos`, `GET /api/repos/{owner}/{name}`, `POST /api/capture/{idea,issue}`, `GET /api/agents`, `GET /api/pipeline`, `GET /api/inbox`, `GET /api/inbox/{owner}/{repo}/{n}`, `GET /api/dispatch/*`, `GET /api/usage/weekly`, `GET /api/overview` | token configured + bearer + allowed `Origin` if one is present |
+| `POST /api/pipeline/{refresh,enrich,dispatch,clear-lock,clear-reenrich}`, `POST /api/inbox/merge` | token configured + bearer + an `Origin` on the allowlist, which these **require** |
+| `GET /api/inbox/diff` | token configured + bearer, and no `Origin` check at all |
+| `GET /api/events`, `/` and the page assets | open |
+
+- Without the token no route serves anything: the cockpit shows the server's
+  `BRIDGE_API_TOKEN not set` message instead of data, and capture and repo
+  creation stop working on that host. Any script that reads these endpoints
+  must send the bearer.
+- A missing `Origin` passes on everything in the first row (a browser sends
+  none on a same-origin `GET`); one that is present must be on the allowlist
+  below, otherwise `403`. That lenient check covers the **writes** in that row
+  too — `POST /api/repos`, `POST /api/capture/{idea,issue}` and, under
+  `--allow-writes`, `POST /api/tools/put_file` — even though they change state:
+  their callers are FlowHub and scripts, which send no `Origin` at all. Only
+  the pipeline actions and `POST /api/inbox/merge` **require** one; the page is
+  their only caller. The bearer is what defends the lenient routes — it lives
+  in the page's `localStorage` and is never attached to a cross-site request —
+  so a new write route added to that row inherits no `Origin` check worth
+  relying on.
+- `GET /api/usage/weekly` is guarded for the same reason as the rest: it serves
+  no source code and no secrets, but it does name this host, its projects
+  (home-relative; absolute for work outside `$HOME`), its worktrees and its
+  session IDs — metadata about what you work on, private repos included. Reach
+  the cockpit from a phone over a tunnel (or a VPN), not by binding it to a
+  network you do not own.
 - The `Origin` header must be `localhost:<port>`, `127.0.0.1:<port>`, or an entry in `BRIDGE_COCKPIT_ORIGINS` (comma-separated `host[:port]`). The allowlist is explicit and never derived from the request's `Host`, which defends against DNS rebinding.
-- `bridge-serve.service` binds `0.0.0.0:7777` because FlowHub needs `/api/capture` over the LAN. Reads are therefore LAN-open, as they were before; writes still need token and origin.
-- The page stores the token in the browser after you enter it once with the 🔑 button.
+- `bridge-serve.service` binds `0.0.0.0:7777` because FlowHub needs `/api/capture` over the LAN. Everyone who reaches that port needs the token, so a LAN neighbour reads nothing.
+- The page stores the token in the browser after you enter it once with the 🔑 button. It never prompts on its own: a read refused for want of one says so, and a stored token the server rejects opens the dialog once.
 - `BRIDGE_PIPELINE_BOTS` (comma-separated GitHub logins, default
   `github-actions[bot]`) are the identities the merge card trusts for PR
   authorship **and** for the review verdict. A repo whose pipeline runs under
@@ -6536,7 +6660,7 @@ rejected for any other agent.
 5. Open the page and enter the token once with the 🔑 button.
 6. Click Enrich on one GitHub issue and check that a session card appears under Running.
 
-# FILE: bridge/docs/dispatch.md (@abde21f)
+# FILE: bridge/docs/dispatch.md (@b2e946b)
 
 # bridge dispatch
 
@@ -6648,7 +6772,9 @@ Four independent bounds limit dispatch, checked in this order:
 3. **Global open-PR cap** — Limits the operator's review capacity across all repos. Default: 3 open agent PRs total. Once reached, no further dispatch until some close.
 4. **Per-repo WIP cap** — Prevents conflicting concurrent PRs in one repo by limiting open agent PRs per repo. Default: 1 per repo. Configured per-repo via overrides in `dispatch.json`. Example: `"overrides": {"quotes": 2}` allows 2 concurrent PRs in the `quotes` repo.
 
-An **open agent PR**, for both the global and the per-repo cap, is an open PR that closes one of the repo's open issues **and** was opened by a trusted pipeline identity — the logins in `BRIDGE_PIPELINE_BOTS`, the same list the attempt cap and the merge card use (unset means `github-actions[bot]` alone). A PR the operator wrote by hand never holds a slot, whatever its body says. A repo whose pipeline opens PRs under its own GitHub App must list that App's bot login (REST form, e.g. `freaxnx01-pipeline[bot]`), or its PRs do not count and the repo can get a second concurrent PR. An agent PR whose **required** checks (branch protection or ruleset) have concluded red does not hold a slot either: it stays open for review, but no longer blocks the rest of the night. A required check still running keeps the slot, as does a PR whose checks could not be read. This costs one GraphQL call per open agent PR per tick; the cockpit preview reads the same, so its badges match the tick.
+An **open agent PR**, for both the global and the per-repo cap, is an open PR that closes one of the repo's open issues **and** was opened by a trusted pipeline identity — the logins in `BRIDGE_PIPELINE_BOTS`, the same list the attempt cap and the merge card use (unset means `github-actions[bot]` alone). A PR the operator wrote by hand never holds a slot, whatever its body says. A repo whose pipeline opens PRs under its own GitHub App must list that App's bot login (REST form, e.g. `freaxnx01-pipeline[bot]`), or its PRs do not count and the repo can get a second concurrent PR. An agent PR whose **required** checks (branch protection or ruleset) have concluded red does not hold a slot either: it stays open for review, but no longer blocks the rest of the night. A required check still running keeps the slot, as does a PR whose checks could not be read. This costs one GraphQL call per open agent PR per tick; the cockpit preview reads the same for the PRs it collects, but it collects them only for in-scope wired repos with a candidate, so its global count can fall short of the tick's (see "Dispatch verdicts and the gate strip" in `docs/cockpit.md`).
+
+A **dispatched run that has not opened its PR yet** holds a slot too: an open issue carrying `ai-implement`, with neither `ai:done` nor `ai:failed` and no open PR closing it, counts exactly like an open agent PR (per repo always, globally unless its lane is autonomous). Without this, a tick fired while an earlier dispatch is still implementing sees a free slot and dispatches on top of it (#431). A run that dies without posting a report keeps its slot until the issue is relabelled; a re-dispatched retry keeps `ai:failed` and so does not hold one.
 
 All four must pass before an issue is dispatched. Dry-run shows which bound (if any) caused a skip (the first one that was exceeded in the order above). An autonomous lane's candidates skip the nightly and global caps entirely (see "Autonomy lanes" below) but still respect a lane cap and the per-repo WIP cap.
 
@@ -6715,6 +6841,7 @@ Bridge dispatch checks and creates these labels:
 | `needs-enrichment` | Issue lacks clear task description; skip until enriched | Bridge intake (`/api/capture/issue`, MCP `create_issue`) or manual |
 | `parked` | Issue reached the pipeline's attempt cap; skip until manually unparked. Legacy spelling `🧊 parked` is still read, never written | Agent-workflow (`check-attempt-cap.sh`) |
 | `ai-implement` | Selected for dispatch; ready for the pipeline | Bridge dispatch (on selection) |
+| `billing:team`, `billing:personal` | Which Claude subscription the run bills to | Bridge dispatch (from `host.conf`, before the trigger) or `/gh:implement` |
 | `ai:done`, `ai:failed`, `ai:partial` | How the last run ended | Agent-workflow pipeline |
 | `ai:paused` | The pipeline paused the issue (e.g. out of credits); `pipeline-resume.sh` picks it up again | Agent-workflow pipeline |
 | `ai:review-blocked` | The review step could not run | Agent-workflow pipeline |
@@ -6722,6 +6849,41 @@ Bridge dispatch checks and creates these labels:
 | `ai:runner-blocked` | No runner could take the job | Agent-workflow pipeline |
 | `ai:checks-blocked` | The PR's checks could not complete | Agent-workflow pipeline |
 | `size:s`, `size:m`, `size:l` | Issue complexity estimate (small, medium, large) | Manual (operator) |
+
+### Billing label
+
+The pipeline picks its Claude OAuth secret from the issue's `billing:*` label.
+Without one it falls back to the repo's default `CLAUDE_CODE_OAUTH_TOKEN`, so a
+run bills whatever that secret happens to hold rather than the subscription of
+the host that dispatched it. Before the trigger lands, bridge therefore applies
+the host's label and removes the opposite one — for a new dispatch and for a
+retry alike.
+
+The setting is the `billing` key of agent-workflow's host config, the same file
+`/gh:implement` reads: `$AGENT_WORKFLOW_HOST_CONF` when set, otherwise
+`~/.config/agent-workflow/host.conf`. `XDG_CONFIG_HOME` is deliberately not
+consulted — honouring it here would let bridge and `/gh:implement` read
+different files.
+
+| `host.conf` | Result |
+|---|---|
+| file missing, or no `billing` key | no label; same calls as before |
+| `billing=team` / `billing=personal` | that label, opposite removed |
+| `billing=` | error |
+| any other value, including `Team` | error |
+| not a regular file, or unreadable | error |
+
+Syntax is `key=value`; whitespace around the line, key and value is trimmed,
+blank lines, `#` lines and other keys are ignored, and the last `billing` line
+wins. A trailing comment is part of the value, so `billing=team # x` is an
+error.
+
+An error, or a failing label call, stops the tick before any trigger is sent:
+the issue is not dispatched, no run is booked, and the error names the issue,
+the file and the value. Because the setting is host-wide, later issues in the
+same tick are not attempted either. The lane's own `labels` list is applied
+unchanged, so a lane that lists a `billing:*` label itself can still end up with
+both on an issue.
 
 ## When a run fails
 
@@ -6880,6 +7042,9 @@ swap in exactly this order:
 2. remove `ai-implement`
 3. add the lane's labels — this is what fires the pipeline
 4. remove `ai:retrying`
+
+The host's billing label is applied before step 1, so a billing failure leaves
+no `ai:retrying` behind.
 
 A failure stops the sequence and the error names the step. `ai:failed` is never
 touched; the next run report replaces the status label. (`workflow_dispatch`
@@ -7124,7 +7289,7 @@ journalctl --user -u bridge-dispatch -n 20
 
 Dry-run changes nothing in the forge, so there is no risk. The first real dispatch run is a deliberate choice after validation.
 
-# FILE: bridge/docs/mcp-cheatsheet.md (@67f9f09)
+# FILE: bridge/docs/mcp-cheatsheet.md (@f532641)
 
 # Bridge MCP — cheat sheet
 
@@ -7233,7 +7398,8 @@ and listens until `SIGINT`/`SIGTERM` (graceful shutdown, 10s drain).
 | `BRIDGE_MCP_PUT_FILE_ALLOWLIST` | no | Overrides `--put-file-allowlist` when set |
 | `BRIDGE_AUDIT_LOG_PATH` | no | Where confirmed writes are logged (default `~/.local/state/bridge/audit.jsonl`, or under `$XDG_STATE_HOME`) |
 | `BRIDGE_MCP_ISSUER`, `BRIDGE_OIDC_*`, … | with `--auth=oauth` | See the README's `--auth=oauth` section for the full list |
-| `BRIDGE_GITHUB_API` / `BRIDGE_FORGEJO_API` | no | Override the default API base URLs (self-hosted Forgejo, GitHub Enterprise, etc.) |
+| `BRIDGE_GITHUB_API` | no | Override the GitHub API base URL (GitHub Enterprise); defaults to `api.github.com` |
+| `BRIDGE_FORGEJO_API` | for any Forgejo access | The Forgejo instance's base URL, e.g. `https://git.example.com`. There is **no default**: without it every Forgejo call fails rather than send your token to a host you did not choose. Set it next to `FORGEJO_TOKEN` in the `git-forgejo` `.envrc`, or in the service's `EnvironmentFile` |
 
 Per-owner **GitHub** tokens and the single **Forgejo** token are resolved the
 same way the rest of `bridge` resolves them — via `direnv` in each repo's
@@ -7387,8 +7553,10 @@ don't speak MCP:
 | `POST` | `/api/tools/search_code` | same JSON as the MCP `search_code` tool |
 | `POST` | `/api/tools/put_file` | same JSON as the MCP `put_file` tool |
 
-Guarded by the same `BRIDGE_API_TOKEN` bearer that guards `/api/capture/`
-(reads included). `put_file` returns **403** when the server was built
+Guarded by the same `BRIDGE_API_TOKEN` bearer that guards every other data
+route of `bridge serve`: it is **mandatory**, and without `BRIDGE_API_TOKEN`
+set on the server `/api/tools/` answers `503` before any tool is looked up
+(#518). `put_file` returns **403** when the server was built
 with `ReadOnly: true` — the exact behaviour MCP achieves by not
 registering the tool. `put_file` without `confirm: true` returns the
 handler's draft as a `200`, not an error. `search_code` is GitHub-only:
@@ -7410,8 +7578,8 @@ bridge serve --allow-writes
 `BRIDGE_MCP_READONLY=1` always wins, whatever the flag says.
 
 The default is deliberate. `bridge serve` had no write surface before `/api/tools/`
-existed, and `requireBearer` disables auth entirely when `BRIDGE_API_TOKEN` is unset —
-so a writable default could mean an unauthenticated file-write endpoint on the WebUI port.
+existed, and read-only keeps the blast radius of a leaked token to reads — the
+route itself is unreachable without the token either way.
 
 # FILE: bridge/docs/positioning.md (@e9529a8)
 

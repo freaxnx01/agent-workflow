@@ -652,30 +652,47 @@ out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$mixed" \
 assert_contains "$out" 'chosen: 80' "mixed h2+h3 counts twice (documented, not guarded)"
 
 # A plan section with no countable tasks at all is almost always a
-# heading-level bug (#359), not a genuinely task-free plan. It still takes
-# the default budget, but it must not do so silently — silence here is
-# exactly what let #354 burn a run at the default cap.
+# heading-level bug (#359), not a genuinely task-free plan. Its size is
+# unknown, exactly like a missing plan, so it takes the discovery budget
+# (#297) — and it must say so, not claim "default budget enough". This is
+# also the #193 regression: a plan with no countable headings once crashed
+# the script outright, so the exit-0 check stays.
 nostasks="$(printf '## Implementation Plan\n\nProse only, no numbered tasks.\n')"
 ec="$(run_capture_ec env ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY="$nostasks" bash "$CLASSIFY_TURNS")"
 assert_equals "$ec" "0" "zero-task plan → exit 0, no crash"
 out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
        bash "$CLASSIFY_TURNS" 2>&1)"
-assert_contains "$out" 'chosen: 50'   "zero-task plan still takes the default"
+assert_contains "$out" \
+  'chosen: 120 (heuristic: plan present but no countable task headings, budgeting for discovery)' \
+  "zero-task plan → discovery budget, not the floor"
+assert_not_contains "$out" 'default budget enough' "zero-task plan does not claim a size"
 assert_contains "$out" 'no countable' "zero-task plan warns"
 assert_contains "$out" '::warning::'  "zero-task plan emits an Actions annotation"
+assert_contains "$out" 'budget defaulted to 120 turns' "the annotation reports the budget actually chosen"
+
+# UNPLANNED_MAX_TURNS env override applies on the zero-task branch too.
+out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
+       UNPLANNED_MAX_TURNS=160 bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 160 (heuristic: plan present but no countable task headings' \
+  "UNPLANNED_MAX_TURNS env override applied on a zero-task plan"
+
+# An explicit turns:* label still beats a zero-task plan (stage 1 wins).
+out="$(ISSUE_LABELS=$'ai-implement\nturns:50' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
+       bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 50 (label turns:50)' "turns:50 label beats a zero-task plan"
 
 # ...and a plan that does size must NOT warn.
 out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY="$(plan_body '###' 4)" bash "$CLASSIFY_TURNS" 2>&1)"
 assert_not_contains "$out" '::warning::' "a sized plan warns about nothing"
 
-# DEFAULT_MAX_TURNS env override still applies on the plan-present-but-zero-tasks
-# branch (a plan section exists, so its size is known to be small).
-out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r ISSUE_BODY="$nostasks" \
-       DEFAULT_MAX_TURNS=30 bash "$CLASSIFY_TURNS" 2>/dev/null)"
-assert_contains "$out" 'chosen: 30 (heuristic: 0 plan task(s), default budget enough)' \
-  "DEFAULT_MAX_TURNS env override applied"
+# DEFAULT_MAX_TURNS keeps exactly one use: a one-task plan, whose size IS known
+# to be small. The env override still applies there.
+out="$(ISSUE_LABELS='ai-implement' ISSUE_NUMBER=1 REPO=o/r \
+       ISSUE_BODY="$(plan_body '###' 1)" DEFAULT_MAX_TURNS=30 bash "$CLASSIFY_TURNS" 2>/dev/null)"
+assert_contains "$out" 'chosen: 30 (heuristic: 1 plan task(s), default budget enough)' \
+  "DEFAULT_MAX_TURNS env override applied on a one-task plan"
 
 # No "## Implementation Plan" section at all → UNPLANNED_MAX_TURNS, NOT the floor.
 # An un-enriched issue does not mean "small"; it means the agent has to do the
@@ -1316,6 +1333,12 @@ done
 
 # The prompt tells the reviewer elided lines are out of scope.
 assert_contains "$(cat "$ROOT/scripts/lib/review-prompt.md")" 'elided by review-pr.sh' "review prompt explains elided lines (#490)"
+
+# The prompt tells the reviewer to recount summary claims against the
+# items it verified one by one (#348).
+review_prompt_text="$(cat "$ROOT/scripts/lib/review-prompt.md")"
+assert_contains "$review_prompt_text" 'Aggregate claims — check the rollup' "review prompt has the rollup-check section (#348)"
+assert_contains "$review_prompt_text" 'Four recipes, four fixtures' "rollup section carries the #348 worked example"
 
 # Malformed agent JSON → retried once, then review_failed (#490)
 out="$(review_run review-malformed.json)"
@@ -4037,6 +4060,13 @@ assert_contains "$out" 'class=agent_timeout' "agent-timeout fixture → agent_ti
 out="$(RESULT_FILE="$FIXTURES/result-api-auth.json"           bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=api_auth'     "api-auth fixture → api_auth"
 
+# #974: the agent stops at an expired pipeline token, so the run ends cleanly
+# and detect-token-expiry.sh relabels it. Its own class, and a retrying one:
+# the redispatch mints a fresh token, which api_auth's operator fix does not.
+out="$(RESULT_FILE="$FIXTURES/result-token-expired.json"      bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=token_expired' "token-expired fixture → token_expired"
+assert_contains "$out" 'pause=false'         "token-expired fixture → not a pause class"
+
 # OpenCode-flavored result fixtures (canonical shape, post-adapter)
 out="$(RESULT_FILE="$FIXTURES/result-opencode-success.json"      bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=success'      "result-opencode-success.json → success"
@@ -5012,6 +5042,60 @@ assert_contains "$(RESULT_FILE="$log402_result" bash "$CLASSIFY_FAIL")" 'class=r
   "the log-402 subtype still classifies as rate_limit"
 rm -f "$log402_result"
 
+section "a pipeline-token expiry in the run report (#974)"
+
+# The agent opens its draft PR early, so the expiry commonly lands on a run
+# whose work is already pushed. Graded against that PR like a timeout or a 402,
+# never reported as a plain failure over an existing PR.
+TOKEN_EXPIRED_RESULT="$FIXTURES/result-token-expired.json"
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=3,4 \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':warning: stopped: token_expired (the pipeline token expired mid-run): plan task(s) 3, 4 have no file in the PR' \
+  "token expiry with a partial PR names the cause and the missing tasks"
+assert_contains "$out" 'LABELS: ai:partial' "token expiry with a PR labels ai:partial"
+assert_not_contains "$out" 'failed: error_' "token expiry with a PR is not reported as a plain failure"
+assert_contains "$out" '**Turns:** 37' "token expiry keeps the real turns"
+assert_contains "$out" '"counts":false' "token expiry marker does not count as an attempt"
+token_partial_body="${out%%$'\n---\nLABELS:'*}"
+
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=true PLAN_COVERAGE=complete \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" 'every plan task has a file in the PR, but the run did not finish' \
+  "token expiry with full coverage still says the run did not finish"
+
+out="$(RESULT_FILE="$TOKEN_EXPIRED_RESULT" ISSUE_NUMBER=42 FAILURE_CLASS=token_expired \
+        WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 \
+        PR_PRESENT=false \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':x: failed: token_expired (the pipeline token expired mid-run) before a PR was opened' \
+  "token expiry without a PR is a failure"
+assert_contains "$out" 'LABELS: ai:failed' "token expiry without a PR labels ai:failed"
+assert_contains "$out" '"counts":false' "token expiry without a PR does not count as an attempt either"
+token_nopr_body="${out%%$'\n---\nLABELS:'*}"
+
+# The pipeline's own credential dying is not a verdict on the work, so the cap
+# reads both renderings as non-starts — bounded by MAX_NON_STARTS like the
+# rejected headless ask of #525, never charged against MAX_ATTEMPTS. Fed the
+# REAL rendered reports, so the report and the cap cannot drift apart.
+token_comments="$(jq -n --arg a "$token_partial_body" --arg b "$token_nopr_body" '[{body: $a}, {body: $b}]')"
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="$token_comments" bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=1' "two token expiries spend no attempt"
+assert_contains "$cap_out" 'non-starts=2' "two token expiries are two non-starts"
+assert_contains "$cap_out" 'proceed=true' "two token expiries do not park the issue"
+
+# Only the pipeline's own Outcome line excuses a report: the same words quoted
+# anywhere else in the body (an agent summary, say) are still an attempt.
+forged_body=$'## ai-implement run\n\n**Outcome:** :x: failed: error_max_turns\n**Turns:** 60\n**Cost:** $1.00\n\n> **Outcome:** :x: failed: token_expired (the pipeline token expired mid-run)'
+cap_out="$(GITHUB_OUTPUT=/dev/stdout ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 \
+            ISSUE_COMMENTS_JSON="$(jq -n --arg b "$forged_body" '[{body: $b}]')" \
+            bash "$ROOT/scripts/check-attempt-cap.sh" 2>/dev/null)"
+assert_contains "$cap_out" 'attempt=2' "a quoted token_expired outcome does not excuse a real attempt"
+
 section "check-attempt-cap — stop redispatching an issue forever"
 
 CAP="$ROOT/scripts/check-attempt-cap.sh"
@@ -5929,6 +6013,35 @@ timeout567="$(first_line "$gate535" 'id: agent_timeout')"
 classify567="$(first_line "$gate535" 'id: classify_failure')"
 assert_equals "$(( result567 > 0 && timeout567 > 0 && classify567 > 0 && result567 < timeout567 && timeout567 < classify567 ? 1 : 0 ))" "1" \
   "implement_gate: result, then agent_timeout, then classify_failure"
+
+section "pipeline-token expiry wiring (#974)"
+
+# The agent stops at an expired token, which ends the run CLEANLY — so without
+# this step the classifier reads a success, no retry is planned, and the gate
+# hands a half-finished draft PR to review and auto-merge. The detector only
+# works where it sits: after the import that writes the result, and before the
+# classifier and the outputs step that read it. A reordering keeps every
+# assertion above green and silently restores the bug.
+{
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-token-expiry.sh' \
+  "the gate runs the token-expiry detector"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_contains "$gate535" 'RESULT_FILE: ${{ steps.result.outputs.result-file }}' \
+  "the detector gets the imported result through env"
+expiry974="$(first_line "$gate535" 'id: token_expiry')"
+outputs974="$(first_line "$gate535" 'id: outputs$')"
+assert_equals "$(( expiry974 > timeout567 && expiry974 < classify567 && classify567 < outputs974 ? 1 : 0 ))" "1" \
+  "implement_gate: agent_timeout, then token_expiry, then classify_failure, then outputs"
+# The agent opens its draft PR early, so the expiry commonly hits a run whose
+# work is already pushed. Without the lookup the report says no PR exists and
+# the pushed work is never graded. Keyed on the detector's own boolean, never
+# on the agent-reachable subtype.
+assert_contains "$gate535" "steps.token_expiry.outputs.token-expired == 'true'" \
+  "the PR lookup also runs on a pipeline-token expiry"
+findpr974="$(first_line "$gate535" 'id: find_pr')"
+assert_equals "$(( expiry974 > 0 && expiry974 < findpr974 ? 1 : 0 ))" "1" \
+  "implement_gate: token_expiry before find_pr"
+}
 
 section "azdo enrichment write-back — the command sections match the library"
 

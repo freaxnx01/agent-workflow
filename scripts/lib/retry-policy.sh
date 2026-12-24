@@ -9,7 +9,7 @@
 # Optional environment variables, read at call time:
 #   MAX_RETRIES_RATE    Default 3.
 #   MAX_RETRIES_TRANS   Default 3.
-#   MAX_RETRIES_TASK    Default 1.
+#   MAX_RETRIES_TASK    Default 1. Also the token_expired budget (#974).
 #   DELAY_OVERRIDE_SEC  When set and non-empty, replaces the delay on both
 #                       decisions. Used by tests to keep them fast.
 #
@@ -50,6 +50,23 @@ retry_policy() {
       ;;
     task_failure)
       if (( attempt < max_task + 1 )); then  # attempt 1 → retry once
+        decision=retry
+        delay=10
+      fi
+      ;;
+    token_expired)
+      # #974: the pipeline App token expired mid-run and the agent stopped at
+      # the refused push. Retried, where every operator-intervention class below
+      # stops: the credential is the pipeline's own, and the redispatch mints a
+      # fresh one-hour token, so the same work gets a clean run. Once, on the
+      # task_failure budget — a run that needs more than the token's lifetime
+      # hits the same wall on the second pass, and #974 Part B is the real fix.
+      # On the GitHub path the retry does not escalate the agent:
+      # check-attempt-cap.sh books a token_expired report as a non-start, so
+      # classify-agent.sh sees the same attempt number as before the expiry. The
+      # <attempt> argument here is the redispatch counter, which does go up; that
+      # is why a second expiry stops.
+      if (( attempt < max_task + 1 )); then
         decision=retry
         delay=10
       fi

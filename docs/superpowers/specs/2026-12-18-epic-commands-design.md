@@ -1,8 +1,10 @@
 # `/epic` — slash command to manage epics (#179)
 
-Status: **draft, blocked on a human decision** (A3 below, the Forgejo mapping).
-Written by a headless `/enrich` run; no implementation plan exists yet, because a
-plan built on an undecided Forgejo mapping would be speculative.
+Status: **approved for planning** (2026-12-22). First written by a headless
+`/enrich` run on 2026-12-18, which stopped on the Forgejo mapping (A3). The
+operator settled A3 on 2026-12-22: a checklist tracker issue. This revision also
+corrects the GitHub mechanics (`gh` has native sub-issue flags now) and adds the
+intake exclusion the first version missed.
 
 ## Intent
 
@@ -19,50 +21,65 @@ progress without leaving Claude Code.
 - List open epics with child progress (`done/total`).
 - Show one epic with its children and their state.
 - Report every write from a read-back, never from an exit code (same rule as
-  `/milestone`, `commands/milestone.md:42-47`).
+  `/milestone`, `commands/milestone.md:41-45`).
 
 ## Non-goals
 
-- Converting the existing checklist-style epics (#2, #3, #4 — all closed) to the
-  new mapping.
-- Nested epics (an epic inside an epic). GitHub allows it; the command does not
-  create or render it.
-- Any change to `/enrich`, `/queue`, autopilot or the pipeline.
-- Azure DevOps (see A4).
+- Converting the existing checklist epics (#2, #3, #4, all closed).
+- Nested epics. `add` refuses an epic as a child.
+- Children from another repository.
+- Closing an epic, or ticking its checkboxes, when its children close.
+- Any change to `/enrich`, `/queue` or the autopilot driver. The one pipeline
+  change is the intake exclusion below.
+- Azure DevOps (see below).
 
 ## Anti-goals
 
-- An epic must never be picked up by enrichment or dispatch. `/epic new` must not
-  apply `needs-enrichment` (which `/new` applies by default and autopilot keys on).
-- No silent re-parenting: attaching an issue that already has a parent epic stops
-  and reports the current parent.
-- No fuzzy matching of epic names — an epic is addressed by issue number.
+- An epic must never be picked up by enrichment or dispatch.
+- No silent re-parenting: attaching an issue that already has a parent stops and
+  reports the current parent.
+- No fuzzy matching of epic names. An epic is addressed by issue number.
+- A failed read must never turn into a write that loses body text.
 
-## Approaches considered (GitHub)
+## Approaches considered
 
-1. **Native sub-issues + `epic` label** *(chosen)*. The epic is an ordinary issue
-   labelled `epic`; children are linked with GitHub's sub-issue REST API through
-   `gh api`. GitHub keeps the parent/child relation and the progress count
-   (`sub_issues_summary`) itself.
-2. **Tracking issue with a `- [ ] #N` checklist.** Works on every forge, and is
-   what epics #2–#4 used. Rejected for GitHub: the glossary calls its bookkeeping
-   manual — nothing keeps the checklist in sync with the issues
-   (`docs/glossary.md:41-43`); the command would have to edit body text to add or
-   remove a child.
-3. **Label only** (`epic:<name>` on each child). Rejected: the glossary says a
-   label is not a grouping mechanism (`docs/glossary.md:60-70`).
+**GitHub**
+
+1. **Native sub-issues + `epic` label** *(chosen)*. GitHub keeps the relation and
+   the progress count itself.
+2. **Checklist tracker.** What #2–#4 used. Rejected on GitHub: bookkeeping is
+   manual (`docs/glossary.md:41-43`).
+3. **Label only** (`epic:<name>` on each child). Rejected: a label is not a
+   grouping mechanism (`docs/glossary.md:60-63`).
+
+**GitHub mechanics**
+
+1. **Native `gh` flags** *(chosen)*: `gh issue edit --add-sub-issue` /
+   `--remove-sub-issue`, and the JSON fields `parent`, `subIssues`,
+   `subIssuesSummary`. Present in `gh` 2.103.3 (checked 2026-12-22).
+2. **`gh api` REST calls**, as the 2026-12-18 draft planned. Rejected: they take
+   the child's numeric REST id, not its issue number, and need a typed field.
+   More to get wrong, for no gain. `docs/glossary.md:48-51` still says `gh` has
+   no sub-issue support (checked on 2.92.0); this issue corrects it.
+
+**Forgejo** (operator decision, 2026-12-22)
+
+1. **Checklist tracker issue labelled `epic`** *(chosen)*. `add` / `remove`
+   rewrite its body. The same model applies on any forge without native
+   sub-issues.
+2. **Issue dependencies.** Rejected: they mean *blocks*, not *contains*.
 
 ## Design
 
 ### Shape
 
 One forge-detecting command file, `commands/epic.md`, with `## GitHub`,
-`## Forgejo`, `## Azure DevOps` and `## Unknown host` sections, exactly like
+`## Forgejo`, `## Azure DevOps` and `## Unknown host` sections, like
 `commands/milestone.md`. No `/gh:epic` / `/fj:epic` split.
 
 ### Verbs
 
-Five verbs; anything else prints the usage block and stops. No argument → `list`.
+Anything else prints the usage block and stops. No argument → `list`.
 
 ```text
 /epic list
@@ -72,68 +89,84 @@ Five verbs; anything else prints the usage block and stops. No argument → `lis
 /epic remove <issue> from <epic>
 ```
 
+### Rules on both forges
+
+- An epic is an issue labelled `epic`, titled `[epic] <title>`. `show`, `add` and
+  `remove` refuse a target without the label.
+- `add` refuses, writing nothing, when the child: is the epic itself, carries the
+  `epic` label, is a pull request, or already has another parent. The refusal
+  names the current parent. A child already in *this* epic is reported as such,
+  and nothing is written.
+- `remove` first confirms that the issue is a child of the named epic.
+- `list` and `show` print the reported total next to the number shown, so a
+  truncated read is visible.
+- `new` creates the `epic` label if missing (`8B5CF6`, "Tracking epic — has child
+  issues", the values this repo already uses). It never applies
+  `needs-enrichment`. It puts the epic in the `backlog` milestone when that exists,
+  because every open issue has a milestone; it never creates `backlog`.
+
 ### GitHub mechanics
 
-- `gh` has no sub-issue command (`docs/glossary.md:49-51`); everything goes
-  through `gh api`. Probed 2026-12-18 on this repo:
-  `GET repos/{repo}/issues/179/sub_issues` returns `[]`,
-  `GET repos/{repo}/issues/179` carries
-  `sub_issues_summary {total, completed, percent_completed}` and `id`,
-  `GET repos/{repo}/issues/179/parent` returns 404 "No parent issue found".
-- **`list`** — `gh issue list --label epic --state open --json number,title`, then
-  per epic `sub_issues_summary` from `gh api repos/{repo}/issues/<n>`. Render
-  `#n title  completed/total`.
-- **`show <epic>`** — `gh api repos/{repo}/issues/<epic>/sub_issues` →
-  number, title, state per child. Refuse if `<epic>` lacks the `epic` label.
-- **`new <title>`** — ensure the label exists
-  (`gh label create epic … || true`), then
-  `gh issue create --title "[epic] <title>" --label epic --body …`. The `[epic] `
-  prefix follows #2–#4. Read back the label; no `needs-enrichment`.
-- **`add <issue> to <epic>`** — check `GET …/issues/<issue>/parent`: 404 → no
-  parent, continue; 200 → stop and report the existing parent. Then
-  `POST repos/{repo}/issues/<epic>/sub_issues` with
-  `-F sub_issue_id=<child .id>`. **The body takes the child's numeric REST `id`
-  (e.g. `4989250250`), not its issue number, and must be sent typed (`-F`), not
-  as a string (`-f`).** Verify this against the API before relying on it. Read
-  back via `GET …/issues/<issue>/parent`.
-- **`remove <issue> from <epic>`** —
-  `DELETE repos/{repo}/issues/<epic>/sub_issue` with `-F sub_issue_id=<id>`; read
-  back `…/parent` → 404.
+- **list**: `gh issue list --label epic --state open --json
+  number,title,subIssuesSummary` → `#n title completed/total`.
+- **show**: `gh issue view <epic> --json number,title,labels,subIssues`; children
+  are `.subIssues.nodes[]` (`number`, `title`, `state`, `url`), the total is
+  `.subIssues.totalCount`.
+- **add**: read `parent` from the child, compare by `url` (a parent can live in
+  another repo), then `gh issue edit <epic> --add-sub-issue <issue>`; read back
+  `parent.url`.
+- **remove**: `gh issue edit <epic> --remove-sub-issue <issue>`, not
+  `--remove-parent`, which drops whichever parent is there. Read back `parent`.
+- A `gh` that rejects these flags or fields is too old: say to upgrade `gh` and
+  stop. No second code path.
 
-### Forgejo mechanics — **undecided (A3)**
+### Forgejo mechanics
 
-Forgejo has no native sub-issues. Two candidates:
-
-- **Checklist tracker**: epic issue labelled `epic`, children as `- [ ] #N` lines
-  in its body; `add`/`remove` rewrite the body, `show` reads the checklist and
-  each child's state. Glossary's "works everywhere" option
-  (`docs/glossary.md:41-43`).
-- **Issue dependencies**: child "blocks" the epic via
-  `repos/{repo}/issues/<epic>/dependencies`. Structured, but means *blocks*, not
-  *contains*, and Forgejo then refuses to close the epic while children are open.
-
-A human has to pick before the plan is written.
+- Children are `- [ ] #N` lines under one `## Children` heading in the epic body.
+  Only that section is ever read or changed; checklists elsewhere stay untouched.
+- **Membership** comes from the checklist. **State** comes from the child issue,
+  read live. A ticked box is never counted as progress.
+- The text handling lives in `scripts/lib/epic-body.sh`: three stdin→stdout
+  filters (list, add, remove), pure and fixture-tested, like
+  `scripts/lib/enrich-body.sh`. `setup/link-commands.sh` installs every file in
+  `scripts/lib/` already.
+- **add** has no parent pointer to ask, so it scans the bodies of all issues
+  labelled `epic`, open and closed, paging until an empty page. If any read
+  fails, it refuses to write.
+- **Body writes** re-read the epic right before the change, check that the JSON
+  parsed and its `number` matches, build the PATCH payload as JSON with Python,
+  and send it with `tea api -X PATCH … -d @file`. An empty body is legitimate; an
+  unparsed response is not. Then read back.
+- Not run live: the machine this was planned on has no `git-home` login. The
+  section says so, as `commands/milestone.md:457-462` does.
 
 ### Azure DevOps
 
-Out of scope for this issue: the section prints "not supported on Azure DevOps —
-use the native Epic work-item type" and stops. AzDO has a native `Epic` type
-(`commands/new.md:259`), so parity is a separate, simpler follow-up.
+Out of scope: the section says `/epic` is not supported there, points at the
+native **Epic** work item type, and stops. Not every process template offers one.
+
+### Intake exclusion
+
+`scripts/issue-intake.sh` stamps `needs-enrichment` on issues opened by a trusted
+author, and that label is the entry ticket to the autopilot lane. `/epic new` runs
+as that author, so in any repo with the intake stub a new epic would be enriched
+and dispatched. `epic` joins the script's `blocking` list. No workflow file
+changes.
 
 ## Tests
 
-A Layer-1 doc-contract test `tests/run-epic-doc-tests.sh` (style of
-`tests/run-milestone-due-tests.sh`) asserting at least: all five verbs in the
-usage block; `sub_issue_id` is sent with `-F`; `new` does not mention
-`needs-enrichment` as a label it applies; a read-back after every write; the
-four forge sections exist. Discovered automatically by `tests/run-all.sh`.
+- `tests/run-epic-body-tests.sh`: the three filters.
+- `tests/run-epic-doc-tests.sh`: contract of `commands/epic.md`.
+- `tests/run-issue-intake-tests.sh`: `epic` blocks intake.
+
+`tests/run-all.sh` discovers the new runners by name.
 
 ## Docs
 
-- `commands/README.md:61-63` — add `/epic` to the forge-agnostic list.
-- `docs/COMMAND-CHEATSHEET.md` — one line next to `/milestone`.
-- `docs/glossary.md` `## Epic` — name `/epic` as the command for the axis.
+`commands/README.md`, `docs/COMMAND-CHEATSHEET.md`, `docs/glossary.md`,
+`docs/CONSUMER-SETUP.md`, `docs/GETTING-STARTED.md` and the command list in
+`README.md`. `docs/generated/` is regenerated by CI.
 
 ## Left to the builder
 
-Exact rendering of `list` / `show`, the `new` body template, error wording.
+Exact rendering of `list` / `show`, the `new` body text, error wording.

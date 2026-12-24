@@ -151,6 +151,12 @@ if [[ -z "${FIX_AGENT_CMD:-}" ]]; then
   esac
 fi
 
+# #835: the sandboxed agent leaves bubblewrap placeholders (.bashrc, .mcp.json,
+# ...) in the checkout. Excluded before the run, so the agent's own `git add`
+# skips them, and swept again after it, so they are neither "changes" nor part
+# of the fix commit.
+bash "$SCRIPT_DIR/exclude-sandbox-placeholders.sh" "$WORK_DIR"
+
 if ! ( cd "$WORK_DIR" && "$FIX_AGENT_CMD" "$PROMPT_FILE" ); then
   printf 'error: fix agent invocation failed\n' >&2
   rm -f "$PROMPT_FILE"
@@ -163,6 +169,7 @@ rm -f "$PROMPT_FILE"
 # of its own behind the user boundary (#591) — this checkout is clean by
 # construction, and the commit has to be made where the changes are.
 if [[ "${SKIP_COMMIT:-0}" != "1" ]]; then
+  bash "$SCRIPT_DIR/exclude-sandbox-placeholders.sh" "$WORK_DIR"
   if [[ -z "$( cd "$WORK_DIR" && git status --porcelain )" ]]; then
     printf 'error: agent made no changes -- nothing to commit\n' >&2
     exit 1

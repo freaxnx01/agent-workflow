@@ -2,8 +2,9 @@
 
 - **Issue:** #991
 - **Date:** 2026-12-22
-- **Status:** design complete except B1 (the credential), which a human decides.
-  #991 delivers this spec and its plan only; it is never dispatched itself.
+- **Status:** approved. The owner decided B1 (the credential) on 2026-12-22:
+  option A, an identity of its own. #991 delivers this spec and its plan only; it
+  is never dispatched itself. The work runs under follow-up issues.
 
 ## Why
 
@@ -128,29 +129,41 @@ HTML-format items hold pointers to committed files (ADR-017), so they cannot
 work without a push. The lane skips them and logs the reason; a person can
 enrich them interactively.
 
-## Question 3: the credential (⛔ B1, for a human)
+## Question 3: the credential (B1, decided)
 
-Granting an identity to an unattended lane, and adding it to the allowlist that
-starts agents, is a credential decision. This spec recommends; it does not
-decide.
+**Decision (owner, 2026-12-22): option A.** The lane gets a dedicated identity
+with a token scoped to *Work Items (Read & write)* and *Code (Read)*, and that
+identity is added to `TAGGER_ALLOWLIST`. B and C are rejected.
 
 | Option | Can write | Assessment |
 |---|---|---|
-| **A. Own identity, narrow token (recommended)** | Work items, limited to the area node by permission | Scopes *Work Items (Read & write)* and *Code (Read)*. No branch or pipeline permission. Visible as itself in history. May cost a licence |
+| **A. Own identity, narrow token (chosen)** | Work items, limited to the area node by permission | Scopes *Work Items (Read & write)* and *Code (Read)*. No branch or pipeline permission. Visible as itself in history. May cost a licence |
 | B. Narrow token of an existing person | Work items in every project that person can edit | No new account. The lane's edits look like the person's, so the trust check cannot tell them apart |
 | C. The existing org-wide token | Everything | Not acceptable: it can push, merge and change settings, and the enrich session can read it |
 
 *Build (Read & execute)* is not needed, because the tag starts the run. That is
 narrower than the issue allows.
 
-Whatever is chosen, the driver reads it from `AZDO_LANE_PAT` in the host's
+An org admin has to create the identity. That blocks **activation**, not the
+code: no `azdo=` line goes into a real config until the identity exists, is
+listed as `azdo_trusted` and is on the pipeline's `TAGGER_ALLOWLIST`.
+
+**Tag definitions.** Since #991 was first specified, a tag write that hits a
+missing definition creates it through the Projects and Tagging APIs and retries
+once (`_azdo_retry_after_tag_heal` in `scripts/lib/azdo.sh`). It is not verified
+that option A's scopes cover those APIs. So the lane does not depend on it: an
+operator runs `scripts/ensure-azdo-tags.sh` once with their own credential, and
+that script also defines `needs-enrichment`, `needs-human` and `ai-enriched`. If
+the lane's token cannot heal, the write fails and nothing is applied.
+
+The driver reads the token from `AZDO_LANE_PAT` in the host's
 `autopilot.env` (mode `0600`) and refuses to start without it. It never falls
 back to another token. An ADO session gets no `GH_TOKEN`, and a GitHub session
 gets no `AZDO_LANE_PAT`.
 
 **Residual risk.** The nested session needs the token to write the item, so a
 prompt injection in trusted text could use it. Its reach is what the scopes
-allow: work-item edits and code reads. That is why C is ruled out.
+allow: work-item edits and code reads. That is why C was rejected.
 
 ## Question 4: caps
 
@@ -176,12 +189,13 @@ the documented job limit.
 | Session crashes, times out, or ends without enriching | Driver sets `needs-human` and releases the lock |
 | Session ends without enriching and the lock is still set | Logged only: it may be another session's lock |
 | Usage or spend limit | Run stops; nothing is escalated |
+| Host cannot run the enrich command (exit 126 or 127, #825) | Run stops; nothing is escalated |
 | Item edited while being judged | Re-read and judge again, three times at most, then leave it |
 | Any tag or revision read fails | Nothing is written to that item |
 
 ## Follow-up in freaxnx01/bridge
 
-To be filed there once B1 is decided. Not planned here.
+Filed there as its own issue. Not planned here.
 
 - The ADO client lists work items, iterations and active PRs.
 - `fetchRepoInputs` and `CollectCandidates` admit ADO repos that are configured
@@ -192,7 +206,8 @@ To be filed there once B1 is decided. Not planned here.
 
 ## Testing
 
-Layer 1 with the `az` and `curl` mocks covers every branch above. Two things
+Layer 1 with the `az` and `curl` mocks covers every branch above. Three things
 need a sandbox run before any real project is listed: the path format that
-`az boards iteration project list` returns, and that a push with the lane's
-token is refused.
+`az boards iteration project list` returns, that a push with the lane's token is
+refused, and that every read and write the lane makes works with option A's
+scopes.

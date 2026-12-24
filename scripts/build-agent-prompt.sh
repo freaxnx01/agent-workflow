@@ -183,6 +183,71 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
     printf 'The PR body MUST include "Closes #%s" on its own line so the\n' "$ISSUE_NUMBER"
     printf 'pipeline can link the PR back to this issue (find-pipeline-pr.sh\n'
     printf 'searches for that exact phrase).\n'
+    # #835: the Claude sandbox masks .git/config, so `push -u` pushes and then
+    # errors on the upstream write; an agent that chases that error burns turns.
+    # shellcheck disable=SC2016  # the backticks are Markdown for the agent, not expansions
+    {
+      printf '\n'
+      printf 'Push with `git push origin HEAD:<branch>` and pass `--head <branch>`\n'
+      printf 'to `gh pr create`. git config may be read-only in this sandbox, so do\n'
+      printf 'not use `git push -u`, `git branch --set-upstream-to`, `git remote add`\n'
+      printf 'or `git config`.\n'
+    }
+
+    # #1020: these names are in .git/info/exclude (exclude-sandbox-placeholders.sh),
+    # so `git add -A` skips a real new file there without a word. The list is
+    # duplicated here; tests/run-build-agent-prompt-tests.sh pins the two together.
+    cat <<'EOF'
+
+`git add -A` skips these paths when they are new, because the sandbox leaves
+empty placeholder files there: `.bash_profile`, `.bashrc`, `.gitconfig`,
+`.gitmodules`, `.mcp.json`, `.profile`, `.ripgreprc`, `.zprofile`, `.zshrc`,
+`.claude/settings.json`, `.claude/settings.local.json`. Plain files named
+`.claude`, `.claude/agents`, `.claude/commands`, `.idea`, `.vscode` or
+`scripts` are skipped too; real directories of those names are not.
+When the task creates one of these files, write it with your file-editing
+tool, not from the shell, and then stage it by name in a separate command:
+`git add -f <path>`. Never do this for an empty file you did not write.
+If git refuses the file, name it in the PR body as missing.
+EOF
+
+    # #974. The App token minted at job start lives one hour; an agent step may
+    # run longer (claude-timeout-minutes allows 100 min). Past the expiry push
+    # and gh fail, and the agent goes hunting for a credential elsewhere --
+    # ~/.git-credentials, ~/.config/gh, the environment. That reaches outside
+    # the work dir, the external_directory ask is rejected (#525), and the run
+    # ends as error_agent_cut_off — a class that buys three full-length
+    # redispatches, each one blind to the cause and each one having to finish
+    # inside the same one-hour token lifetime that just ran out. This does not
+    # keep the token alive (that is #974 Part B); it makes the run stop at the
+    # real cause and say so.
+    #
+    # Stopping cleanly is not enough on its own: a run that ends without an
+    # error reads as a success everywhere downstream, so the gate would look up
+    # the half-finished draft PR and feed it to review and auto-merge. Hence the
+    # marker on the first line of the closing message -- detect-token-expiry.sh
+    # turns that line back into a failed run (class token_expired, retried once
+    # against a freshly minted token). The literal is duplicated in that script;
+    # tests/run-build-agent-prompt-tests.sh pins the two together.
+    printf '\n'
+    printf 'If git push or gh fails with an authentication error (HTTP 401,\n'
+    printf '"Bad credentials", "could not read Username"), the pipeline token has\n'
+    printf 'expired. Stop working: do NOT look for other credentials (no reading of\n'
+    # shellcheck disable=SC2088  # prose for the agent, not a path to expand:
+    # the literal "~/.git-credentials" is what it must not go reading.
+    printf '~/.git-credentials, ~/.config/gh, or the environment for tokens).\n'
+    printf 'Commits you already pushed are kept; anything committed only in this\n'
+    printf 'workspace is discarded with the runner.\n'
+    printf '\n'
+    printf 'When that happens, end the run with a closing message whose FIRST line\n'
+    printf 'is exactly:\n'
+    printf '\n'
+    printf 'PIPELINE-TOKEN-EXPIRED\n'
+    printf '\n'
+    printf 'Then name the failed command and its error. The pipeline reads that\n'
+    printf 'first line to tell this stop apart from a finished run; without it the\n'
+    printf 'run counts as a success and its unfinished branch is reviewed as\n'
+    printf 'finished work.\n'
   fi
 
   # Azure DevOps only, and both branches of it: the driver builds the PR
@@ -200,8 +265,16 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
 
 # Enrichment marker, read by /ai-stats. Derived from the body alone: a plan
 # quoted in a comment is not an enriched issue.
+#
+# This MUST be a here-string, never `printf '%s' "$body" | grep -q`. With a
+# pipe, grep exits the moment it matches while printf is still writing the
+# rest of a large body; printf dies of SIGPIPE (141) and `pipefail` hands that
+# to the `if`, so a genuinely enriched issue reports has-plan=false. Bodies
+# past the 64KB pipe buffer lose the race nearly every time -- #532 saw 25/25
+# on a 57KB body, which is why run reports said "Plan: none" for issues that
+# clearly had one. classify-turns.sh was fixed the same way in #280.
 has_plan=false
-if printf '%s' "$body" | grep -qi '^## Implementation Plan'; then
+if grep -qi '^## Implementation Plan' <<< "$body"; then
   has_plan=true
 fi
 

@@ -143,8 +143,9 @@ on:
 permissions:
   contents: read
 
+# Stub runs pass fixed numbers, so their group also carries the ref (#1028).
 concurrency:
-  group: agent-review-${{ github.repository }}-${{ inputs.pr-number }}
+  group: agent-review-${{ github.repository }}-${{ inputs.pr-number }}${{ inputs.stub-review-verdict != '' && format('-{0}', github.ref) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -351,6 +352,33 @@ jobs:
           && steps.self_mod_guard.outputs.blocked != 'true'
         run: bash .claude-pipeline/scripts/install-claude-cli.sh
 
+      - name: Set up subprocess isolation
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && steps.exists.outputs.exists == 'false'
+          && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
+        timeout-minutes: 5
+        # A hung apt-get hits the timeout: never let that skip the agent run.
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/setup-subprocess-isolation.sh
+
+      - name: Decide subprocess env scrub
+        # #835: CLAUDE_CODE_SUBPROCESS_ENV_SCRUB is 1 only when bubblewrap is
+        # usable here; with it on and no bwrap the CLI aborts at startup. Else 0
+        # plus a ::warning:: (token exposed to agent subprocesses, as before
+        # #835). Its own step, so a setup step killed by its timeout still gets
+        # a decision. Writes 0 first: a failed or killed probe leaves 0.
+        id: scrub_probe
+        if: |
+          steps.find_pr.outputs.found == 'true'
+          && steps.exists.outputs.exists == 'false'
+          && inputs.stub-review-verdict == ''
+          && steps.self_mod_guard.outputs.blocked != 'true'
+        timeout-minutes: 2
+        continue-on-error: true
+        run: bash .claude-pipeline/scripts/probe-subprocess-isolation.sh
+
       - name: Run agent review
         id: review
         if: |
@@ -361,6 +389,8 @@ jobs:
         env:
           # A3: the App identity when configured, so bridge sees a pipeline author.
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          # #835: keep the Claude credential out of agent subprocesses.
+          CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: "${{ steps.scrub_probe.outputs.scrub || '0' }}"
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           # The head this run just looked up, never one carried from an earlier run.

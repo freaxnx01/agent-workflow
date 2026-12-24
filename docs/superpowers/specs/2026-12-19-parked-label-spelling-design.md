@@ -43,6 +43,16 @@ The issue's example `^(\S+\s+)?parked$` was rejected: `\S+` accepts letters, so
 `\w` treats the emoji variation selector (U+FE0F) as a word character, so
 `🗺️ roadmap` fails.
 
+**The prefix is any non-alphanumeric run, by design.** Emoji are not enumerable
+across forges, so the prefix token is defined by what it is *not* — which also
+admits plain punctuation: `-parked`, `!parked` and `¬parked` all count as
+parked. That is accepted, not an oversight. The cost of a false positive here is
+one issue in the parked bucket instead of the backlog; the cost of enumerating
+emoji is a matcher that silently misses the next repo's spelling. No repo is
+known to use a punctuation-prefixed negation label, and `x-parked` (a letter
+first) still correctly does not match. `tests/run-parked-label-spelling-tests.sh`
+pins the boundary with `-parked`, `!parked` and `¬parked` fixtures.
+
 ## Read paths (filters)
 
 | File | GitHub (jq) | Forgejo (Python) |
@@ -80,7 +90,7 @@ runs and reports.
   `scripts/autopilot.sh:403` (`issue_label_state … 'parked'`). Of these,
   `autopilot-candidates.sh` matters most: a `🧊 parked` issue that also carries
   `needs-enrichment` is an autopilot candidate. `scripts/issue-intake.sh:53`
-  already lists both spellings. Follow-up issue recommended.
+  already lists both spellings. Tracked as #1014.
 - **Prose-only gates** read by an agent, not by code: `commands/gh/implement.md`,
   `commands/gh/assign.md`, `commands/route.md`, `commands/enrich.md`.
 - Case-insensitive matching (`Parked`) — no repo is known to use it.
@@ -92,8 +102,10 @@ A new Layer-1 test, `tests/run-parked-label-spelling-tests.sh`, modelled on
 fences, runs them against fixtures with `gh`/`tea` stubs that apply the
 command's `--jq` through the real jq, and asserts which issue numbers survive.
 Fixture labels: none, `parked`, `🧊 parked`, `unparked`, `parked-later`,
-`roadmap`, `🗺️ roadmap`, `not parked`. Write paths assert the exact
-`--remove-label` / `--remove-labels` argument logged by the stub.
+`roadmap`, `🗺️ roadmap`, `not parked`, `-parked`, `!parked`, `¬parked`. Write paths assert the exact
+`--remove-label` / `--remove-labels` argument logged by the stub, which logs one
+bracket per argument (`gh [issue] [edit] [42] [--remove-label] [🧊 parked]`) so
+that a word-split emoji label is distinguishable from a correctly quoted one.
 `tests/run-all.sh` discovers it by `find`, so no registration is needed.
 
 ## Acceptance criteria
@@ -106,7 +118,7 @@ Fixture labels: none, `parked`, `🧊 parked`, `unparked`, `parked-later`,
       (`🧊 parked` or `parked`), on GitHub and Forgejo; `/roadmap promote` likewise
       for roadmap.
 - [ ] `unparked`, `parked-later` and `not parked` are not treated as parked in any
-      of the above.
+      of the above; `-parked`, `!parked` and `¬parked` are (any non-alphanumeric prefix is accepted by design).
 - [ ] Azure DevOps sections are unchanged.
 - [ ] `tests/run-parked-label-spelling-tests.sh` passes, `tests/run-backlog-milestone-tests.sh`
       still passes, and `just lint` is clean.

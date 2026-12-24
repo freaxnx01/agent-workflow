@@ -109,7 +109,8 @@ larger than people expect.
 ## GitHub
 
 One GraphQL call gets the issues **and** their PR links, so in-flight detection
-costs no extra request. Keep parked and roadmap out; keep work in flight **in**,
+costs no extra request. Keep parked and roadmap out — matched with an optional
+leading emoji, so `🧊 parked` counts (#579) — and keep work in flight **in**,
 because showing it is the point.
 
 ```bash
@@ -138,8 +139,8 @@ query($owner:String!,$name:String!){
   --jq '.data.repository.issues
     | "prefilter_total=\(.totalCount) fetched=\(.nodes | length)",
       (.nodes
-        | map(select([.labels.nodes[].name] | index("parked") | not))
-        | map(select([.labels.nodes[].name] | index("roadmap") | not))
+        | map(select([.labels.nodes[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?parked$")) | not))
+        | map(select([.labels.nodes[].name] | any(test("^([^\\sA-Za-z0-9]+\\s*)?roadmap$")) | not))
         | .[] | {
             number, title,
             labels: [.labels.nodes[].name],
@@ -211,7 +212,7 @@ import sys, json, re
 dep = re.compile(r"(?:blocked by|depends on)\s*#(\d+)", re.I)
 for i in json.load(sys.stdin):
     labels = [l["name"] for l in i.get("labels") or []]
-    if "parked" in labels or "roadmap" in labels: continue
+    if any(re.fullmatch(r"(?:[^\sA-Za-z0-9]+\s*)?(?:parked|roadmap)", n) for n in labels): continue
     body = i.get("body") or ""
     blocked = sorted({int(n) for n in dep.findall(body)})
     print(i["number"], "||", i["title"], "||", ",".join(labels) or "-",

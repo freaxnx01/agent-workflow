@@ -94,6 +94,82 @@ assert_contains "$p" "The thing is broken"           "prompt carries the body"
 assert_contains "$p" "## Implementation Plan"        "prompt carries the inlined plan"
 assert_contains "$p" "Closes #42"                    "prompt still demands the closing reference"
 
+section "push without writing git config (#835)"
+
+# The Claude sandbox masks .git/config, so `git push -u` pushes and then fails
+# to record the upstream. The prompt names the form that works.
+assert_contains "$p" "git push origin HEAD:<branch>"  "prompt names the plain push form"
+assert_contains "$p" "--head <branch>"                "prompt names gh pr create --head"
+assert_contains "$p" "git config may be read-only"    "prompt says git config may be read-only"
+
+section "sandbox-excluded paths need git add -f (#1020)"
+
+# The names come from the exclude file the script really writes. Both sets are
+# compared whole, in both directions: a name added to the script's lists and not
+# to a prompt fails here, and so does a name a prompt still advertises after it
+# left the lists -- including one that moved from the lists to the sweep, which
+# this fixture (a fresh checkout, no placeholder files) would stop covering.
+xrepo="$tmp/exclude-names"
+git init --quiet "$xrepo"
+bash "$HERE/../scripts/exclude-sandbox-placeholders.sh" "$xrepo" >/dev/null 2>&1
+hidden="$(sed -n 's#^/##p' "$xrepo/.git/info/exclude" | sort -u)"
+assert_contains "$hidden" ".mcp.json" "the exclude file yields the hidden names"
+
+# The paragraph opened by the `git add -A` sentence, up to the blank line that
+# ends it; every backticked token in it without a space is one of the names
+# (which drops `git add -A` and `git add -f <path>` from the same paragraph).
+# shellcheck disable=SC2016  # the backticks are Markdown in the prompt, not expansions
+advertised() {
+  awk '/`git add -A` skips these paths/{p=1} p&&/^$/{exit} p' |
+    grep -o '`[^` ]*`' | tr -d '`' | sort -u
+}
+
+fix_prompt="$(cat "$HERE/../scripts/lib/self-fix-prompt.md")"
+assert_equals "$(advertised <<< "$p")"          "$hidden" "implement prompt names exactly the hidden paths"
+assert_equals "$(advertised <<< "$fix_prompt")" "$hidden" "self-fix prompt names exactly the hidden paths"
+assert_contains "$p"          "git add -f <path>"      "implement prompt gives the staging command"
+assert_contains "$fix_prompt" "git add -f <path>"      "self-fix prompt gives the staging command"
+assert_contains "$p"          "not from the shell"     "implement prompt says not to write these from the shell"
+assert_contains "$p"          "name it in the PR body" "implement prompt says to report a refused file"
+
+section "auth failure — stop, do not hunt for credentials (#974)"
+
+# The pipeline App token is valid for one hour; an agent step may run longer
+# (claude-timeout-minutes allows up to 100 min). Past the expiry, `git push` and
+# `gh` fail with 401 / "could not read Username", and the agent goes looking for
+# a credential elsewhere — ~/.git-credentials, ~/.config/gh, the environment.
+# That reaches outside the work dir, the external_directory ask is rejected
+# (#525), and the run ends as error_agent_cut_off — three more full-length
+# redispatches, none of them told what went wrong. The rule makes it stop at the
+# real cause and say so, and the marker below is how the pipeline hears it.
+p="$(build)"
+assert_contains "$p" "authentication error" "github prompt names the auth-failure case"
+assert_contains "$p" "do NOT look for other credentials" "github prompt forbids the credential hunt"
+assert_contains "$p" "name the failed command" "github prompt asks for the error in the closing message"
+
+# Only pushed commits survive: verify-or-recover-pr.sh salvages an UNCOMMITTED
+# worktree, so work the agent committed locally and could not push dies with the
+# runner. The prompt must not promise otherwise at the one moment that promise
+# is wrong.
+assert_contains "$p" "Commits you already pushed are kept" "github prompt qualifies what survives"
+assert_not_contains "$p" "Your commits are kept" "github prompt does not promise unpushed commits survive"
+
+# The stop is clean, and a clean run reads as a success everywhere downstream
+# (#974): the gate would look up the half-finished draft PR and feed it to
+# review and auto-merge. detect-token-expiry.sh is what turns the marker back
+# into a failed run, so the literal the prompt prints and the literal that
+# script matches have to be the same one. Pinned end to end rather than by
+# eyeball, because a rename in one file alone is silent.
+marker="$(awk '/FIRST line/ { seen = 1 } seen && /^[A-Z][A-Z0-9-]+$/ { print; exit }' <<<"$p")"
+assert_equals "$marker" "PIPELINE-TOKEN-EXPIRED" "github prompt names the stop marker"
+
+expiry_result="$tmp/token-expiry-result.json"
+jq -n --arg r "$marker"$'\ngit push -u origin fix/42 failed: HTTP 401 Bad credentials.' \
+  '{type:"result", subtype:"success", is_error:false, num_turns:12,
+    total_cost_usd:1.5, session_id:"s", result:$r}' > "$expiry_result"
+detect_out="$(RESULT_FILE="$expiry_result" bash "$HERE/../scripts/detect-token-expiry.sh")"
+assert_contains "$detect_out" "token-expired=true" "detect-token-expiry.sh recognises the marker the prompt prints"
+
 section "the contract now reaches the agent (#393)"
 
 assert_contains "$p" "TDD Required"                         "contract comment is included"
@@ -162,6 +238,34 @@ printf 'issue view\t%s\n' "$tmp/quoted.json" > "$tmp/map.tsv"
 assert_contains "$(build_out)" "has-plan=false"  "plan heading only in a comment → still false"
 assert_contains "$(cat "$tmp/prompt.md")" "### Task 1: nope" \
   "the quoted plan does reach the prompt (so has-plan=false is not vacuous)"
+
+# Regression (#532): a LARGE enriched body must report has-plan=true EVERY
+# time. `printf "$body" | grep -q` lets grep exit on its first match while
+# printf is still writing; printf dies of SIGPIPE and pipefail turns the match
+# into false. Same race as #280 in classify-turns.sh. It hit 25/25 locally on
+# this 57KB fixture. One run proves nothing, so assert over repeated runs.
+big_json="$(jq -n --rawfile b "$HERE/fixtures/issue-body-large-plan.md" \
+  '{title: "big", body: $b, comments: []}')"
+big_dir="$(mktemp -d)"
+big_stable=true
+big_got=''
+for _i in $(seq 1 25); do
+  : > "$big_dir/ghout"
+  env ISSUE_JSON="$big_json" ISSUE_NUMBER=42 REPO=o/r \
+    PROMPT_FILE="$big_dir/prompt.md" GITHUB_OUTPUT="$big_dir/ghout" \
+    bash "$SCRIPT" >/dev/null 2>&1
+  big_got="$(cat "$big_dir/ghout")"
+  if [[ "$big_got" != *'has-plan=true'* ]]; then
+    big_stable=false
+    break
+  fi
+done
+rm -rf "$big_dir"
+if [[ "$big_stable" == true ]]; then
+  pass "57KB enriched body → has-plan=true on all 25 runs (no SIGPIPE race)"
+else
+  fail "57KB enriched body → has-plan=true on all 25 runs (no SIGPIPE race)" "got: $big_got"
+fi
 
 section "ISSUE_JSON seam — an injected payload skips the gh call (#253)"
 
@@ -346,6 +450,11 @@ assert_contains "$az_tail" 'PR description'  "azdo says the closing message beco
 assert_contains "$az_tail" '3500 characters' "azdo states the length budget"
 # On GitHub the agent writes the PR body itself, so there is no budget to state.
 assert_not_contains "$gh_tail" '3500 characters' "github states no closing-message budget"
+
+# The auth-failure rule (#974) is GitHub-only: on Azure DevOps the agent either
+# has no remote at all (pipeline mode) or pushes with a credential the driver
+# owns, so there is no App-token expiry for it to recognise.
+assert_not_contains "$az_tail" "do NOT look for other credentials" "azdo prompt has no GitHub auth-failure rule"
 
 # PROMPT_PUSH=0: in a pipeline run the agent works in its own workspace behind
 # the user boundary (#591), seeded from a bundle. There is no remote there, so
