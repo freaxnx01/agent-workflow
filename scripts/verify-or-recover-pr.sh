@@ -116,7 +116,7 @@ open_draft_pr() {
     PR_CREATE_RESULT=created
     PR_NUMBER_OUT="$(printf '%s' "$out" | tr -d '[:space:]')"
     [[ "$PR_NUMBER_OUT" =~ ^[0-9]+$ ]] || PR_NUMBER_OUT=''
-  elif printf '%s' "$out" | grep -qi 'already exists'; then
+  elif grep -qi 'already exists' <<< "$out"; then
     PR_CREATE_RESULT=exists
   else
     PR_CREATE_RESULT=failed

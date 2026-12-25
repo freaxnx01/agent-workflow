@@ -91,8 +91,8 @@ fi
 
 # --- the backup: refs/pull/* is fetched before the bundle ------------------
 step2="$(section 2)"
-pull_line="$(printf '%s\n' "$step2" | grep -nF 'refs/pull' | head -1 | cut -d: -f1)"
-bundle_line="$(printf '%s\n' "$step2" | grep -nF 'git bundle create' | head -1 | cut -d: -f1)"
+pull_line="$(grep -nF -m1 -- 'refs/pull' <<< "$step2" | cut -d: -f1)"
+bundle_line="$(grep -nF -m1 -- 'git bundle create' <<< "$step2" | cut -d: -f1)"
 if [[ -n "$pull_line" && -n "$bundle_line" && "$pull_line" -lt "$bundle_line" ]] \
   && grep -qF 'admin:org' <<< "$step2"; then
   pass "cutover_doc_BackupOrder"

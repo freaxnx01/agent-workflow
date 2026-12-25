@@ -88,7 +88,7 @@ PIPELINE='freaxnx01/agent-workflow'
 COLLECT_JOBS="${COLLECT_JOBS:-4}"
 # `wait -n` needs bash 4.3. Probed once rather than per batch, and the absence
 # is handled rather than swallowed by a `|| true`.
-if (help wait 2>/dev/null | grep -q -- '-n'); then HAVE_WAIT_N=1; else HAVE_WAIT_N=0; fi
+if grep -q -- '-n' <<< "$(help wait 2>/dev/null)"; then HAVE_WAIT_N=1; else HAVE_WAIT_N=0; fi
 REPOS=()
 
 # Secrets the pipeline reads. A secret set on the repo but missing from the
@@ -261,7 +261,7 @@ workflow_text() {
 # rather than guessed at.
 yaml_scalar() {
   local text="$1" key="$2" line value
-  line="$(printf '%s\n' "$text" | grep -m1 -E "^[[:space:]]*${key}:" || true)"
+  line="$(grep -m1 -E "^[[:space:]]*${key}:" <<< "$text" || true)"
   [[ -n "$line" ]] || return 0
   value="${line#*:}"
   value="${value#"${value%%[![:space:]]*}"}"
@@ -277,7 +277,7 @@ yaml_scalar() {
 
 yaml_flag_true() {
   local text="$1" key="$2"
-  printf '%s\n' "$text" | grep -qE "^[[:space:]]*${key}:[[:space:]]*['\"]?true['\"]?([[:space:]]|#|$)"
+  grep -qE "^[[:space:]]*${key}:[[:space:]]*['\"]?true['\"]?([[:space:]]|#|$)" <<< "$text"
 }
 
 detect_flow() {
@@ -300,7 +300,7 @@ detect_ref() {
 detect_permissions() {
   local text="$1" p out=()
   for p in "${REQUIRED_PERMISSIONS[@]}"; do
-    if printf '%s\n' "$text" | grep -qE "^[[:space:]]*${p}:[[:space:]]*write([[:space:]]|#|$)"; then
+    if grep -qE "^[[:space:]]*${p}:[[:space:]]*write([[:space:]]|#|$)" <<< "$text"; then
       out+=("$p")
     fi
   done
@@ -311,7 +311,7 @@ detect_forwarded_secrets() {
   # `secrets: inherit` passes everything through without naming anything, so
   # it matches no ${{ secrets.X }} and used to read as "forwards nothing" —
   # three false broken findings on every repo using the documented pattern.
-  if printf '%s\n' "$1" | grep -qE '^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#|$)'; then
+  if grep -qE '^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#|$)' <<< "$1"; then
     printf '["*"]'
     return 0
   fi

@@ -138,8 +138,7 @@ claude_refused_billing() {
 # above, and it is also what keeps the host-less 402 branch below from quietly
 # retrying a billing refusal whose structural gate did not fire (#168).
 reads_as_billing_exhaustion() {
-  printf '%s' "$result_text" \
-    | grep -qiE 'usage limits?|spend limit|credit balance is too low|hit your .{0,40}limit|usage limit reached'
+  grep -qiE 'usage limits?|spend limit|credit balance is too low|hit your .{0,40}limit|usage limit reached' <<< "$result_text"
 }
 
 # A terminal `subtype` of error_* is authoritative even when is_error is false:
@@ -220,7 +219,7 @@ elif [[ "$api_status" == "402" && -z "$api_host" ]] && ! reads_as_billing_exhaus
   # no retry, operator ping — rather than retrying to the rate_limit cap with
   # nobody told.
   class=rate_limit
-elif [[ "$num_turns" == "0" ]] && printf '%s' "$result_text" | grep -qiE 'model not found|ProviderModelNotFoundError'; then
+elif [[ "$num_turns" == "0" ]] && grep -qiE 'model not found|ProviderModelNotFoundError' <<< "$result_text"; then
   # The model id is not one OpenRouter lists (check-opencode-model.sh's
   # preflight event), or opencode itself could not resolve it. A configuration
   # error on the workflow input or the issue's `model:` label — no retry can
@@ -233,15 +232,15 @@ elif [[ "$num_turns" == "0" ]] && printf '%s' "$result_text" | grep -qiE 'model 
   # missing-key preflight says nothing about a model not being found, so it
   # still reaches api_auth.
   class=model_not_found
-elif printf '%s' "$result_text" | grep -qiE 'rate.?limit|"?429"?|too many requests|quota.?exceed'; then
+elif grep -qiE 'rate.?limit|"?429"?|too many requests|quota.?exceed' <<< "$result_text"; then
   class=rate_limit
-elif printf '%s' "$result_text" | grep -qiE '"?401"?|"?403"?|invalid.bearer|authentication.error|unauthorized|invalid.api.key|forbidden|api.key.is.not.set'; then
+elif grep -qiE '"?401"?|"?403"?|invalid.bearer|authentication.error|unauthorized|invalid.api.key|forbidden|api.key.is.not.set' <<< "$result_text"; then
   # `403` / `forbidden` / `invalid api key` cover OpenRouter auth-fail
   # variants alongside Claude's `401` / `invalid bearer`;
   # `api.key.is.not.set` catches the missing-secret preflight (#164) —
   # an unset key is operator intervention, same as a rejected one.
   class=api_auth
-elif printf '%s' "$result_text" | grep -qiE '"?5[0-9]{2}"?|service.unavailable|timeout|econn|network|upstream.error|provider.error'; then
+elif grep -qiE '"?5[0-9]{2}"?|service.unavailable|timeout|econn|network|upstream.error|provider.error' <<< "$result_text"; then
   # `upstream.error` / `provider.error` cover OpenRouter's pass-through
   # failures from the underlying model provider.
   class=transient

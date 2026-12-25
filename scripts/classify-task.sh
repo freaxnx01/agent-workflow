@@ -219,10 +219,10 @@ if [[ -z "$chosen" ]]; then
   if [[ "$AGENT" != "claude" ]]; then
     chosen="$DEFAULT_MODEL"
     reason="heuristic: default (AGENT=$AGENT, keyword escalation is claude-only)"
-  elif printf '%s' "$ISSUE_BODY" | grep -qiE 'refactor|redesign|architecture|migrat[ei]|complex|cross-cutting'; then
+  elif grep -qiE 'refactor|redesign|architecture|migrat[ei]|complex|cross-cutting' <<< "$ISSUE_BODY"; then
     chosen=claude-opus-5
     reason='heuristic: refactor/architecture keywords'
-  elif printf '%s' "$ISSUE_BODY" | grep -qiE 'typo|spelling|grammar|wording|rename|comment-only'; then
+  elif grep -qiE 'typo|spelling|grammar|wording|rename|comment-only' <<< "$ISSUE_BODY"; then
     chosen=claude-haiku-4-5
     reason='heuristic: trivial-edit keywords'
   else
