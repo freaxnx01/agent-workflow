@@ -1,6 +1,6 @@
 ---
 name: processing-test-feedback
-description: Use when triaging unstructured or mixed-language (English/German) tester notes, QA feedback, or bug-bash jottings — possibly with screenshots/videos attached — turning a batch of raw notes into per-entry decisions of GitHub/Forgejo issue vs TODO.md entry vs implement-now, with dedup against existing issues and resumable state across sessions.
+description: Use when triaging unstructured or mixed-language (English/German) tester notes, QA feedback, or bug-bash jottings — possibly with screenshots/videos attached — turning a batch of raw notes into per-entry decisions of GitHub/Forgejo issue vs TODO.md entry vs implement-now, with dedup against existing issues and resumable state across sessions. Also processes the anomaly service (patrol and X-key reports from game-* repos, "Anomalien abholen"): files/links issues, uploads evidence, reports cause and fix back.
 ---
 
 # Processing Test Feedback
@@ -139,6 +139,36 @@ Testhub feedback — <game> v<version> — YYYY-MM-DD
   and commit. `test-todo.md` may go straight to main where the repo allows it, else a PR.
   Show these in the triage table as their own rows, disposition **tick test-todo**. A ✓ line
   with no exact match is never guessed: list it back to the human.
+
+## Anomaly service (game-rhyflitzer and other game-* repos)
+
+Use when the user says "Anomalien abholen", "process anomalies", "was hat die Patrouille gemeldet",
+or invokes this skill with no notes while open anomalies exist. The receiver (#2419, #2631) runs on
+agent-dev: `https://anomaly.home.freaxnx01.ch` (LAN only), fallback `http://192.168.1.108:8788`.
+Contract: `tools/anomaly-receiver/README.md` in game-rhyflitzer. Deploy dir `~/services/anomaly-receiver`
+(compose, `.env` with `ANOMALY_TOKEN`, mode 600), storage `~/anomaly-reports/<game>/`.
+
+- **Token:** read it into the environment only: `ANOMALY_TOKEN=$(sed -n 's/^ANOMALY_TOKEN=//p' ~/services/anomaly-receiver/.env)`.
+  Never print, log or commit it; send it as `Authorization: Bearer`.
+- **Fetch:** `GET /reports?status=open` and `GET /reports?status=regressed` (regressed counts as open).
+  Each record: `fingerprint` (`game:kind:id`), `kind`, `value`, `text`, `pose`, `repro` (`?at=` link),
+  `version`, `seen`, `runs`, `source` (`patrol` | `manual`). PNG: `GET /reports/<fp>/png` (percent-encode the fp).
+- **Route by game:** `games.json` (mounted config) maps `game` → repo + label (`game:zuerich`, `game:hochrhein`).
+- **Triage like notes:** one row per fingerprint, same rubric and the same STOP-before-acting rule.
+  Dedup against open issues first (search the fingerprint, the kind and the place). Group fingerprints
+  of one kind that share a root cause into one issue.
+- **Evidence:** upload the PNG to the public pre-release `evidence` of that repo
+  (`gh release upload evidence <file> --clobber`, name `<game>--<kind>--<short-id>.png`) and embed its
+  download URL plus the repro link in the issue body/comment.
+- **Status back to the service** (`POST /reports/<fp>/resolution {cause, fix, link, status}`):
+  - issue filed or matched → `in-progress`, `link` = issue URL, `cause` = what is known so far.
+  - dispatched (`/gh:implement`) → stays `in-progress`.
+  - PR merged → `fixed`, `cause` = the confirmed root cause, `fix` = one line, `link` = PR URL.
+  - not a bug / accepted → `wontfix`; same as another fingerprint → `duplicate` (link the other).
+- **Root cause → patrol check:** every confirmed root cause proposes a patrol check kind (if none
+  covers it yet), as an issue linked from the resolution, so the patrol finds it next time.
+- A `fixed` fingerprint reported again turns `regressed` on its own; treat it as a reopened bug
+  and link the earlier fix.
 
 ## Disposition rubric — decide in this order, first match wins
 
