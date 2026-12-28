@@ -273,8 +273,11 @@ post_or_skip() {
 
   # #507: dedupe on head *and* verdict. A re-run at the same SHA that reached a
   # different verdict carries findings nobody has seen — skipping it strands
-  # them on a discarded runner. #739: a review_failed result still never posts
-  # over a usable review at this head, so a crashed retry cannot bury a real one.
+  # them on a discarded runner. It is the head's *latest* verdict that has to
+  # match: ADR-022 item 5 makes the last marker for a head the answer, so
+  # matching an older comment would leave a superseded verdict standing.
+  # #739: a review_failed result still never posts over a usable review at this
+  # head, so a crashed retry cannot bury a real one.
   if printf '%s' "$existing" | head_has_review_with_verdict "$HEAD_SHA" "$verdict" ||
      { [[ "$verdict" == review_failed ]] &&
        printf '%s' "$existing" | head_has_usable_review "$HEAD_SHA"; }; then
