@@ -530,6 +530,15 @@ out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=false \
        ISSUE_BODY='fix a typo' ISSUE_LABELS='agent:claude' bash "$CLASSIFY" 2>&1)"
 assert_contains "$out" 'chosen: claude-haiku-4-5 (heuristic: trivial-edit keywords)' "no escalation keeps the heuristic"
 
+# ESCALATE_AGENT is configurable, so an escalation can land on opencode — and
+# ESCALATE_MODEL is a Claude id by default, which OpenRouter cannot resolve.
+# The escalation skip is claude-only; opencode keeps the substituted default.
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=opencode AGENT_ESCALATED=true DEFAULT_MODEL=z-ai/glm-5.2 \
+       ISSUE_BODY='fix a typo' ISSUE_LABELS='' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: z-ai/glm-5.2 (heuristic: default (AGENT=opencode' \
+  "an escalation onto a non-claude agent keeps DEFAULT_MODEL"
+assert_not_contains "$out" 'claude-sonnet-5' "ESCALATE_MODEL is never handed to opencode"
+
 # --- the heuristic reads the description, not the inlined plan (#516) -------
 #
 # game-rhyflitzer #167: an 8-task plan whose description says "rename" ran on

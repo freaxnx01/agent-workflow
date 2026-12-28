@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# classify-task.sh — Pick the model for an issue. Three-stage decision:
+# classify-task.sh — Pick the model for an issue. Four-stage decision:
 #
 #   1. Explicit override via `model:<name>` label on the issue. This
 #      always wins. Supported labels:
@@ -17,11 +17,17 @@
 #      back to DEFAULT_MODEL (does not exit non-zero — per ADR-001
 #      the agent step is what enforces auth/model compatibility).
 #   1b. Escalated agent: when classify-agent.sh chose `claude` by retry
-#      escalation or by its credential guard (AGENT_ESCALATED=true), the model
-#      is ESCALATE_MODEL and the heuristic is skipped. The escalation already
-#      decided what this attempt is worth spending; letting the keywords vote
-#      again is how a retry landed on Opus at $5.67 (#516). An explicit
-#      `model:*` label still wins — stage 1 ran first.
+#      escalation or by its credential guard (AGENT_ESCALATED=true and
+#      AGENT == claude), the model is ESCALATE_MODEL and the heuristic is
+#      skipped. The escalation already decided what this attempt is worth
+#      spending; letting the keywords vote again is how a retry landed on Opus
+#      at $5.67 (#516). An explicit `model:*` label still wins — stage 1 ran
+#      first. Note the credential guard is a standing condition, not a
+#      per-attempt one: a repo on the workflow's default `agent: opencode` with
+#      no OPENROUTER_API_KEY is escalated on every dispatch, so it runs
+#      ESCALATE_MODEL for every issue and never sees the heuristic. Declaring
+#      `agent: claude` is what restores per-issue triage there
+#      (docs/FACTORY-MAP.md).
 #   2. Heuristic over the issue *description* — keyword-based for now. Since
 #      /enrich inlines the whole plan into the body, the keywords are read
 #      above the `## Implementation Plan` heading only (`body_before_plan`):
@@ -222,10 +228,18 @@ done <<< "$ISSUE_LABELS"
 # retry escalation and the credential guard. Both mean the agent is claude
 # because something failed, not because anyone asked — and `escalate-model` is
 # the model the consumer named for exactly that case. Running the keyword
-# heuristic afterwards overrode it in both directions on game-rhyflitzer:
-# Opus off `migrat[ei]` in an inlined plan (#169/#170), Haiku off `rename`
-# (#167). An explicit `model:*` label was handled above and still wins.
-if [[ -z "$chosen" && "$AGENT_ESCALATED" == "true" ]]; then
+# heuristic afterwards overrode it on game-rhyflitzer: the #169/#170 retries
+# matched `migrat[ei]` in an inlined plan and spent $9.03 and $5.67 on Opus, on
+# a repo configured for GLM with a Sonnet fallback. An explicit `model:*` label
+# was handled above and still wins.
+#
+# `AGENT == claude` for the same reason the keyword escalation below carries it:
+# ESCALATE_AGENT is a knob (classify-agent.sh), so an escalation can land on
+# opencode, and ESCALATE_MODEL is a Claude id by default and never goes through
+# the OPENROUTER_FALLBACK_MODEL substitution that protects DEFAULT_MODEL. An
+# escalation onto a non-claude agent falls through to the heuristic, whose
+# non-claude branch pins the substituted DEFAULT_MODEL.
+if [[ -z "$chosen" && "$AGENT_ESCALATED" == "true" && "$AGENT" == "claude" ]]; then
   chosen="$ESCALATE_MODEL"
   reason='agent escalated: escalate model, heuristic skipped'
 fi
@@ -255,12 +269,15 @@ if [[ -z "$chosen" ]]; then
   # A body with no plan heading passes through whole, as it always did.
   keyword_text="$(body_before_plan <<< "$ISSUE_BODY")"
 
-  # The plan's own size, as classify-turns.sh already measures it for the turn
-  # budget — fence-aware, so an example `### Task` does not count. Only a body
-  # that carries a plan has one; a planless issue scores 0 and the keywords
-  # decide alone. Here-strings throughout: `printf | grep -q` loses the match
-  # to SIGPIPE on a large body (~42% of runs on #280's 57 KB issue), which on
-  # this path reads as "no keyword matched" and silently picks the default.
+  # The plan's own size, via plan_task_count (lib/plan-size.sh) — fence-aware,
+  # so a `### Task` inside a fence does not count. classify-turns.sh sizes the
+  # turn budget from a count of its own, a plain grep over the same headings
+  # that does not skip fences, so on a plan carrying fenced task examples the
+  # two numbers differ. Only a body that carries a plan has a count at all; a
+  # planless issue scores 0 and the keywords decide alone. Here-strings
+  # throughout: `printf | grep -q` loses the match to SIGPIPE on a large body
+  # (~42% of runs on #280's 57 KB issue), which on this path reads as "no
+  # keyword matched" and silently picks the default.
   task_count=0
   if grep -qi '^## Implementation Plan' <<< "$ISSUE_BODY"; then
     task_count="$(plan_task_count <<< "$ISSUE_BODY")"

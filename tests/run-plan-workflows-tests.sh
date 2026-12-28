@@ -224,9 +224,9 @@ printf 'desc\n```\n## Implementation Plan\n```\nmore\n## Implementation plan (re
 assert_eq "a fenced heading does not cut; a suffixed lower-case heading does" \
   $'desc\n```\n## Implementation Plan\n```\nmore' "$(body_before_plan < "$WORK/bbp-fence.md")"
 
+planless=$'just a description\n## Notes\nrefactor'
 assert_eq "a planless body passes through unchanged" \
-  $'just a description\n## Notes\nrefactor' \
-  "$(printf 'just a description\n## Notes\nrefactor\n' | body_before_plan)"
+  "$planless" "$(body_before_plan <<< "$planless")"
 
 section "agent_yml_sets_workflows_write"
 
