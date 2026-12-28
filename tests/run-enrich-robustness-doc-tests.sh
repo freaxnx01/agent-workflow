@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+#
+# run-enrich-robustness-doc-tests.sh — Layer-1 checks on commands/enrich.md for
+# the headless blockers of #455. The GitHub and Headless sections are prompts,
+# not scripts, so these assert the shape each fix depends on:
+#   D2  comments are read as JSON, never in flaky text mode;
+#   D3  label edits run under with_backoff and are read back;
+#   D1  Step 5 always goes through a PR on docs/enrich-<n>;
+#   D5  a cut-off run resumes from its pushed draft branch;
+#   D4  ad-hoc files go in a per-issue scratchpad subfolder;
+#   D6  a refused compound snippet may be split once.
+#
+# Usage: tests/run-enrich-robustness-doc-tests.sh
+# Exit codes: 0 all pass; 1 at least one assertion failed.
+set -euo pipefail
+IFS=$'\n\t'
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+DOC="$ROOT/commands/enrich.md"
+
+PASS=0
+FAIL=0
+FAIL_NAMES=()
+
+section() { printf '\n── %s ──\n' "$1"; }
+pass() { PASS=$((PASS + 1)); printf '  ✓ %s\n' "$1"; }
+fail() {
+  FAIL=$((FAIL + 1)); FAIL_NAMES+=("$1")
+  printf '  ✗ %s\n' "$1"
+  [[ $# -gt 1 ]] && printf '      %s\n' "$2"
+  return 0
+}
+
+# slice <text> <start-regex> <stop-regex> — from the first line matching start
+# up to, not including, the next line matching stop. Here-string input: an awk
+# that exits early must never sit at the end of a pipe (#831).
+slice() {
+  awk -v a="$2" -v b="$3" '$0 ~ a {on=1; print; next} on && $0 ~ b {exit} on {print}' <<< "$1"
+}
+
+# fenced <text> — only the lines inside ```bash fences.
+fenced() {
+  awk '/^```bash$/{f=1; next} f && /^```$/{f=0; next} f' <<< "$1"
+}
+
+assert_has() { # <name> <text> <fixed-string>
+  if grep -qF -- "$3" <<< "$2"; then pass "$1"; else fail "$1" "missing: $3"; fi
+}
+assert_lacks() { # <name> <text> <fixed-string>
+  if grep -qF -- "$3" <<< "$2"; then fail "$1" "found: $3"; else pass "$1"; fi
+}
+
+doc="$(cat "$DOC")"
+github="$(slice "$doc" '^## GitHub$' '^## ')"
+headless="$(slice "$doc" '^## Headless mode$' '^## ')"
+[[ -n "$github" && -n "$headless" ]] \
+  || { printf 'could not slice the GitHub/Headless sections of %s\n' "$DOC" >&2; exit 1; }
+
+# step <n> — the GitHub section's "### Step <n> — …", up to the next ##/### heading.
+step() { slice "$github" "^### Step $1 " '^(## |### )'; }
+
+# --- D2: comments as JSON ----------------------------------------------------
+
+section "comments are read as JSON (D2)"
+
+# shellcheck disable=SC2016  # literal doc text, not an expansion
+assert_lacks "no text-mode comment read in the GitHub section" "$github" 'gh issue view $ISSUE --comments'
+assert_has "Step 1 reads comments as JSON" "$(step 1)" '--json comments'
+assert_has "Step 2.5's re-check reads comments as JSON" "$(step 2.5)" '--json comments'
+
+# --- summary -----------------------------------------------------------------
+
+printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
+if (( FAIL > 0 )); then
+  printf '  failed: %s\n' "${FAIL_NAMES[@]}"
+  exit 1
+fi

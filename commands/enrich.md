@@ -233,8 +233,13 @@ needs must end up there.
 ### Step 1 — Read the issue
 
 ```bash
-gh issue view $ISSUE --comments
+gh issue view $ISSUE --json title,state,labels,body
+gh issue view $ISSUE --json comments --jq '.comments[] | .createdAt + " " + .body'
 ```
+
+Read comments as JSON, never with text-mode `--comments`. Text mode intermittently
+prints nothing and exits 0 (#455). Step 1.5 would then see no lock comment and treat
+a held lock as stale.
 
 If the issue is closed, already has `ai-implement` label, or is `parked`, stop and say so.
 
@@ -319,7 +324,7 @@ so a second session can have passed Step 1.5 and acquired in that gap. Both sess
 would otherwise brainstorm the same issue. Re-fetch the comments:
 
 ```bash
-gh issue view $ISSUE --comments
+gh issue view $ISSUE --json comments --jq '.comments[] | .createdAt + " " + .body'
 ```
 
 Look for a `🔒 Enrichment lock (re-)acquired` comment that is **not** the one you
