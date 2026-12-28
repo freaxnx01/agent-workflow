@@ -167,6 +167,13 @@ A headless run has nobody to answer a prompt and nobody to notice a stall. If a
 tool call fails or is denied and the current step cannot go on without it:
 
 1. Do not retry it with variations — a denied call stays denied.
+
+   **Exception: splitting a compound snippet.** The permission layer may refuse a
+   **compound** snippet: one that runs `source`, a `&&` chain, or a `for` loop
+   calling `gh`. If it does, run its parts once as separate plain commands. That is
+   splitting, not retrying with variations. If a single plain command is refused,
+   the rule above applies.
+
 2. Release the lock **only if this run acquired it in Step 2.5**:
    `gh issue edit $ISSUE --remove-label enrichment-ongoing`. If that fails,
    say so. A run that stops before Step 2.5 releases nothing — any lock on
@@ -230,6 +237,15 @@ OOM-killing.
 Enrich GitHub issue #$ISSUE (strip any leading `#`) so it is ready for the
 agent-workflow. The pipeline reads only the issue **body** — everything the agent
 needs must end up there.
+
+### Scratch files
+
+Parallel enrich subagents share one session scratchpad. Each subagent has its own
+checkout, and the snippets' own files (`plan-size.txt`, `orig-body.md`, …) stay in
+it. Anything ad hoc goes in `<scratchpad>/enrich-$ISSUE/`, never in the scratchpad
+root. Never name a helper script after a standard-library module: an `inspect.py` in
+a shared directory broke `numpy` imports for other agents (#455). Run Python helpers
+with `python3 -I`.
 
 ### Step 1 — Read the issue
 
@@ -872,6 +888,7 @@ Print:
   "Issue is split — run `/enrich` on each part."
 - After a headless `size:l` escalation: in place of the line below: "Issue is
   enriched but `size:l` — escalated to `needs-human`."
+- Delete `<scratchpad>/enrich-$ISSUE/` if this run created it.
 - "Issue is ready — run `/gh:implement $ISSUE` to trigger the agent-workflow."
 
 ---

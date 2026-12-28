@@ -130,6 +130,21 @@ assert_has "Step 3 checkpoints the spec" "$(step 3)" "$checkpoint"
 assert_has "Step 4 checkpoints the plan" "$(step 4)" "$checkpoint"
 assert_has "quick-mode specs carry their assumptions" "$(step 3)" '## Assumptions'
 
+# --- D4 / D6: scratchpad and compound snippets -------------------------------
+
+section "scratchpad subfolder and compound snippets (D4, D6)"
+
+scratch="$(slice "$github" '^### Scratch files$' '^(## |### )')"
+# shellcheck disable=SC2016  # literal doc text
+assert_has "ad-hoc files go in a per-issue scratchpad subfolder" "$scratch" '<scratchpad>/enrich-$ISSUE/'
+assert_has "no helper script named after a stdlib module" "$scratch" 'standard-library module'
+assert_has "Python helpers run isolated" "$scratch" 'python3 -I'
+assert_has "Step 7 removes the subfolder" "$(step 7)" '<scratchpad>/enrich-'
+
+never="$(slice "$headless" '^### Never wait$' '^(## |### )')"
+assert_has "a refused compound snippet may be split once" "$never" 'separate plain commands'
+assert_has "a refused plain command still stops" "$never" 'single plain command'
+
 # --- summary -----------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
