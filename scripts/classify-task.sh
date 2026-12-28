@@ -230,7 +230,7 @@ if [[ -z "$chosen" && "$AGENT_ESCALATED" == "true" ]]; then
   reason='agent escalated: escalate model, heuristic skipped'
 fi
 
-# --- 2) heuristic over title+body -----------------------------------------
+# --- 2) heuristic over the title + description -----------------------------
 
 if [[ -z "$chosen" ]]; then
   # `+x` tests whether the variable is SET, not whether it is non-empty.
@@ -249,6 +249,7 @@ if [[ -z "$chosen" ]]; then
   # escalate off keywords; every other agent stays on DEFAULT_MODEL, same as
   # the no-match branch. An explicit `model:*` override label (section 1
   # above) is still the way to pick a specific OpenRouter model.
+
   # Keywords are graded on the description alone: an inlined plan's `migrate()`
   # or `rename` names a symbol it touches, not the shape of the work (#516).
   # A body with no plan heading passes through whole, as it always did.
