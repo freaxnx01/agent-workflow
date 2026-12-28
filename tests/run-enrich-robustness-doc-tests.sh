@@ -38,11 +38,6 @@ slice() {
   awk -v a="$2" -v b="$3" '$0 ~ a {on=1; print; next} on && $0 ~ b {exit} on {print}' <<< "$1"
 }
 
-# fenced <text> — only the lines inside ```bash fences.
-fenced() {
-  awk '/^```bash$/{f=1; next} f && /^```$/{f=0; next} f' <<< "$1"
-}
-
 assert_has() { # <name> <text> <fixed-string>
   if grep -qF -- "$3" <<< "$2"; then pass "$1"; else fail "$1" "missing: $3"; fi
 }
@@ -73,12 +68,18 @@ assert_has "Step 2.5's re-check reads comments as JSON" "$(step 2.5)" '--json co
 section "label edits are retried and read back (D3)"
 
 both="$github"$'\n'"$headless"
-edits="$(grep -E '^[[:space:]]*(with_backoff )?gh issue edit .*--(add|remove)-label' <<< "$(fenced "$both")" || true)"
-bare="$(grep -Ev '^[[:space:]]*with_backoff gh issue edit' <<< "$edits" || true)"
+# Scan prose as well as fences: the [Never wait] lock release was an inline
+# `gh issue edit …` in a numbered list, so a fences-only scan missed the one
+# edit whose transient failure strands the issue for the whole lock window.
+# `(with_backoff )?` is optional-greedy and grep is leftmost-longest, so a
+# wrapped edit is captured together with its wrapper.
+# shellcheck disable=SC2016  # literal doc text, not an expansion
+edits="$(grep -oE '(with_backoff )?gh issue edit [^`]*--(add|remove)-label[^`]*' <<< "$both" || true)"
+bare="$(grep -Ev '^with_backoff ' <<< "$edits" || true)"
 if [[ -n "$edits" && -z "$bare" ]]; then
-  pass "every label edit in a fence runs under with_backoff"
+  pass "every label edit runs under with_backoff, fenced or inline"
 else
-  fail "every label edit in a fence runs under with_backoff" "bare: $bare"
+  fail "every label edit runs under with_backoff, fenced or inline" "bare: $bare"
 fi
 
 # Each fence that calls with_backoff must source the helper itself: fences run
@@ -99,6 +100,12 @@ assert_lacks "comments are never retried" "$both" 'with_backoff gh issue comment
 assert_has "Step 2.5 reads the lock label back" "$(step 2.5)" 'index("enrichment-ongoing") != null'
 assert_has "Step 6 reads the released lock back" "$(step 6)" 'index("enrichment-ongoing") == null'
 
+# Sourcing gh-retry.sh turns on `set -euo pipefail`, so an exhausted with_backoff
+# aborts the fence and the read-back below it never runs. Both sites must say
+# that no output means the same as `false`.
+assert_has "Step 2.5 covers a read-back that never runs" "$(step 2.5)" 'including no output at all'
+assert_has "Step 6 covers a read-back that never runs" "$(step 6)" 'No output counts as'
+
 # --- D1: Step 5 always goes through a PR -------------------------------------
 
 section "Step 5 always goes through a PR (D1)"
@@ -110,7 +117,8 @@ assert_lacks "the unprotected direct-push branch is gone" "$s5" 'push at main di
 assert_has "the draft branch is docs/enrich-\$ISSUE" "$s5" 'HEAD:docs/enrich-$ISSUE'
 assert_has "Step 5 quotes the base rule" "$s5" 'All changes go through a PR, including docs-only ones'
 assert_has "Step 5 names the classifier refusal" "$s5" 'Merge Without Review'
-assert_has "the unprotected path checks the PR's files first" "$s5" '--name-only'
+# shellcheck disable=SC2016  # literal doc text
+assert_has "the unprotected path checks the PR's files first" "$s5" 'gh pr diff docs/enrich-$ISSUE --name-only'
 assert_has "Step 5 merges the PR" "$s5" 'gh pr merge'
 
 # --- D5: resume from the pushed draft ----------------------------------------
@@ -126,6 +134,10 @@ assert_has "Step 2.6 looks for the draft branch" "$s26" 'git ls-remote --heads o
 assert_has "Step 2.6 looks for a PR in any state" "$s26" 'gh pr list --head docs/enrich-$ISSUE --state all'
 assert_has "Step 2.6 cites why local drafts cannot survive" "$s26" 'autopilot-clone.sh'
 assert_has "Step 2.6 routes a merged PR past Step 5" "$s26" 'Step 5.5'
+# A --rebase merge appends no `(#N)`, so the landed files come from the PR itself.
+assert_has "Step 2.6 names a merged PR's files from the PR" "$s26" 'gh pr diff <number> --name-only'
+# shellcheck disable=SC2016  # literal doc text
+assert_lacks "Step 2.6 does not search the log for the issue number" "$s26" '--grep "#$ISSUE"'
 assert_has "Step 3 checkpoints the spec" "$(step 3)" "$checkpoint"
 assert_has "Step 4 checkpoints the plan" "$(step 4)" "$checkpoint"
 assert_has "quick-mode specs carry their assumptions" "$(step 3)" '## Assumptions'

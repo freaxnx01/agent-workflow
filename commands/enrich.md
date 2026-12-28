@@ -128,9 +128,11 @@ with_backoff gh issue edit $ISSUE --add-label needs-human --remove-label enrichm
 gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("needs-human") != null'
 ```
 
-If the read-back prints anything but `true`, the escalation did not land.
-Follow [Never wait](#never-wait): report the error and stop. Do not retry
-with variations and do not go on to any later step.
+If the read-back prints anything but `true`, the escalation did not land —
+**including no output at all**: `gh-retry.sh` sets `set -euo pipefail` at file
+scope, so a `with_backoff` that exhausts its retries aborts the fence on that
+line and the read-back never runs. Follow [Never wait](#never-wait): report the
+error and stop. Do not retry with variations and do not go on to any later step.
 
 ### Accept-low policy
 
@@ -174,10 +176,17 @@ tool call fails or is denied and the current step cannot go on without it:
    splitting, not retrying with variations. If a single plain command is refused,
    the rule above applies.
 
-2. Release the lock **only if this run acquired it in Step 2.5**:
-   `gh issue edit $ISSUE --remove-label enrichment-ongoing`. If that fails,
-   say so. A run that stops before Step 2.5 releases nothing — any lock on
-   the issue then belongs to another session.
+2. Release the lock **only if this run acquired it in Step 2.5**. This is the
+   one edit whose transient failure strands the issue for the full 24-hour lock
+   window, so it runs under `with_backoff` like every other label edit:
+
+   ```bash
+   source "$HOME/.claude/scripts/lib/gh-retry.sh"
+   with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing
+   ```
+
+   If that fails, say so. A run that stops before Step 2.5 releases nothing —
+   any lock on the issue then belongs to another session.
 3. Make the exact error text the final output, and stop.
 
 The session's exit status is **not** part of the contract: `claude --print`
@@ -337,7 +346,9 @@ with_backoff gh issue edit $ISSUE --add-label enrichment-ongoing
 gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-ongoing") != null'
 ```
 
-Anything but `true` means the lock did not land. Headless: follow
+Anything but `true` means the lock did not land, **including no output at all**:
+`gh-retry.sh` sets `set -euo pipefail` at file scope, so a `with_backoff` that
+exhausts its retries aborts the fence before the read-back runs. Headless: follow
 [Never wait](#never-wait). Otherwise tell the user and stop.
 
 `with_backoff` (`scripts/lib/gh-retry.sh`) retries transient failures such as
@@ -398,8 +409,11 @@ git ls-remote --heads origin docs/enrich-$ISSUE
 gh pr list --head docs/enrich-$ISSUE --state all --json number,state
 ```
 
-- **A merged PR:** the spec and plan are already on `main`. Find them with
-  `git log origin/main --name-only --grep "#$ISSUE" -- docs`, then go to Step 5.5.
+- **A merged PR:** the spec and plan are already on `main`. Name them with
+  `gh pr diff <number> --name-only`, taking `<number>` from the `gh pr list` above.
+  Do not search the log for the issue number: Step 5 merges with `--rebase`, which
+  replays the branch's own checkpoint messages onto `main` unchanged and appends no
+  `(#N)`, and nothing requires those messages to cite the issue. Then go to Step 5.5.
 - **The branch exists**, with or without an open PR:
   `git switch -C docs/enrich-$ISSUE origin/docs/enrich-$ISSUE`. Then list its drafts
   with `git diff --name-only origin/main...HEAD -- docs`.
@@ -410,9 +424,11 @@ gh pr list --head docs/enrich-$ISSUE --state all --json number,state
 - **Nothing:** `git switch -C docs/enrich-$ISSUE origin/main`, then continue with
   Step 3.
 
-Reuse a draft only if its spec names this issue (`#$ISSUE`). If it doesn't, the branch
-is someone else's. Stop and say so, following [Never wait](#never-wait) in headless
-mode.
+The branch name already namespaces the draft by issue, so a `docs/enrich-$ISSUE`
+branch is this issue's draft by definition. Do not add a second ownership check on
+the spec's contents — nothing requires the spec to name the issue, so such a check
+would refuse a run's own legitimate draft and leave it unable to resume or start
+over.
 
 ### Step 3 — Brainstorm spec
 
@@ -853,7 +869,10 @@ gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-on
 ```
 
 Anything but `true` from the read-back means the lock is still held — that is the
-"tell the user the lock is still held" case below.
+"tell the user the lock is still held" case below. **No output counts as anything
+but `true`**: `gh-retry.sh` sets `set -euo pipefail` at file scope, so an exhausted
+`with_backoff` on the third line aborts the fence before the read-back runs. (The
+first two lines end in `|| true`, so they never abort it.)
 
 The third line releases the Step 2.5 lock — enrichment is done, so the issue is
 free for another session. The lock *comment* stays as an audit trail; only the

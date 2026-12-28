@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **enrich:** the headless blockers hit running `/enrich` unattended. Issue
   comments are read with `--json comments` instead of flaky text mode; every
-  label edit runs under `with_backoff` and the lock is read back after it is
+  label edit runs under `with_backoff` — including the lock release on the
+  headless failure path — and the lock is read back after it is
   taken and released; Step 5 always lands the spec and plan through a PR on
   `docs/enrich-<n>`, never a direct push at `main`; a new Step 2.6 resumes a
   cut-off run from its pushed draft branch; ad-hoc files go in a per-issue
