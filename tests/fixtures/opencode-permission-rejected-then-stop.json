@@ -1,0 +1,7 @@
+{"type":"step_start","timestamp":1000,"sessionID":"ses_cut","part":{"type":"step-start"}}
+{"type":"tool_use","timestamp":1400,"sessionID":"ses_cut","part":{"type":"tool","tool":"read","state":{"status":"error","error":"The user rejected permission to use this specific tool call."}}}
+{"type":"tool_use","timestamp":1600,"sessionID":"ses_cut","part":{"type":"tool","tool":"bash","state":{"status":"completed"}}}
+{"type":"step_finish","timestamp":1700,"sessionID":"ses_cut","part":{"type":"step-finish","reason":"tool-calls","tokens":{"total":24554,"input":7133,"output":0,"reasoning":77,"cache":{"write":0,"read":17344}},"cost":0.002024}}
+{"type":"step_start","timestamp":1800,"sessionID":"ses_cut","part":{"type":"step-start"}}
+{"type":"text","timestamp":1900,"sessionID":"ses_cut","part":{"type":"text","text":"I cannot read that path; continuing without it."}}
+{"type":"step_finish","timestamp":2000,"sessionID":"ses_cut","part":{"type":"step-finish","reason":"stop","tokens":{"total":8291,"input":7133,"output":31,"reasoning":0,"cache":{"write":0,"read":17344}},"cost":0.000417}}
