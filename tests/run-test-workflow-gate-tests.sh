@@ -5,7 +5,7 @@
 #
 # A cancelled call-* job leaves its verify-* job skipped, and a skipped job
 # reads as a passing check. The gate turns that red; these tests pin the script
-# that judges the results.
+# that judges the results, and that the gate waits for every job in the workflow.
 #
 # Usage: tests/run-test-workflow-gate-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.
@@ -15,6 +15,7 @@ IFS=$'\n\t'
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPT="$ROOT/scripts/check-needs-results.sh"
 FX="$ROOT/tests/fixtures"
+TEST_WF="$ROOT/.github/workflows/agent-implement.test.yml"
 
 PASS=0
 FAIL=0
@@ -87,6 +88,54 @@ done
 RC=0
 env -u NEEDS_JSON bash "$SCRIPT" >/dev/null 2>&1 || RC=$?
 assert_eq "NEEDS_JSON unset → exit 2" 2 "$RC"
+
+section "agent-implement.test.yml — completion gate covers every job (#530)"
+
+# Prints one line per way the workflow's gate is miswired, or `ok`. An explicit
+# `ok`, so a crash (no PyYAML, unparsable file) cannot pass as "no problems".
+gate_problems() {
+  # shellcheck disable=SC2016  # ${{ }} is GitHub expression syntax inside Python
+  python3 -c '
+import sys, yaml
+GATE = "all-scenarios-completed"
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+problems = []
+if GATE not in jobs:
+    sys.exit(print(f"job {GATE} not found"))
+gate = jobs[GATE]
+if gate.get("if") not in ("always()", "${{ always() }}"):
+    problems.append("if is not always(): " + str(gate.get("if")))
+needs, others = gate.get("needs") or [], [j for j in jobs if j != GATE]
+if sorted(needs) != sorted(others):
+    problems.append(f"needs mismatch: missing {sorted(set(others) - set(needs))}"
+                    f" extra {sorted(set(needs) - set(others))}")
+if not any((s.get("env") or {}).get("NEEDS_JSON") == "${{ toJSON(needs) }}"
+           and "scripts/check-needs-results.sh" in s.get("run", "")
+           for s in gate.get("steps") or []):
+    problems.append("no step runs scripts/check-needs-results.sh on toJSON(needs)")
+print("\n".join(problems) or "ok")
+' "$1"
+}
+
+assert_eq "the gate is wired to every job in the workflow" "ok" "$(gate_problems "$TEST_WF")"
+
+# The check above only shows that a sound file passes. Break copies of the
+# workflow in each way it must catch.
+MUTANT="$(mktemp)"
+trap 'rm -f "$MUTANT"' EXIT
+
+sed '/^      - verify-success$/d' "$TEST_WF" > "$MUTANT"
+assert_contains "$(gate_problems "$MUTANT")" "missing ['verify-success']" \
+  "a job dropped from the gate's needs is reported"
+
+{ cat "$TEST_WF"; printf '\n  call-new:\n    runs-on: ubuntu-latest\n'; } > "$MUTANT"
+assert_contains "$(gate_problems "$MUTANT")" "missing ['call-new']" \
+  "a new job the gate does not wait for is reported"
+
+sed 's/^    if: always()$/    if: ${{ !cancelled() }}/' "$TEST_WF" > "$MUTANT"
+# shellcheck disable=SC2016  # ${{ }} is GitHub expression syntax, matched literally
+assert_contains "$(gate_problems "$MUTANT")" 'if is not always(): ${{ !cancelled() }}' \
+  "a gate on !cancelled() is reported"
 
 printf '\n%s─────%s\n' "$C_DIM" "$C_OFF"
 printf '  %s%d passed%s' "$C_GREEN" "$PASS" "$C_OFF"
