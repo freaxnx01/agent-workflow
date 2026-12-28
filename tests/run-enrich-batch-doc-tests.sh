@@ -137,6 +137,33 @@ scope="$(section 'Scope boundary')"
 check "has a Scope boundary heading" "$scope" '^#+ .*Scope boundary'
 check "never applies ai-implement" "$scope" 'never.*ai-implement|ai-implement.*never' -Ei
 
+# 10b. Outside the target repo (#618).
+pre="$(section 'Step 0')"
+check "has a Step 0 for target repo and credentials" "$pre" '^#+ .*Step 0.*(Target|credentials)' -Ei
+check "Step 0 is a no-op in the in-repo case" "$pre" 'no-op|nothing below changes' -Ei
+check "Step 0 takes --repo" "$pre" '--repo <owner/name>' -F
+check "Step 0 resolves the target clone" "$pre" 'target clone' -Fi
+check "Step 0 verifies the clone's origin" "$pre" 'remote get-url origin' -F
+check "Step 0 falls back to the autopilot clone" "$pre" 'sync_autopilot_clone' -F
+check "Step 0 probes label write with gh label" "$pre" 'gh label (create|edit) enrichment-ongoing' -E
+check "Step 0 finds the wrapper with direnv status" "$pre" 'direnv status' -F
+check "Step 0 wraps with direnv exec" "$pre" 'direnv exec' -F
+check "Step 0 stops before dispatch when nothing can write labels" "$pre" 'before dispatch|do not dispatch' -Ei
+check "Step 0 never logs in interactively" "$pre" 'interactive login' -Fi
+
+disp="$(section 'Step 4')"
+check "isolation worktree only when cwd is the target" "$disp" 'only when.*(cwd|current).*target' -Ei
+check "creates the worktree in the target clone" "$disp" 'git -C <clone> worktree add <clone>/.worktrees/enrich-<n> -b enrich/<n> origin/main' -F
+check "prompt names the worktree path and branch" "$disp" 'Your worktree' -F
+check "prompt carries the auth wrapper" "$disp" '<wrapper> gh' -F
+# shellcheck disable=SC2016  # literal $GH_TOKEN: the doc text, not an expansion
+check "prompt bridges GH_TOKEN to GITHUB_TOKEN for push" "$disp" 'GITHUB_TOKEN="\$\{GH_TOKEN:-\$GITHUB_TOKEN\}"' -E
+check "prompt never carries a token value" "$disp" 'never.*token' -Ei
+
+# shellcheck disable=SC2016  # literal $clone: the doc text, not an expansion
+check "cleanup removes the worktree via the owning clone" "$house" 'git -C "\$clone" worktree remove' -E
+check "cleanup derives the clone from the git common dir" "$house" 'git-common-dir' -F
+
 # 11. Self-improvement closing line.
 last="$(grep -v '^[[:space:]]*$' "$DOC" 2>/dev/null | tail -n 1 || true)"
 if [[ "$last" == 'If you run into blockers, find a solution and update this command for the future.' ]]; then
