@@ -269,6 +269,7 @@ it lists, `git cherry` decides (`+` = a patch not on main):
 ```bash
 wt="<worktree path>"
 branch="$(git -C "$wt" branch --show-current)"
+clone="$(dirname "$(git -C "$wt" rev-parse --path-format=absolute --git-common-dir)")"
 git -C "$wt" fetch origin
 dirty="$(git -C "$wt" status --porcelain)"
 ahead="$(git -C "$wt" log --oneline origin/main..HEAD)"
@@ -277,11 +278,14 @@ if [[ -n "$ahead" ]]; then
   missing="$(git -C "$wt" cherry origin/main HEAD | grep '^+' || true)"
 fi
 if [[ -z "$dirty" && -z "$missing" ]]; then
-  git worktree remove "$wt" && git branch -D "$branch"
+  git -C "$clone" worktree remove "$wt" && git -C "$clone" branch -D "$branch"
 else
   printf 'keeping %s\ndirty:\n%s\nnot on main:\n%s\n' "$wt" "$dirty" "$missing"
 fi
 ```
+
+Removal runs against the clone that owns the worktree, not the cwd: outside the
+target repo the cwd has neither the worktree nor the branch.
 
 Report every worktree kept, and why.
 
