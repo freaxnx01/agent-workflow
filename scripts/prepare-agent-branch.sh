@@ -15,6 +15,17 @@
 #     would not fast-forward. "Re-run jobs" keeps the run id, so from the second
 #     attempt on the attempt number is appended.
 #
+# It also installs a pre-push hook in .git/hooks (untracked) that refuses the
+# default branch. An existing pre-push hook (git-lfs, or one kept on a
+# self-hosted runner's checkout) is moved to pre-push.consumer and run after
+# ours. With core.hooksPath set git reads no hook from .git/hooks, and
+# redirecting it would switch the consumer's own hooks off, so nothing is
+# written. The hook only stops accidents: --no-verify, a tool that sets
+# core.hooksPath during the run (husky) or replaces the hook gets past it. The
+# check after the agent (check-default-branch-untouched.sh) still applies.
+# The hook writes nothing and reads no git config: in the Claude sandbox
+# .git/config and .git/hooks are read-only.
+#
 # Runs before the agent, so the checkout and its git config are still trusted.
 #
 # cwd: the consumer checkout.
@@ -90,6 +101,56 @@ remote_default_sha() {
   fi
 }
 
+# The line that tells our hook from a consumer's. The workflow's "Remove the
+# default-branch pre-push hook" step greps for it too.
+HOOK_MARKER='# agent-workflow: default-branch guard'
+
+# hook_text — the pre-push hook, with the default branch baked in.
+hook_text() {
+  printf '#!/usr/bin/env bash\n%s\n' "$HOOK_MARKER"
+  printf 'default_branch=%q\n' "$DEFAULT_BRANCH"
+  cat <<'HOOK'
+# Written by prepare-agent-branch.sh for this run; refuses pushes to the default
+# branch, then hands over to the consumer's own hook, if there is one.
+set -euo pipefail
+IFS=$'\n\t'
+refs="$(cat)"
+while IFS= read -r line; do
+  # <local-ref> <local-sha> <remote-ref> <remote-sha>, read from the right: the
+  # local ref is what the user typed and may hold spaces.
+  line="${line% *}"
+  if [[ "${line##* }" == "refs/heads/${default_branch}" ]]; then
+    printf "pre-push: refusing to push to the default branch '%s' from an ai-implement run -- push your work branch instead\n" \
+      "$default_branch" >&2
+    exit 1
+  fi
+done < <(printf '%s\n' "$refs")
+consumer_hook="${BASH_SOURCE[0]}.consumer"
+[[ -x "$consumer_hook" ]] || exit 0
+exec "$consumer_hook" "$@" < <([[ -z "$refs" ]] || printf '%s\n' "$refs")
+HOOK
+}
+
+# write_hook <path> — keeps a hook that is not ours, then puts ours in place by
+# rename, so a symlinked hook is moved and never written through.
+write_hook() {
+  local hook="$1"
+  mkdir -p "$(dirname "$hook")" || return 1
+  if [[ -e "$hook" || -L "$hook" ]] && ! grep -qsxF -- "$HOOK_MARKER" "$hook"; then
+    mv -f "$hook" "$hook.consumer" || return 1
+  fi
+  hook_text > "$hook.new" && chmod 755 "$hook.new" && mv -f "$hook.new" "$hook"
+}
+
+install_pre_push_hook() {
+  if git config --get core.hooksPath >/dev/null; then
+    printf '::notice::core.hooksPath is set — default-branch pre-push hook not installed; the post-run tripwire still applies\n'
+    return 0
+  fi
+  write_hook "$(git rev-parse --git-path hooks/pre-push)" \
+    || warn 'the default-branch pre-push hook could not be written; the post-run tripwire still applies.'
+}
+
 find_open_pr
 pr_number="$(finder_field pr-number)"
 pr_ref="$(finder_field head-ref)"
@@ -111,6 +172,8 @@ if [[ "$head_ref" != refs/heads/* || "$head_ref" == "refs/heads/${DEFAULT_BRANCH
   printf '::error title=Work branch::HEAD could not be moved off the default branch; the agent is not started.\n'
   exit 1
 fi
+
+install_pre_push_hook
 
 default_sha="$(remote_default_sha)"
 [[ -n "$default_sha" ]] \

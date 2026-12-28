@@ -4,7 +4,7 @@
 # scripts/prepare-agent-branch.sh (#743). A re-dispatched run committed on the
 # checked-out default branch and pushed it. These pin: the agent never starts on
 # the default branch, a re-dispatch with an open pipeline PR starts on that PR's
-# head branch.
+# head branch, and a pre-push hook refuses the default branch.
 #
 # No network: every origin is a local bare repo; gh is never called.
 #
@@ -166,6 +166,80 @@ run_prepare ISSUE_NUMBER=
 assert_eq "exit 2 without ISSUE_NUMBER" "2" "$(cat "$T/ec")"
 run_prepare DEFAULT_BRANCH=
 assert_eq "exit 2 without DEFAULT_BRANCH" "2" "$(cat "$T/ec")"
+
+section "the pre-push hook refuses the default branch"
+fresh_case hook
+before="$(remote_tip main)"
+run_prepare
+commit_work agent-work
+assert_eq "hook: HEAD:main refused" "1" "$(push_work HEAD:main)"
+assert_contains "hook: says why" "$(cat "$T/err")" "refusing to push to the default branch 'main'"
+assert_eq "hook: a source expression with spaces does not slip past" "1" \
+  "$(push_work ':/agent-work:refs/heads/main')"
+assert_eq "hook: a push that also carries the default branch is refused" "1" \
+  "$(push_work HEAD:refs/heads/other HEAD:main)"
+assert_eq "hook: deleting the default branch is refused" "1" "$(push_work :main)"
+assert_eq "hook: the remote default branch is unchanged" "$before" "$(remote_tip main)"
+assert_eq "hook: the work branch is allowed" "0" "$(push_work HEAD:ai/issue-1284-42)"
+assert_eq "hook: a branch that only ends in the default name is allowed" "0" "$(push_work HEAD:fix/main)"
+assert_eq "hook: the checkout stays clean" "" "$(git -C "$WORK" status --porcelain)"
+
+section "the hook works with a read-only .git/hooks and .git/config"
+# The Claude sandbox binds both read-only. Root ignores the mode bits, so the
+# assertion that matters holds either way.
+chmod a-w "$WORK/.git/hooks" "$WORK/.git/config"
+commit_work more
+assert_eq "readonly: default refused" "1" "$(push_work HEAD:main)"
+assert_eq "readonly: work branch allowed" "0" "$(push_work HEAD:ai/issue-1284-42)"
+chmod u+w "$WORK/.git/hooks" "$WORK/.git/config"
+
+section "a default branch name with shell characters"
+# shellcheck disable=SC2016  # the $ is part of the branch name
+odd='re$HOME'\''s'
+fresh_case odd "$odd"
+run_prepare DEFAULT_BRANCH="$odd"
+commit_work agent-work
+assert_eq "odd: refused" "1" "$(push_work "HEAD:refs/heads/$odd")"
+assert_contains "odd: names it" "$(cat "$T/err")" "default branch '$odd'"
+
+section "core.hooksPath set: no hook written"
+fresh_case hookspath
+git -C "$WORK" config core.hooksPath .husky
+run_prepare
+if [[ ! -e "$WORK/.git/hooks/pre-push" && ! -e "$WORK/.husky" ]]; then
+  pass "hookspath: nothing written"; else fail "hookspath: nothing written"; fi
+assert_contains "hookspath: notice" "$(cat "$T/log")" "::notice::core.hooksPath is set"
+assert_eq "hookspath: the setting is kept" ".husky" "$(git -C "$WORK" config core.hooksPath)"
+
+section "a consumer's own pre-push hook keeps running"
+fresh_case chain
+cat > "$WORK/.git/hooks/pre-push" <<EOF
+#!/bin/sh
+printf 'args=%s\n' "\$*" > "$T/chain.log"
+cat >> "$T/chain.log"
+exit "\$(cat "$T/chain.rc")"
+EOF
+chmod +x "$WORK/.git/hooks/pre-push"
+run_prepare
+commit_work agent-work
+printf 0 > "$T/chain.rc"
+assert_eq "chain: the work branch is allowed" "0" "$(push_work HEAD:feature)"
+assert_contains "chain: it gets git's arguments" "$(cat "$T/chain.log")" "args=origin file://"
+assert_contains "chain: it gets git's stdin" "$(cat "$T/chain.log")" "refs/heads/feature"
+printf 1 > "$T/chain.rc"
+assert_eq "chain: its refusal still counts" "1" "$(push_work HEAD:feature2)"
+printf 0 > "$T/chain.rc"; rm -f "$T/chain.log"
+assert_eq "chain: the default branch is refused" "1" "$(push_work HEAD:main)"
+if [[ ! -e "$T/chain.log" ]]; then pass "chain: refused before the consumer hook ran"; else
+  fail "chain: refused before the consumer hook ran"; fi
+
+section "a second run on a kept checkout does not chain the hook to itself"
+git -C "$WORK" checkout -q main
+run_prepare RUN_ID=43
+commit_work second-run
+assert_eq "kept: the work branch is allowed" "0" "$(push_work HEAD:feature3)"
+assert_contains "kept: the consumer hook still runs" "$(cat "$T/chain.log" 2>/dev/null || true)" "refs/heads/feature3"
+assert_eq "kept: the default branch is refused" "1" "$(push_work HEAD:main)"
 
 section "push-agent-commits.sh works from a prepared fresh branch"
 fresh_case pushfresh
