@@ -50,7 +50,7 @@ remove_restored_dirs() {
   for state in "$T"/*/state.json; do
     [[ -f "$state" ]] || continue
     dir="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get("post_agent_scripts",{}).get("tmp",""))' "$state" 2>/dev/null || true)"
-    if [[ "$dir" == /tmp/post-agent.* ]]; then rm -rf -- "$dir"; fi
+    if [[ "$dir" =~ ^/tmp/post-agent\.[A-Za-z0-9]{6}$ ]]; then rm -rf -- "$dir"; fi
   done
 }
 trap cleanup EXIT
@@ -895,6 +895,25 @@ unpack_digest="$(sha256sum "$(out_of post_agent_snapshot tar)" | cut -d' ' -f1)"
 state_set "s['outputs']['post_agent_snapshot']['digest'] = '$unpack_digest'"
 c1_post_agent
 assert_c1_fallback "c1_unpack_fail"
+
+section "cleanup removes only the exact restored directory"
+c1_case cleanupguard
+restored="$(mktemp -d /tmp/post-agent.XXXXXX)"
+mkdir -p "$T/cleanup-victim" "$restored/sub"
+# cleanup_with <path> — the cleanup step with <path> as the restore's tmp output.
+cleanup_with() {
+  state_set "s['outputs']['post_agent_scripts'] = {'tmp': '$1'}"
+  wf_if_step post_agent_cleanup
+}
+cleanup_with "$restored/../..$T/cleanup-victim"
+if [[ -d "$T/cleanup-victim" ]]; then pass "cleanup_traversal: refused"; else
+  fail "cleanup_traversal: refused" "the victim directory was removed"; fi
+cleanup_with "$restored/sub"
+if [[ -d "$restored/sub" ]]; then pass "cleanup_subdir: refused"; else
+  fail "cleanup_subdir: refused" "the subdirectory was removed"; fi
+cleanup_with "$restored"
+if [[ ! -e "$restored" ]]; then pass "cleanup_exact: removed"; else
+  fail "cleanup_exact: removed" "$restored still exists"; rm -rf -- "$restored"; fi
 
 section "C1: a restore step that dies without a mode falls back"
 # Pure if: evaluation over the real workflow: the mode output decides.

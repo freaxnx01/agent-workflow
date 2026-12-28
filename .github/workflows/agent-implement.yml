@@ -1444,7 +1444,7 @@ jobs:
           LD_AUDIT: ''
           LD_LIBRARY_PATH: ''
           RESTORED_DIR: ${{ steps.post_agent_scripts.outputs.tmp }}
-        run: if [[ "$RESTORED_DIR" == /tmp/post-agent.* ]]; then /bin/rm -rf -- "$RESTORED_DIR"; fi
+        run: if [[ "$RESTORED_DIR" =~ ^/tmp/post-agent\.[A-Za-z0-9]{6}$ ]]; then /bin/rm -rf -- "$RESTORED_DIR"; fi
 
   implement_prefail:
     # #597: the implement job died BEFORE the agent started — a toolchain
