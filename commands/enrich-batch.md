@@ -1,6 +1,6 @@
 ---
 description: Interactive batch enrichment — group, interview, fan out /enrich --headless, interview again
-argument-hint: "[<issue>...] [--milestone <name>]"
+argument-hint: "[<issue>...] [--milestone <name>] [--repo <owner/name>]"
 ---
 
 Enrich several issues in one session: pick and group them, ask the human the
@@ -22,7 +22,65 @@ path) into each block as literals.
 
 ## GitHub
 
-`$ARGUMENTS` may carry issue numbers, `--milestone <name>`, both, or nothing.
+`$ARGUMENTS` may carry issue numbers, `--milestone <name>`,
+`--repo <owner/name>`, any mix, or nothing.
+
+### Step 0 — Target repo and credentials
+
+Skip this step when the session's cwd is a clone of the target repo and the
+default `gh` login can write labels: nothing below changes then, and every
+command runs as written. Otherwise the two blockers of #618 apply. `/enrich`
+itself is unchanged.
+
+**Target repo.** `--repo <owner/name>` names it. Without the flag it is the
+cwd's repo (`gh repo view --json nameWithOwner -q .nameWithOwner`). When the
+target is not the cwd's repo, add `--repo <owner/name>` to every `gh` call in
+this command and use the literal name where Step 1 runs `gh repo view`.
+
+**Target clone.** Needed only when cwd is not a clone of the target. Use the
+clone the user named; otherwise the autopilot cache clone:
+
+```bash
+source "$HOME/.claude/scripts/lib/autopilot-clone.sh"
+sync_autopilot_clone "<owner/name>"
+clone="$(autopilot_clone_dir "<owner/name>")"
+git -C "$clone" remote get-url origin
+```
+
+The last line must name the target repo; if it does not, stop. A clone the user
+named is only ever fetched (`git -C <clone> fetch origin`), never reset. Make
+sure `.worktrees/` is ignored there, without touching tracked files:
+
+```bash
+git -C "<clone>" check-ignore -q .worktrees/probe \
+  || echo '.worktrees/' >> "$(git -C "<clone>" rev-parse --path-format=absolute --git-path info/exclude)"
+```
+
+**Pre-flight: can this login write labels?** A read-only check does not prove
+it, so do an idempotent label write. It is the same label and description
+`/enrich` Step 2.5 creates, so it changes nothing that was not going to change:
+
+```bash
+gh label create enrichment-ongoing --repo "<owner/name>" --color FBCA04 \
+  --description "Another /enrich session is actively enriching this issue — do not start a second one" 2>/dev/null \
+  || gh label edit enrichment-ongoing --repo "<owner/name>" \
+       --description "Another /enrich session is actively enriching this issue — do not start a second one"
+```
+
+Exit 0 means the default login is enough; there is no wrapper. On a non-zero
+exit, look for an allowed direnv `.envrc` above the target clone, as the
+user-level auth rule says. Run `direnv status` inside the clone (or cwd): it
+must show `Found RC path` and `Found RC allowed true`. The wrapper is then
+`direnv exec <rc-dir>`, with `<rc-dir>` the directory of that `.envrc`. Run the
+probe again as `direnv exec <rc-dir> bash -c '<the probe above>'`.
+
+- It passes: from here on, run every `gh` call of this session as
+  `<wrapper> gh ...` and every push as
+  `<wrapper> bash -c 'GITHUB_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}" git -C <dir> push ...'`
+  (git's credential helper reads `GITHUB_TOKEN`, not `GH_TOKEN`).
+- No `.envrc` is found, or the wrapped probe fails too: do not dispatch. Print
+  the exact error and stop. Do not suggest an interactive login first and do
+  not try other credentials.
 
 ### Step 1 — Select
 
