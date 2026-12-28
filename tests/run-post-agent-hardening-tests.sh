@@ -764,14 +764,15 @@ c1_case() {
   : > "$T/ran"; : > "$T/gh-tokens.log"
   state_set "s['inputs'] = {'issue-number': '7', 'dry-run': False}; s['env'] = {'PIPELINE_APP_ID': '1'}; s['outputs']['stub_run'] = {'result-file': '/x'}; s['outputs']['app_token'] = {'token': 'ghs_FIRSTtoken'}"
 }
-# c1_post_agent — every step from the restore to the end of the job.
-c1_post_agent() {
+# c1_after_restore — every step after the restore, to the end of the job.
+c1_after_restore() {
   local id
-  for id in post_agent_scripts post_agent_token push_commits verify_pr \
-            verify_pr_fallback post_agent_cleanup; do
+  for id in post_agent_token push_commits verify_pr verify_pr_fallback post_agent_cleanup; do
     wf_if_step "$id"
   done
 }
+# c1_post_agent — every step from the restore to the end of the job.
+c1_post_agent() { wf_if_step post_agent_scripts; c1_after_restore; }
 out_of() {
   python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["outputs"].get(sys.argv[2],{}).get(sys.argv[3],""))' \
     "$STATE" "$1" "$2"
@@ -825,6 +826,75 @@ assert_eq "c1_tampered: steps that ran" \
   "post_agent_snapshot post_agent_scripts post_agent_cleanup " "$(cat "$T/ran")"
 if grep -q '::error title=Post-agent snapshot changed::' "$T/wf.out"; then
   pass "c1_tampered: the restore step errors"; else fail "c1_tampered: the restore step errors"; fi
+
+# c1_restore_copy_fails — the restore step with a 256 KiB file size limit: the
+# snapshot tar is larger, so the real cp fails as on a full disk. The step pins
+# PATH, so cp cannot be mocked, and a chmod would not stop root.
+c1_restore_copy_fails() { (ulimit -c 0; ulimit -f 256; wf_if_step post_agent_scripts); }
+# assert_c1_fallback <label> — fallback mode, a warning, no error, PR recovered.
+assert_c1_fallback() {
+  assert_eq "$1: mode" "fallback" "$(out_of post_agent_scripts mode)"
+  assert_eq "$1: steps that ran" \
+    "post_agent_snapshot post_agent_scripts verify_pr_fallback post_agent_cleanup " "$(cat "$T/ran")"
+  if grep -q '::warning title=Post-agent snapshot not restored::' "$T/wf.out"; then
+    pass "$1: the restore step warns"; else fail "$1: the restore step warns"; fi
+  if grep -q '::error title=Post-agent snapshot changed::' "$T/wf.out"; then
+    fail "$1: no tampering error"; else pass "$1: no tampering error"; fi
+  assert_eq "$1: the fallback verify recovers the PR" "true" "$(out_of verify_pr_fallback recovered)"
+}
+# assert_c1_tampered <label> — fails closed, with an error.
+assert_c1_tampered() {
+  assert_eq "$1: mode" "tampered" "$(out_of post_agent_scripts mode)"
+  assert_eq "$1: steps that ran" \
+    "post_agent_snapshot post_agent_scripts post_agent_cleanup " "$(cat "$T/ran")"
+  if grep -q '::error title=Post-agent snapshot changed::' "$T/wf.out"; then
+    pass "$1: the restore step errors"; else fail "$1: the restore step errors"; fi
+}
+
+section "C1: a failed copy of an intact snapshot falls back"
+c1_case c1copyfail
+wf_if_step post_agent_snapshot
+c1_restore_copy_fails
+partial="$(out_of post_agent_scripts tmp)/s.tar"
+if [[ ! -e "$partial" ]]; then pass "c1_copy_fail: the partial copy is removed"; else
+  fail "c1_copy_fail: the partial copy is removed" "$partial still exists"; fi
+c1_after_restore
+assert_c1_fallback "c1_copy_fail"
+
+section "C1: a failed copy of a changed snapshot is still tampering"
+c1_case c1copyfailchanged
+wf_if_step post_agent_snapshot
+printf 'tampered\n' >> "$(out_of post_agent_snapshot tar)"
+c1_restore_copy_fails
+c1_after_restore
+assert_c1_tampered "c1_copy_fail_changed"
+
+section "C1: a vanished snapshot is tampering"
+c1_case c1vanished
+wf_if_step post_agent_snapshot
+rm -f "$(out_of post_agent_snapshot tar)"
+c1_post_agent
+assert_c1_tampered "c1_vanished"
+
+section "C1: an unreadable snapshot falls back"
+if (( EUID == 0 )); then
+  printf '  - skipped: root reads a mode-000 file\n'
+else
+  c1_case c1unreadable
+  wf_if_step post_agent_snapshot
+  chmod 000 "$(out_of post_agent_snapshot tar)"
+  c1_post_agent
+  assert_c1_fallback "c1_unreadable"
+fi
+
+section "C1: a verified snapshot that cannot be unpacked falls back"
+c1_case c1unpack
+wf_if_step post_agent_snapshot
+printf 'not a tar\n' > "$(out_of post_agent_snapshot tar)"
+unpack_digest="$(sha256sum "$(out_of post_agent_snapshot tar)" | cut -d' ' -f1)"
+state_set "s['outputs']['post_agent_snapshot']['digest'] = '$unpack_digest'"
+c1_post_agent
+assert_c1_fallback "c1_unpack_fail"
 
 section "C1: a restore step that dies without a mode falls back"
 # Pure if: evaluation over the real workflow: the mode output decides.
