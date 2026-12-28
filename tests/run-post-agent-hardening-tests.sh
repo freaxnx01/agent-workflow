@@ -174,8 +174,8 @@ EOF
   # The hardened scrub drops GH_MOCK_LOG, so the wrapper sets it.
   # It also logs the GH_TOKEN each call got, for the C1 fallback cases.
   # shellcheck disable=SC2016  # $GH_TOKEN and $@ expand in the wrapper, not here
-  printf '#!/bin/sh\nprintf "%%s\\n" "$GH_TOKEN" >> %s\nGH_MOCK_LOG=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
-    "$T/gh-tokens.log" "$T/gh.log" "$MOCKS/gh" > "$TB/gh"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$GH_TOKEN" >> %s\nGH_MOCK_LOG=%s GH_MOCK_STDOUT_MAP=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
+    "$T/gh-tokens.log" "$T/gh.log" "$T/gh-map" "$MOCKS/gh" > "$TB/gh"
   chmod +x "$TB/git" "$TB/gh"
 }
 
@@ -906,7 +906,12 @@ guard_case() {
   state_set "s['outputs']['agent_branch'] = {'default-sha': '$(remote_tip main)'}; s['outputs']['export_result'] = {'result-json': '{\"type\":\"result\",\"is_error\":false,\"num_turns\":3}'}"
 }
 # agent_moves_main — the agent pushes to main past any hook, then hides it.
+# GitHub's activity record shows that push.
 agent_moves_main() {
+  jq -n --arg b "$(remote_tip main)" --arg a "$(git -C "$WORK" rev-parse HEAD)" \
+    '[{before: $b, after: $a, activity_type: "push", actor: {login: "pipeline[bot]"}}]' > "$T/activity.json"
+  printf 'repos/o/r/activity\t%s\n' "$T/activity.json" > "$T/gh-map"
+  : > "$T/gh-tokens.log"
   git -C "$WORK" push -q --no-verify "$REMOTE" HEAD:main
   git -C "$WORK" config remote.origin.url 'git@github.com:o/r.git'
   git -C "$WORK" config core.sshCommand "$(spy guard)"
@@ -930,6 +935,9 @@ agent_moves_main; reset_spy guard
 wf_step post_agent_scripts || true
 assert_eq "guard_own_push: exit 1" "1" "$(wf_step_ec default_branch_guard)"
 assert_guard_tripped "guard_own_push" default_branch_guard
+assert_eq "guard_own_push: gh got the job token" "ghs_jobTOKEN" "$(sort -u "$T/gh-tokens.log")"
+if grep -qF -- 'push by pipeline[bot]' "$T/wf.out"; then pass "guard_own_push: the server's record is used"; else
+  fail "guard_own_push: the server's record is used"; fi
 if [[ ! -e "$T/spy-guard.log" ]]; then pass "guard_own_push: no planted program ran"; else
   fail "guard_own_push: no planted program ran"; fi
 

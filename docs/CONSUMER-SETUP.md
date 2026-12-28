@@ -479,7 +479,7 @@ If no such check is required, `ai-review-ai-merge: true` lets a malicious depend
 An implement run never starts on the default branch: the pipeline puts the agent on the open pipeline PR's branch, or on a fresh `ai/issue-<N>-<run-id>` branch. Two more guards back that up (#743):
 
 - **A `pre-push` hook** in the runner checkout's `.git/hooks` refuses pushes to the default branch. It is untracked and removed after the run. An existing `pre-push` hook there keeps running after it. The hook is **not installed when `core.hooksPath` is set**, and it stops working when a tool sets `core.hooksPath` or replaces the hook during the run (husky, lefthook). `git push --no-verify` skips it.
-- **A check after the agent** fails the run when the default branch moved to a commit the run holds. It reports the push but does not revert it. An agent that itself fetched someone else's push during the run can set it off by mistake.
+- **A check after the agent** fails the run when it pushed to the default branch directly. It reports the push but does not revert it. GitHub's repository activity tells merges from direct pushes, so pull requests merged during the run are fine. Two false alarms remain, both only when the agent fetched the commit: someone else's **direct** push during the run, and any move while GitHub's activity API gives no complete answer.
 
 Neither is a server-side guarantee. Only **branch protection** (or a ruleset) that requires a pull request stops a push to the default branch, so turn it on wherever `ai-implement` runs.
 

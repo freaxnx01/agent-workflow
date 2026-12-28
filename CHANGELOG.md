@@ -16,7 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **pipeline:** implement runs no longer push to the consumer's default branch.
   The agent starts on the open pipeline PR's branch or on a fresh
   `ai/issue-<N>-<run-id>` branch, a pre-push hook refuses the default branch, and
-  a run that moved it anyway fails instead of reporting success (#743).
+  a run that moved it anyway fails instead of reporting success. A pull request
+  someone else merges during the run does not count, even when the agent fetched
+  it (#743).
 - **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
   from that plan, even when its description mentions another plan file (#1056).
 - **self-fix:** a self-fix no longer reverts planned work to satisfy a review
