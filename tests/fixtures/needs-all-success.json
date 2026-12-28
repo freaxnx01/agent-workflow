@@ -1,0 +1,4 @@
+{
+  "call-a": { "result": "success", "outputs": { "outcome": "success" } },
+  "verify-a": { "result": "success", "outputs": {} }
+}
