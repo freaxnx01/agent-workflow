@@ -67,6 +67,7 @@ fi
 frontmatter="$(awk 'NR==1 && /^---$/{on=1; next} on && /^---$/{exit} on{print}' "$DOC" 2>/dev/null || true)"
 check "frontmatter has description:" "$frontmatter" '^description: '
 check "frontmatter has argument-hint:" "$frontmatter" '^argument-hint: '
+check "argument-hint takes --repo" "$frontmatter" '--repo <owner/name>' -F
 
 # 2. Forge detection; non-GitHub forges unsupported.
 check "sources detect-forge.sh" "$doc" 'detect-forge\.sh'
@@ -147,6 +148,13 @@ check "Step 0 verifies the clone's origin" "$pre" 'remote get-url origin' -F
 check "Step 0 falls back to the autopilot clone" "$pre" 'sync_autopilot_clone' -F
 check "Step 0 probes label write with gh label" "$pre" 'gh label (create|edit) enrichment-ongoing' -E
 check "Step 0 keeps the cache clone out of the autopilot lane's" "$pre" 'AUTOPILOT_CACHE_DIR' -F
+check "Step 0 probe reads the label before writing it" "$pre" 'gh label list --repo' -F
+check "Step 0 probe can undo a label it created" "$pre" 'gh label delete enrichment-ongoing' -F
+# The batch worktrees are in info/exclude, so `status --porcelain` on the shared
+# cache clone reads clean while another session has subagents mid-run (#618).
+check "Step 0 detects a concurrent session with worktree list" "$pre" 'worktree list --porcelain' -F
+check "Step 0 looks for the other session's enrich worktrees" "$pre" '\.worktrees/enrich-' -F
+check "Step 0 resolves the target's default branch" "$pre" 'symbolic-ref --short refs/remotes/origin/HEAD' -F
 check "Step 0 finds the wrapper with direnv status" "$pre" 'direnv status' -F
 # shellcheck disable=SC2016  # backticks are markdown in the doc text, not a subshell
 check "Step 0 accepts both direnv allowed spellings" "$pre" '`true` or `0`' -F
@@ -158,6 +166,7 @@ disp="$(section 'Step 4')"
 check "isolation worktree only when cwd is the target" "$disp" 'only when.*(cwd|current).*target' -Ei
 check "creates the worktree in the target clone" "$disp" 'git -C <clone> worktree add <clone>/.worktrees/enrich-<n> -b enrich/<n> origin/main' -F
 check "clears an existing worktree before re-dispatching an issue" "$disp" 'git -C <clone> worktree remove --force <clone>/.worktrees/enrich-<n>' -F
+check "never clears a worktree this session did not dispatch" "$disp" 'worktree this session dispatched' -F
 check "prompt names the worktree path and branch" "$disp" 'Your worktree' -F
 check "prompt carries the auth wrapper" "$disp" '<wrapper> gh' -F
 # shellcheck disable=SC2016  # literal $GH_TOKEN: the doc text, not an expansion

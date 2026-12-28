@@ -47,21 +47,39 @@ source "$HOME/.claude/scripts/lib/autopilot-clone.sh"
 sync_autopilot_clone "<owner/name>"
 clone="$(autopilot_clone_dir "<owner/name>")"
 git -C "$clone" remote get-url origin
+git -C "$clone" symbolic-ref --short refs/remotes/origin/HEAD   # e.g. origin/main
 ```
 
 Set that cache root in **every** block of this session that sources the helper:
 `sync_autopilot_clone` does `checkout -B`, `reset --hard` and `clean -qfdx`, and
 the unattended lane runs `/enrich` in the main worktree of its own cache clone
 with no lock on either side. Sharing the default cache root would let this step
-destroy an in-flight autopilot run's uncommitted spec and plan. For the same
-reason, when the batch clone already exists, check it before syncing: if
-`git -C <clone> status --porcelain` prints anything, another `/enrich-batch`
-session is working there — skip `sync_autopilot_clone`, `git -C <clone> fetch
-origin` instead, and leave its tree alone.
+destroy an in-flight autopilot run's uncommitted spec and plan.
 
-The `remote get-url` line must name the target repo; if it does not, stop. A
-clone the user named is only ever fetched (`git -C <clone> fetch origin`), never
-reset. Make sure `.worktrees/` is ignored there, without touching tracked files:
+Two `/enrich-batch` sessions do share this cache root, so when the batch clone
+already exists, check it before syncing — with `worktree list`, not
+`status --porcelain`. A batch session's work lives in
+`<clone>/.worktrees/enrich-<n>`, which the `info/exclude` line below hides from
+`status`, so a clone with four subagents mid-run still reads as clean:
+
+```bash
+git -C "<clone>" worktree list --porcelain \
+  | grep -E '^worktree .*/\.worktrees/enrich-[0-9]+$' || true
+```
+
+Any line printed means another session is working there: skip
+`sync_autopilot_clone` — it resets and cleans a clone that session is using —
+`git -C <clone> fetch origin` instead, leave its tree alone, and carry the
+`enrich-<n>` numbers it listed into Step 4 as that session's, not this one's.
+
+The `remote get-url` line must name the target repo; if it does not, stop. The
+`symbolic-ref` line is the target's default branch: `--repo` can name a repo on
+`master`, so where the blocks below write `origin/main`, substitute it when it
+differs. (`sync_autopilot_clone` resolves it the same way; for a clone the user
+named, run `git -C <clone> remote set-head origin --auto` first if the ref is
+missing.) A clone the user named is only ever fetched
+(`git -C <clone> fetch origin`), never reset. Make sure `.worktrees/` is ignored
+there, without touching tracked files:
 
 ```bash
 git -C "<clone>" check-ignore -q .worktrees/probe \
@@ -69,16 +87,27 @@ git -C "<clone>" check-ignore -q .worktrees/probe \
 ```
 
 **Pre-flight: can this login write labels?** A read-only check does not prove
-it, so do an idempotent label write. The label and description are the ones
-`/enrich` Step 2.5 creates; when the label already exists this normalises its
-description to that text, which is the only edit the probe makes:
+it, so do a label write — but the human has not confirmed the batch yet, so it
+must be a write that is safe to leave behind. Read the label first and write
+back its own description; the label and description of the create branch are the
+ones `/enrich` Step 2.5 creates:
 
 ```bash
-gh label create enrichment-ongoing --repo "<owner/name>" --color FBCA04 \
-  --description "Another /enrich session is actively enriching this issue — do not start a second one" 2>/dev/null \
-  || gh label edit enrichment-ongoing --repo "<owner/name>" \
-       --description "Another /enrich session is actively enriching this issue — do not start a second one"
+repo="<owner/name>"
+json="$(gh label list --repo "$repo" --search enrichment-ongoing --limit 100 --json name,description)"
+if jq -e 'any(.name == "enrichment-ongoing")' <<< "$json" >/dev/null; then
+  gh label edit enrichment-ongoing --repo "$repo" \
+    --description "$(jq -r '.[] | select(.name == "enrichment-ongoing") | .description' <<< "$json")"
+else
+  gh label create enrichment-ongoing --repo "$repo" --color FBCA04 \
+    --description "Another /enrich session is actively enriching this issue — do not start a second one"
+fi
 ```
+
+The edit branch rewrites the description the label already had, so an existing
+label comes out byte-identical. The create branch is the one mutation the probe
+can make: if this session then ends without dispatching anything, drop it again
+with `gh label delete enrichment-ongoing --repo <owner/name> --yes`.
 
 Exit 0 means the default login is enough; there is no wrapper. On a non-zero
 exit, look for an allowed direnv `.envrc` above the target clone, as the
@@ -191,6 +220,11 @@ taken and `worktree add` fails. Check first: reuse an existing
 continues that run's drafts, otherwise remove both
 (`git -C <clone> worktree remove --force <clone>/.worktrees/enrich-<n>` and
 `git -C <clone> branch -D enrich/<n>`) before the `worktree add`.
+
+Reuse and removal are for a worktree this session dispatched, never for one
+Step 0 listed as another `/enrich-batch` session's: that one holds its
+session's uncommitted spec and plan. Leave it alone, drop issue `<n>` from this
+batch, and say so in the Step 5 report.
 
 The prompt names that path and branch, so a cut-off run's worktree is known to
 Step 6.
