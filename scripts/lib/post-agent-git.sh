@@ -56,6 +56,13 @@
 #     above, never forced. Returns git's status; git's messages go to stderr.
 #   post_agent_ls_remote_has_branch <branch> <token>
 #     0 when the remote has refs/heads/<branch>.
+#   post_agent_ls_remote_branch_sha <branch> <token>
+#     Echoes the sha of refs/heads/<branch> on the remote, nothing when the
+#     remote has no such branch. Returns git's status.
+#   post_agent_lacks_commit <checkout> <sha>
+#     0 only when <checkout>'s object store was readable and does not hold the
+#     commit. The checkout's config is not read, so a promisor remote the agent
+#     configured cannot fetch the commit in, or run a program.
 #   post_agent_gh <token> <command...>
 #     Runs <command> (a program or a function that calls gh) with GH_TOKEN set
 #     and cwd, GIT_DIR and GH_CONFIG_DIR inside the sandbox.
@@ -175,6 +182,25 @@ post_agent_ls_remote_has_branch() {
   local branch="$1" token="$2" url
   url="$(post_agent_remote_url)" || return 1
   _pag_git "$token" ls-remote --exit-code --heads "$url" "refs/heads/${branch}" >/dev/null
+}
+
+post_agent_ls_remote_branch_sha() {
+  local branch="$1" token="$2" url line
+  url="$(post_agent_remote_url)" || return 1
+  line="$(_pag_git "$token" ls-remote "$url" "refs/heads/${branch}")" || return 1
+  printf '%s' "${line%%$'\t'*}"
+}
+
+post_agent_lacks_commit() {
+  local objects="$1/.git/objects" sha="$2" probe
+  [[ -d "$objects" && -r "$objects" && -x "$objects" ]] || return 1
+  post_agent_init
+  probe="$_PAG_TMP/probe.git"
+  rm -rf "$probe"
+  _pag_git '' init -q --bare --template= "$probe" || return 1
+  mkdir -p "$probe/objects/info"
+  printf '%s\n' "$objects" > "$probe/objects/info/alternates"
+  ! _pag_git '' -C "$probe" cat-file -e "${sha}^{commit}" 2>/dev/null
 }
 
 # _pag_gh_sandbox — a bare repo whose only config is origin = the trusted URL,
