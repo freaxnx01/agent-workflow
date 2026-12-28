@@ -113,6 +113,10 @@ gate_class() {
 assert_eq "evidence: the gate classifies it as a bug, which is not retried" "bug" "$(gate_class)"
 assert_contains "evidence: the gate accepts it" "$(cat "$T/import")" "valid=true"
 
+check RESULT_JSON=''
+assert_eq "evidence: without a result the numbers are 0, never null" "0 0 0" \
+  "$(result_json | jq -r '"\(.num_turns) \(.total_cost_usd) \(.duration_ms)"')"
+
 for evidence in '' 'not json' '[1]' '{"num_turns":"x"}' '{"num_turns":1}{"num_turns":2}'; do
   check RESULT_JSON="$evidence"
   printf '%s' "$(result_json)" > "$T/result.raw"

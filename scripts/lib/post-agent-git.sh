@@ -198,8 +198,9 @@ post_agent_lacks_commit() {
   probe="$_PAG_TMP/probe.git"
   rm -rf "$probe"
   _pag_git '' init -q --bare --template= "$probe" || return 1
-  mkdir -p "$probe/objects/info"
-  printf '%s\n' "$objects" > "$probe/objects/info/alternates"
+  # Callers use this in a condition, where set -e is off.
+  mkdir -p "$probe/objects/info" || return 1
+  printf '%s\n' "$objects" > "$probe/objects/info/alternates" || return 1
   ! _pag_git '' -C "$probe" cat-file -e "${sha}^{commit}" 2>/dev/null
 }
 

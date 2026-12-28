@@ -81,11 +81,12 @@ remote_sha() {
 failed_result() {
   local base
   base="$(jq -nc '{type: "result", subtype: "error_default_branch_pushed", is_error: true,
+    num_turns: 0, total_cost_usd: 0, duration_ms: 0,
     result: "The run pushed commits straight to the default branch, without a pull request or review. They are still there: a human has to check or revert them."}')"
   # Slurped: evidence holding two JSON values must not become two output lines.
   jq -sce --argjson base "$base" \
     '(.[0] // {}) | {num_turns, total_cost_usd, duration_ms, session_id, usage}
-     | with_entries(select(.value != null)) + $base' \
+     | $base + with_entries(select(.value != null))' \
     <<<"${RESULT_JSON:-}" 2>/dev/null || printf '%s\n' "$base"
 }
 
