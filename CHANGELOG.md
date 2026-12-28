@@ -47,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   snapshot is missing or a hashed tool changed, a `::warning::` says so and
   Verify or recover PR runs the pre-#1026 way with the first token; a snapshot
   changed during the agent run fails closed with an `::error::`.
+- **pipeline:** a full disk or I/O error while restoring the post-agent snapshot
+  no longer counts as tampering. The run warns and falls back to the pre-#1026
+  PR recovery; only a changed or vanished snapshot still fails closed. The
+  cleanup step now removes only the exact directory the restore created (#1073).
 
 ## [2.13.1](https://github.com/freaxnx01/agent-workflow/releases/tag/v2.13.1) - 2026-12-22
 

@@ -21,18 +21,18 @@ parse_enrich_args() {
   issue=$(echo "$args" | tr ' ' '\n' | grep -v '^--' | tr -d '#' | head -1)
 
   # Check for --quick flag
-  quick=$(echo "$args" | grep -q -- '--quick' && echo yes || echo no)
+  quick=$(grep -q -- '--quick' <<< "$args" && echo yes || echo no)
 
   # Check for --headless flag
-  headless=$(echo "$args" | grep -q -- '--headless' && echo yes || echo no)
+  headless=$(grep -q -- '--headless' <<< "$args" && echo yes || echo no)
 
   # Check for --accept-low (#550): the per-repo [low] policy, passed by the
   # autopilot driver from the operator's host config.
-  accept_low=$(echo "$args" | grep -q -- '--accept-low' && echo yes || echo no)
+  accept_low=$(grep -q -- '--accept-low' <<< "$args" && echo yes || echo no)
 
   # Check for --autopilot (#843): set only by the autopilot enrich wrappers, so
   # that /enrich can stamp the plan section with who made it.
-  autopilot=$(echo "$args" | grep -q -- '--autopilot' && echo yes || echo no)
+  autopilot=$(grep -q -- '--autopilot' <<< "$args" && echo yes || echo no)
 
   # --headless implies --quick. Headless cannot answer the approval gate, so
   # the non-quick combination would block forever with nobody there to unblock
