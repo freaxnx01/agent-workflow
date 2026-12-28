@@ -1,0 +1,6 @@
+{
+  "call-a": { "result": "success", "outputs": { "outcome": "success" } },
+  "call-b": { "result": "failure", "outputs": {} },
+  "verify-b": { "result": "skipped", "outputs": {} },
+  "call-c": { "result": "cancelled", "outputs": {} }
+}

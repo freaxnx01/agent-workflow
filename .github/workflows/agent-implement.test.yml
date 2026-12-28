@@ -839,3 +839,70 @@ jobs:
           [[ "$ITERATIONS" == "2" ]]    || { echo "::error::self-fix-iterations-used=$ITERATIONS (want 2 — cap reached)"; fail=1; }
           (( fail == 0 )) || exit 1
           echo "ai-merge self-fix cap-exhausted OK: merge=$ATTEMPTED iterations=$ITERATIONS"
+
+  # A cancelled call-* job leaves its verify-* job skipped, and a skipped job
+  # reads as a passing check, so a scenario that never ran looked green (#530).
+  # `always()`, not `!cancelled()`: a run that is already `cancelled` would
+  # skip a `!cancelled()` gate in exactly the case it exists for.
+  # `needs:` must list every other job in this file;
+  # tests/run-test-workflow-gate-tests.sh fails when one is missing.
+  all-scenarios-completed:
+    name: All Layer-2 scenarios ran to completion
+    if: always()
+    needs:
+      - call-success
+      - call-rate-limit
+      - call-opencode-success
+      - call-opencode-rate-limit
+      - call-opencode-task-failure
+      - call-opencode-model-not-found
+      - call-evidence-empty
+      - call-evidence-oversized
+      - verify-evidence-empty
+      - verify-evidence-oversized
+      - verify-success
+      - verify-rate-limit
+      - verify-opencode-success
+      - verify-opencode-rate-limit
+      - verify-opencode-task-failure
+      - verify-opencode-model-not-found
+      - call-ai-merge-approve-safe
+      - call-ai-merge-approve-unsafe-github
+      - call-ai-merge-request-changes
+      - call-ai-merge-block
+      - call-ai-merge-review-failed
+      - call-human-merge-approve
+      - call-human-merge-block
+      - call-human-merge-precedence
+      - call-human-merge-self-fix-approve
+      - call-human-merge-self-fix-exhausted
+      - call-ai-merge-self-fix-approve
+      - call-ai-merge-self-fix-exhausted
+      - verify-ai-merge-approve-safe
+      - verify-ai-merge-approve-unsafe-github
+      - verify-ai-merge-request-changes
+      - verify-ai-merge-block
+      - verify-ai-merge-review-failed
+      - verify-human-merge-approve
+      - verify-human-merge-block
+      - verify-human-merge-precedence
+      - verify-human-merge-self-fix-approve
+      - verify-human-merge-self-fix-exhausted
+      - verify-ai-merge-self-fix-approve
+      - verify-ai-merge-self-fix-exhausted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the results check
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          sparse-checkout: |
+            scripts/check-needs-results.sh
+          sparse-checkout-cone-mode: false
+
+      - name: Assert every scenario job succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: bash scripts/check-needs-results.sh
