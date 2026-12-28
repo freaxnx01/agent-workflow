@@ -6,7 +6,8 @@
 # Drives the script against the shared `gh` mock (tests/mocks/gh), reading both
 # its argv log and its GH_MOCK_BODY_LOG (the `--body-file` contents) — the
 # promotion comment's wording is the behaviour under test, and the argv log
-# only records the temp path.
+# only records the temp path. A wrapper in front of the mock records which token
+# each call ran with (#788), and GH_MOCK_STDOUT_MAP serves the isDraft reads.
 #
 # Exit codes: 0 all pass; 1 at least one assertion failed.
 set -euo pipefail
@@ -60,15 +61,42 @@ assert_file_matches() {
 
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 
+printf 'true\n'  > "$tmp/true.txt"
+printf 'false\n' > "$tmp/false.txt"
+printf '\n'      > "$tmp/empty.txt"
+
+# The mock logs argv only, so token routing needs its own record.
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/gh" <<EOF
+#!/usr/bin/env bash
+printf '%s: %s\n' "\${GH_TOKEN:-<none>}" "\$*" >> "$tmp/token.log"
+exec "$MOCKS/gh" "\$@"
+EOF
+chmod +x "$tmp/bin/gh"
+
+# draft_map <before> <after> — prints the path of a fresh map answering the
+# first isDraft read with <before>.txt and every later one with <after>.txt.
+# Fresh each time: the mock keeps its first/later state next to the map.
+draft_map() {
+  rm -f "$tmp/draft.map.seen"
+  printf -- '--json isDraft\t%s|%s\n' "$tmp/$1.txt" "$tmp/$2.txt" > "$tmp/draft.map"
+  printf '%s' "$tmp/draft.map"
+}
+
 promote_run() {
   # args: <unverifiable-json> [env VAR=value ...]
-  # Prints the gh argv log, then a ---BODY--- separator, then every posted body.
+  # Prints the script's output, its exit code, the gh argv log, then a
+  # ---BODY--- separator, then every posted body. BEFORE/AFTER choose the two
+  # isDraft answers (default: a draft that becomes ready).
   local owed="$1"; shift
-  local log="$tmp/gh.log" body="$tmp/body.log"
-  : > "$log"; : > "$body"
-  PATH="$MOCKS:$PATH" GH_MOCK_LOG="$log" GH_MOCK_BODY_LOG="$body" \
-  GH_TOKEN=x REPO=o/r PR_NUMBER=42 UNVERIFIABLE="$owed" "$@" \
-    bash "$SCRIPT"
+  local log="$tmp/gh.log" body="$tmp/body.log" ec=0
+  : > "$log"; : > "$body"; : > "$tmp/token.log"
+  PATH="$tmp/bin:$PATH" GH_MOCK_LOG="$log" GH_MOCK_BODY_LOG="$body" \
+  GH_MOCK_STDOUT_MAP="$(draft_map "${BEFORE:-true}" "${AFTER:-false}")" \
+  GH_TOKEN=app-tok COMMENT_TOKEN=bot-tok \
+  REPO=o/r PR_NUMBER=42 UNVERIFIABLE="$owed" "$@" \
+    bash "$SCRIPT" 2>&1 || ec=$?
+  printf 'exit=%s\n' "$ec"
   cat "$log"
   printf -- '---BODY---\n'
   cat "$body"
@@ -130,10 +158,90 @@ out="$(promote_run '[{"item":"x","reason":"y"}]' env GH_MOCK_FAIL_MAP="$tmp/fail
 assert_contains "$out" 'verification is still owed' "pr edit fails → comment still posted"
 assert_contains "$out" '::warning title=Label not applied::' "pr edit fails → warns"
 
-printf 'pr ready\n' > "$tmp/fail-ready.txt"
-out="$(promote_run '[]' env GH_MOCK_FAIL_MAP="$tmp/fail-ready.txt")"
-assert_contains "$out" 'Reviewed ✓ — promoted to ready. Merge is yours.' \
-  "a redundant gh pr ready is tolerated — the comment still posts"
+section "promotion is claimed only after isDraft reads back false (#788)"
+
+OWED='[{"item":"Manual playtest","reason":"manual gate"}]'
+# assert_not_promoted <out> <name> — exit 1, an ::error::, the by-hand comment,
+# and neither promotion wording.
+assert_not_promoted() {
+  assert_contains "$1" 'exit=1' "$2 → exits 1"
+  assert_contains "$1" '::error title=Promote to ready failed::' "$2 → ::error::"
+  assert_contains "$(body_of "$1")" 'promoting this PR to ready failed' "$2 → failure comment"
+  assert_contains "$(body_of "$1")" 'gh pr ready 42' "$2 → comment says how to do it by hand"
+  assert_not_contains "$(body_of "$1")" 'promoted to ready' "$2 → never claims promotion"
+}
+
+out="$(promote_run '[]')"
+assert_contains "$out" 'exit=0' "draft that becomes ready → exits 0"
+assert_equals "$(grep -c -- '--json isDraft' "$tmp/gh.log")" "2" "draft that becomes ready → isDraft read before and after"
+
+for owed in '[]' "$OWED"; do
+  out="$(BEFORE=false promote_run "$owed")"
+  assert_contains "$out" 'exit=0' "already ready, owed=$owed → exits 0"
+  assert_not_contains "$out" 'pr ready 42' "already ready, owed=$owed → gh pr ready not called"
+  assert_contains "$(body_of "$out")" 'Reviewed ✓ — promoted to ready' "already ready, owed=$owed → success comment"
+done
+
+# The real error from runs 47853468552 and 52260516323.
+printf 'pr ready\tGraphQL: Resource not accessible by integration (markPullRequestReadyForReview)\n' > "$tmp/fail-ready.txt"
+for owed in '[]' "$OWED"; do
+  out="$(AFTER=true promote_run "$owed" env GH_MOCK_FAIL_MAP="$tmp/fail-ready.txt")"
+  assert_not_promoted "$out" "gh pr ready fails, owed=$owed"
+  assert_file_matches <(printf '%s\n' "$out") '^::error .*Resource not accessible by integration' \
+    "gh pr ready fails, owed=$owed → ::error:: carries gh's text"
+done
+assert_contains "$(body_of "$out")" '- **Manual playtest** — manual gate' "gh pr ready fails → owed checks are still named"
+assert_contains "$out" 'pr edit 42 --repo o/r --add-label needs-manual-verification' "gh pr ready fails → owed label still applied"
+
+# A newline or a percent sign would corrupt an unescaped workflow command. The
+# mock's fail map holds one line per message, so this needs its own gh in front.
+mkdir -p "$tmp/multi"
+cat > "$tmp/multi/gh" <<EOF
+#!/usr/bin/env bash
+[[ "\$1 \$2" == "pr ready" ]] && { printf '100%% broken\nsecond line\n' >&2; exit 1; }
+exec "$tmp/bin/gh" "\$@"
+EOF
+chmod +x "$tmp/multi/gh"
+out="$(AFTER=true promote_run '[]' env PATH="$tmp/multi:$tmp/bin:$PATH")"
+assert_contains "$out" '100%25 broken second line' "a multi-line gh error stays one escaped annotation"
+
+for after in true empty; do
+  out="$(AFTER=$after promote_run "$OWED")"
+  assert_not_promoted "$out" "read-back is $after"
+done
+
+out="$(BEFORE=empty promote_run '[]')"
+assert_not_promoted "$out" "first isDraft read is empty"
+assert_not_contains "$out" 'pr ready 42 --repo' "first isDraft read is empty → gh pr ready not called"
+
+printf -- '--json isDraft\tHTTP 502\n' > "$tmp/fail-view.txt"
+out="$(promote_run '[]' env GH_MOCK_FAIL_MAP="$tmp/fail-view.txt")"
+assert_not_promoted "$out" "isDraft cannot be read"
+assert_contains "$out" 'HTTP 502' "isDraft cannot be read → gh's text is shown"
+
+printf 'pr ready\tboom\npr comment\tcomment boom\n' > "$tmp/fail-both.txt"
+out="$(promote_run '[]' env GH_MOCK_FAIL_MAP="$tmp/fail-both.txt")"
+assert_contains "$out" 'exit=1' "failure comment cannot be posted → still exits 1"
+assert_contains "$out" '::error title=Promote to ready failed::' "failure comment cannot be posted → ::error:: still there"
+assert_contains "$out" 'comment boom' "failure comment cannot be posted → says so"
+
+printf 'pr comment\tcomment boom\n' > "$tmp/fail-comment.txt"
+out="$(promote_run '[]' env GH_MOCK_FAIL_MAP="$tmp/fail-comment.txt")"
+assert_contains "$out" 'exit=1' "success comment cannot be posted → exits 1"
+
+section "only the promotion runs on GH_TOKEN; what readers see is the bot's (#788)"
+
+promote_run "$OWED" >/dev/null
+tokens="$(cat "$tmp/token.log")"
+assert_contains "$tokens" 'app-tok: pr view 42' "isDraft is read with GH_TOKEN"
+assert_contains "$tokens" 'app-tok: pr ready 42' "gh pr ready runs with GH_TOKEN"
+assert_contains "$tokens" 'bot-tok: pr comment 42' "the comment runs with COMMENT_TOKEN"
+assert_contains "$tokens" 'bot-tok: label create' "the label is created with COMMENT_TOKEN"
+assert_contains "$tokens" 'bot-tok: pr edit 42' "the label is applied with COMMENT_TOKEN"
+AFTER=true promote_run '[]' >/dev/null
+assert_contains "$(cat "$tmp/token.log")" 'bot-tok: pr comment 42' "the failure comment runs with COMMENT_TOKEN"
+promote_run '[]' env -u COMMENT_TOKEN >/dev/null
+assert_contains "$(cat "$tmp/token.log")" 'app-tok: pr comment 42' "no COMMENT_TOKEN → the comment falls back to GH_TOKEN"
 
 section "required env"
 
@@ -155,6 +263,7 @@ assert_equals "$ec" "2" "missing PR_NUMBER → exit 2"
 ec=0
 : > "$tmp/gh.log"
 env -u GH_TOKEN PATH="$MOCKS:$PATH" GH_MOCK_LOG="$tmp/gh.log" \
+  GH_MOCK_STDOUT_MAP="$(draft_map true false)" \
   REPO=o/r PR_NUMBER=42 bash "$SCRIPT" >/dev/null 2>&1 || ec=$?
 assert_equals "$ec" "0" "no GH_TOKEN (ambient gh auth) → still exits 0"
 assert_contains "$(cat "$tmp/gh.log")" 'pr ready 42 --repo o/r' "no GH_TOKEN → still promotes"

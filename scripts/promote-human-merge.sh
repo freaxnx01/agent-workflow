@@ -2,7 +2,10 @@
 #
 # promote-human-merge.sh — human-merge lane promotion (ADR-004, #263).
 #
-# Promotes the draft PR to ready and comments. When the reviewer reported
+# Promotes the draft PR to ready and comments. It claims the promotion only after
+# isDraft reads back false (#788): github.token is refused
+# markPullRequestReadyForReview on an App-authored PR, and a swallowed failure
+# told the human "promoted to ready" about a PR that was still a draft. When the reviewer reported
 # test-gate checks it could not run (UNVERIFIABLE, a JSON array of
 # {item, reason}), it also labels the PR needs-manual-verification and names
 # what is owed. With nothing owed the comment is exactly the pre-#263 wording,
@@ -18,18 +21,22 @@
 #   PR_NUMBER   PR to promote
 #
 # Optional environment variables:
-#   GH_TOKEN      token for `gh` (or ambient gh auth), as for every other
-#                 gh-calling script here. Not required: `act` runs the gates
+#   GH_TOKEN      token for reading isDraft and for `gh pr ready` (or ambient gh
+#                 auth) — the App token where the consumer configured one. Not required: `act` runs the gates
 #                 with no GITHUB_TOKEN, so `${{ github.token }}` is empty there
 #                 and the gh mock carries the call — a hard requirement would
 #                 fail the whole Layer-2 gate job on a token it never needs.
+#   COMMENT_TOKEN token for the comment and the label; defaults to GH_TOKEN. The
+#                 workflows pass github.token, so the comment's author stays
+#                 github-actions[bot].
 #   UNVERIFIABLE  JSON array of {item, reason}. Empty or `[]` means nothing is
 #                 owed. Anything set but unreadable is treated as owed — the
 #                 conservative side of a signal that only adds a label.
 #
 # Exit codes:
-#   0   promoted (a redundant `gh pr ready` and a failed label write are
-#       tolerated — a human merges, so neither may fail the job)
+#   0   promoted, or already ready (a failed label write is tolerated — a human
+#       merges, so it may not fail the job)
+#   1   not promoted, or not provably so; or the comment could not be posted
 #   2   required env missing
 set -euo pipefail
 IFS=$'\n\t'
@@ -89,13 +96,17 @@ owed_items() {
 }
 
 BODY_FILE="$(mktemp)"
-trap 'rm -f "$BODY_FILE"' EXIT
+ERR_FILE="$(mktemp)"
+trap 'rm -f "$BODY_FILE" "$ERR_FILE"' EXIT
+
+# Everything a reader sees goes out as COMMENT_TOKEN; see the header.
+bot_gh() { GH_TOKEN="${COMMENT_TOKEN:-${GH_TOKEN:-}}" gh "$@"; }
 
 # --body-file, not --body: the body is multi-line and carries agent text, and
 # `printf '%s'` keeps a `%` in an item from being read as a format directive.
 post_comment() {
   printf '%s' "$1" > "$BODY_FILE"
-  gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$BODY_FILE" >/dev/null
+  bot_gh pr comment "$PR_NUMBER" --repo "$REPO" --body-file "$BODY_FILE" >/dev/null
 }
 
 # A label that does not exist yet fails the whole `pr edit` (#455/#458), so
@@ -103,9 +114,9 @@ post_comment() {
 # worse outcome than a failed job only for the human reading it, and the
 # comment below says the same thing in prose.
 label_pr() {
-  gh label create "$LABEL" --repo "$REPO" \
+  bot_gh label create "$LABEL" --repo "$REPO" \
     --color "$LABEL_COLOR" --description "$LABEL_DESCRIPTION" >/dev/null 2>&1 || true
-  if ! gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$LABEL" >/dev/null 2>&1; then
+  if ! bot_gh pr edit "$PR_NUMBER" --repo "$REPO" --add-label "$LABEL" >/dev/null 2>&1; then
     printf '::warning title=Label not applied::could not add %s to PR #%s\n' "$LABEL" "$PR_NUMBER"
   fi
 }
@@ -117,11 +128,46 @@ owed_comment() {
     "Labelled \`$LABEL\` — remove the label once the items above are verified. Merge is yours."
 }
 
-# Tolerate a redundant `gh pr ready` (e.g. PR already ready) — a human still
-# merges, so this must not fail the job.
-gh pr ready "$PR_NUMBER" --repo "$REPO" || true
+failure_comment() {
+  printf 'Reviewed ✓ — but promoting this PR to ready failed: %s\n\n' "$1"
+  if [[ -n "$items" ]]; then
+    printf "Verification is also still owed: this repo's test gate could not be run by the reviewer.\n\n%s\n\n" "$items"
+  fi
+  # shellcheck disable=SC2016  # literal Markdown backticks
+  printf 'Mark it ready by hand (`gh pr ready %s`). Merge is yours.\n' "$PR_NUMBER"
+}
+
+# One line: a newline would end the workflow command and lose the rest.
+last_error() { tr -s '\r\n' '  ' < "$ERR_FILE" | sed 's/ *$//'; }
+
+fail_promotion() {
+  local reason="${1:-gh gave no error text}"
+  printf '::error title=Promote to ready failed::PR #%s: %s\n' "$PR_NUMBER" "${reason//%/%25}"
+  # The human promotes and merges from here, so what is owed must not be lost.
+  if [[ -n "$items" ]]; then label_pr; fi
+  if ! post_comment "$(failure_comment "$reason")" 2>"$ERR_FILE"; then
+    printf '::warning title=Comment not posted::%s\n' "$(last_error)"
+  fi
+  exit 1
+}
+
+read_is_draft() {
+  gh pr view "$PR_NUMBER" --repo "$REPO" --json isDraft --jq .isDraft 2>"$ERR_FILE"
+}
+
+ensure_ready() {
+  local draft
+  draft="$(read_is_draft)" || fail_promotion "could not read isDraft: $(last_error)"
+  if [[ "$draft" == false ]]; then return 0; fi
+  [[ "$draft" == true ]] || fail_promotion "unexpected isDraft value '$draft'"
+  gh pr ready "$PR_NUMBER" --repo "$REPO" 2>"$ERR_FILE" || fail_promotion "$(last_error)"
+  draft="$(read_is_draft)" || fail_promotion "could not read isDraft back: $(last_error)"
+  [[ "$draft" == false ]] || fail_promotion "still a draft after gh pr ready (isDraft '$draft')"
+}
 
 items="$(owed_items)"
+ensure_ready
+
 if [[ -z "$items" ]]; then
   post_comment "$PLAIN_COMMENT"
   exit 0
