@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **model triage:** `classify-task.sh` no longer reads the inlined implementation
+  plan. Keywords are graded on the description above `## Implementation Plan`
+  only, a plan of 3 or more tasks vetoes the trivial-edit (Haiku) branch, and an
+  agent that `classify-agent.sh` escalated — by retry or by the credential guard
+  — runs `escalate-model` with the heuristic skipped. An explicit `model:*` label
+  still wins. Fixes a Haiku run that shipped 3 of 8 planned tasks, and two retries
+  that landed on Opus off `migrate()` in a plan (#516).
 - **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
   from that plan, even when its description mentions another plan file (#1056).
 - **self-fix:** a self-fix no longer reverts planned work to satisfy a review

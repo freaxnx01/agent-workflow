@@ -75,6 +75,7 @@ section "the #167 shape: 8 tasks planned, 3 landed"
 {
   printf 'Editor phase 2.\n\n## Implementation Plan\n\n'
   for n in 1 2 3 4 5 6 7 8; do
+    # shellcheck disable=SC2016  # literal backticks, not a command substitution
     printf '### Task %s: step %s\n\n**Files:**\n- Create: `src/t%s.js`\n\n' "$n" "$n" "$n"
   done
 } > "$T/body-167.md"
