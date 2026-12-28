@@ -5,9 +5,9 @@
 # Fetches the PR diff, runs the selected agent against a review prompt
 # template (scripts/lib/review-prompt.md), validates the structured reply,
 # and posts a single PR comment with the summary. Idempotent per PR head
-# SHA — repeated invocations against the same SHA do not duplicate the
-# comment. On GitHub the comment's last line is a hidden, machine-readable
-# `<!-- ai-review: {...} -->` marker (ADR-022, #593) — see
+# SHA and verdict — a re-run at the same SHA posts again only when its
+# verdict differs (#507). On GitHub the comment's last line is a hidden,
+# machine-readable `<!-- ai-review: {...} -->` marker (ADR-022, #593) — see
 # render_review_marker.
 #
 # The verdict is emitted to $GITHUB_OUTPUT for the downstream auto-merge
@@ -264,17 +264,22 @@ render_comment() {
 }
 
 post_or_skip() {
-  local existing
+  local verdict="$1" existing
   if [[ -n "${EXISTING_COMMENTS:-}" ]]; then
     existing="$EXISTING_COMMENTS"
   else
     existing="$(forge_pr_comments_json "$PR_NUMBER" 2>/dev/null || true)"
   fi
 
-  # #739: a review_failed comment at this head does not count — a retry at the
-  # same SHA must be able to post a real verdict.
-  if printf '%s' "$existing" | head_has_usable_review "$HEAD_SHA"; then
-    printf 'skip-post: existing comment already marks head %s\n' "$HEAD_SHA"
+  # #507: dedupe on head *and* verdict. A re-run at the same SHA that reached a
+  # different verdict carries findings nobody has seen — skipping it strands
+  # them on a discarded runner. #739: a review_failed result still never posts
+  # over a usable review at this head, so a crashed retry cannot bury a real one.
+  if printf '%s' "$existing" | head_has_review_with_verdict "$HEAD_SHA" "$verdict" ||
+     { [[ "$verdict" == review_failed ]] &&
+       printf '%s' "$existing" | head_has_usable_review "$HEAD_SHA"; }; then
+    printf 'skip-post: existing comment already marks head %s with verdict %s\n' \
+      "$HEAD_SHA" "$verdict"
     emit_output posted false
     return 0
   fi
@@ -293,7 +298,7 @@ finish() {
   local verdict="$1" reason="$2" json_file="$3"
   normalize_unverifiable "$json_file"
   render_comment "$verdict" "$reason" "$json_file"
-  post_or_skip
+  post_or_skip "$verdict"
   emit_output verdict "$verdict"
   emit_output reason "$reason"
   emit_output summary-file "$json_file"
