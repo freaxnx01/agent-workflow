@@ -158,6 +158,19 @@ One `Agent` call per issue, each in its own worktree. Run **at most 4** at once
 (see [Concurrency](enrich.md#concurrency)): send up to four calls in one
 message, and start the next issue only when one finishes.
 
+**Where the worktree comes from.** `isolation: "worktree"` cuts the worktree from
+the repo the *session* runs in. Use it only when cwd is a clone of the target
+repo. Otherwise omit `isolation` and create each worktree yourself, serially,
+in the target clone from Step 0, before the `Agent` call:
+
+```bash
+git -C <clone> fetch origin
+git -C <clone> worktree add <clone>/.worktrees/enrich-<n> -b enrich/<n> origin/main
+```
+
+The prompt names that path and branch, so a cut-off run's worktree is known to
+Step 6.
+
 Every subagent prompt carries that issue's confirmed answers verbatim. An
 answer that stays in this session and not in the prompt is lost: the
 subagent sees only its prompt.
@@ -166,11 +179,21 @@ subagent sees only its prompt.
 Agent(
   description: "Enrich #<n>",
   subagent_type: "general-purpose",
-  isolation: "worktree",
+  isolation: "worktree",   # only when cwd is the target repo; otherwise omit
   model: "sonnet" | "opus" | "fable",   # from the Step 2 table
   prompt: """
     Enrich GitHub issue #<n> in <owner/repo>. Invoke the Skill tool with
     skill "enrich" and args "<n> --headless", and follow it to the end.
+
+    [cwd is not the target] Your worktree: <clone>/.worktrees/enrich-<n> on
+    branch enrich/<n>, already created from origin/main. Work only there:
+    absolute paths, and `cd` into it inside every Bash call. Do not touch
+    any other checkout.
+
+    [wrapper resolved in Step 0] Run every gh call as `<wrapper> gh ...` and
+    push with `<wrapper> bash -c 'GITHUB_TOKEN="${GH_TOKEN:-$GITHUB_TOKEN}"
+    git -C <worktree> push ...'`. The default login cannot write labels; do
+    not try to switch credentials any other way.
 
     Confirmed answers. Record each in the spec's Assumptions block as
     [confirmed], quoting the answer; do not re-decide them:
@@ -190,6 +213,8 @@ Agent(
   """
 )
 ```
+
+The prompt carries the wrapper command only, never a token value.
 
 Bug reproduction stays mandatory (see [No dry runs](enrich.md#no-dry-runs)).
 For the other groups, no dry runs.
