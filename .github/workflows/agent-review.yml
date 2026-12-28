@@ -430,6 +430,8 @@ jobs:
     if: ${{ !cancelled() && needs.review.result == 'success' && needs.review.outputs.lane == 'human-merge' && needs.review.outputs.verdict != '' }}
     runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
     timeout-minutes: 15
+    env:
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
     permissions:
       contents: read
       pull-requests: write
@@ -438,6 +440,18 @@ jobs:
       merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
       ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
     steps:
+      - name: Mint pipeline App token (optional)
+        # #788: github.token is refused markPullRequestReadyForReview on an
+        # App-authored PR, so the promote step needs the App token. Nothing else
+        # here uses it, and the gate never pushes or merges. Each job mints its
+        # own: a job output is not secret-masked.
+        id: app_token
+        if: ${{ env.PIPELINE_APP_ID != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ secrets.PIPELINE_APP_ID }}
+          private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+
       - name: Checkout consumer repo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -471,11 +485,14 @@ jobs:
           fi
 
       - name: Wire gh mock (test mode)
+        # The promote script reads isDraft before and after gh pr ready (#788).
         if: inputs.stub-review-verdict != ''
         run: |
           log="$RUNNER_TEMP/gh-mock.log"; : > "$log"
+          printf 'true\n' > "$RUNNER_TEMP/draft.txt"; printf 'false\n' > "$RUNNER_TEMP/ready.txt"
+          printf -- '--json isDraft\t%s|%s\n' "$RUNNER_TEMP/draft.txt" "$RUNNER_TEMP/ready.txt" > "$RUNNER_TEMP/gh-stdout.map"
           printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$GITHUB_WORKSPACE" "$PATH" >> "$GITHUB_ENV"
-          printf 'GH_MOCK_LOG=%s\n' "$log" >> "$GITHUB_ENV"
+          printf 'GH_MOCK_LOG=%s\nGH_MOCK_STDOUT_MAP=%s\n' "$log" "$RUNNER_TEMP/gh-stdout.map" >> "$GITHUB_ENV"
 
       - name: Find the pipeline PR
         # Re-found on the gate's own runner: the decision binds to what this
@@ -515,7 +532,10 @@ jobs:
       - name: Promote draft to ready (human-merge — no auto-merge)
         if: steps.binding.outputs.bound == 'true' && steps.coverage.outputs.coverage != 'partial'
         env:
-          GH_TOKEN: ${{ github.token }}
+          # #788: the App token promotes; the comment and label stay on
+          # github.token, so their author stays github-actions[bot].
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          COMMENT_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           # #263: agent text reaches the script through env only, never through

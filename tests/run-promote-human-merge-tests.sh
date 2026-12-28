@@ -323,6 +323,56 @@ for wf in agent-implement.yml agent-review.yml; do
     "$wf promotion run: interpolates no expression"
 done
 
+section "workflow wiring — both gates promote with the App token (#788)"
+
+# gate_query <workflow> <python expression over `job`, `sibling` (the AI-merge
+# gate) and `step(name prefix, job)`>
+gate_query() {
+  python3 - "$ROOT/.github/workflows/$1" "$2" <<'PY'
+import sys, yaml
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+job = jobs.get("ai_review_human_merge_gate") or jobs["gate_human_merge"]
+sibling = jobs.get("ai_review_ai_merge_gate") or jobs["gate_ai_merge"]
+def step(prefix, of=job): return next((s for s in of["steps"] if s["name"].startswith(prefix)), {})
+def mint(of): return step("Mint pipeline App token", of)
+print(eval(sys.argv[2]))
+PY
+}
+
+# shellcheck disable=SC2016  # the ${{ }} below are workflow expressions
+for wf in agent-implement.yml agent-review.yml; do
+  assert_equals "$(gate_query "$wf" 'bool(mint(job)) and mint(job) == mint(sibling)')" 'True' \
+    "$wf mints the App token exactly as its AI-merge gate does"
+  assert_equals "$(gate_query "$wf" 'job.get("env") == sibling.get("env")')" 'True' \
+    "$wf exposes PIPELINE_APP_ID to the mint's if:"
+  assert_equals "$(gate_query "$wf" 'job["permissions"]')" \
+    "{'contents': 'read', 'pull-requests': 'write', 'issues': 'write'}" "$wf gate permissions are not widened"
+  assert_equals "$(gate_query "$wf" 'step("Promote draft")["env"]["GH_TOKEN"]')" \
+    '${{ steps.app_token.outputs.token || github.token }}' "$wf promotes with the App token, else github.token"
+  assert_equals "$(gate_query "$wf" 'step("Promote draft")["env"].get("COMMENT_TOKEN")')" \
+    '${{ github.token }}' "$wf comments with github.token"
+  assert_equals "$(gate_query "$wf" '[s["name"] for s in job["steps"] if "app_token" in str(s.get("env"))]')" \
+    "['Promote draft to ready (human-merge — no auto-merge)']" "$wf hands the App token to the promote step only"
+
+  # Replay the gate's own test-mode wiring: without an isDraft answer from the
+  # mock, every Layer-2 approve scenario would fail to promote.
+  replay="$tmp/replay-$wf"
+  mkdir -p "$replay/ws/.claude-pipeline/tests" "$replay/temp"
+  ln -s "$MOCKS" "$replay/ws/.claude-pipeline/tests/mocks"
+  : > "$replay/env"
+  gate_query "$wf" 'step("Wire gh mock")["run"]' > "$replay/wire.sh"
+  env GITHUB_ENV="$replay/env" GITHUB_WORKSPACE="$replay/ws" WORKSPACE="$replay/ws" \
+    RUNNER_TEMP="$replay/temp" RUNNER_TEMP_DIR="$replay/temp" STUB_ISSUE=7 STUB_REPO=o/r \
+    bash -e "$replay/wire.sh"
+  mapfile -t wired < "$replay/env"
+  ec=0
+  env "${wired[@]}" REPO=o/r PR_NUMBER=9999 bash "$SCRIPT" >/dev/null 2>&1 || ec=$?
+  assert_equals "$ec" "0" "$wf test-mode wiring → the promote step succeeds"
+  verdict="$(env "${wired[@]}" bash "$ROOT/scripts/verify-gh-mock-merge.sh")"
+  assert_contains "$verdict" 'ready-attempted=true' "$wf test-mode wiring → ready-attempted=true"
+  assert_contains "$verdict" 'merge-attempted=false' "$wf test-mode wiring → merge-attempted=false"
+done
+
 # Without the producer job's output the env above is always empty, and the
 # label could never be applied in a real run.
 assert_file_matches "$ROOT/.github/workflows/agent-implement.yml" \
