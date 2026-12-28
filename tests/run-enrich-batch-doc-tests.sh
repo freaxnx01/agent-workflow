@@ -153,6 +153,7 @@ check "Step 0 probe can undo a label it created" "$pre" 'gh label delete enrichm
 # The batch worktrees are in info/exclude, so `status --porcelain` on the shared
 # cache clone reads clean while another session has subagents mid-run (#618).
 check "Step 0 detects a concurrent session with worktree list" "$pre" 'worktree list --porcelain' -F
+check "Step 0 orders the check before the sync" "$pre" 'sync_autopilot_clone "<owner/name>"   # clone already there? run the worktree check below first' -F
 check "Step 0 looks for the other session's enrich worktrees" "$pre" '\.worktrees/enrich-' -F
 check "Step 0 resolves the target's default branch" "$pre" 'symbolic-ref --short refs/remotes/origin/HEAD' -F
 check "Step 0 finds the wrapper with direnv status" "$pre" 'direnv status' -F

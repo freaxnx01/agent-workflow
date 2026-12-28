@@ -44,7 +44,7 @@ under a cache root this command owns:
 ```bash
 export AUTOPILOT_CACHE_DIR="$HOME/.cache/agent-workflow/enrich-batch"
 source "$HOME/.claude/scripts/lib/autopilot-clone.sh"
-sync_autopilot_clone "<owner/name>"
+sync_autopilot_clone "<owner/name>"   # clone already there? run the worktree check below first
 clone="$(autopilot_clone_dir "<owner/name>")"
 git -C "$clone" remote get-url origin
 git -C "$clone" symbolic-ref --short refs/remotes/origin/HEAD   # e.g. origin/main
