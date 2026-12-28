@@ -120,10 +120,11 @@ Color and description match `scripts/ensure-issue-labels.sh`; the create fails
 harmlessly when the label already exists. Then read it back:
 
 ```bash
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
 gh label create needs-human --color D93F0B \
   --description "Autopilot could not decide this unattended — a human must resolve it" \
   2>/dev/null || true
-gh issue edit $ISSUE --add-label needs-human --remove-label enrichment-ongoing
+with_backoff gh issue edit $ISSUE --add-label needs-human --remove-label enrichment-ongoing
 gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("needs-human") != null'
 ```
 
@@ -312,11 +313,20 @@ gh issue comment $ISSUE --body "🔒 Enrichment lock re-acquired at $(date -u +%
 ```
 
 Note the exact timestamp you posted — the re-check below compares against it. Then
-apply the label:
+apply the label and read it back:
 
 ```bash
-gh issue edit $ISSUE --add-label enrichment-ongoing
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
+with_backoff gh issue edit $ISSUE --add-label enrichment-ongoing
+gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-ongoing") != null'
 ```
+
+Anything but `true` means the lock did not land. Headless: follow
+[Never wait](#never-wait). Otherwise tell the user and stop.
+
+`with_backoff` (`scripts/lib/gh-retry.sh`) retries transient failures such as
+`dial tcp … i/o timeout`. Label edits are idempotent and safe to retry. Comments are
+not: never wrap `gh issue comment`.
 
 **Then re-check for a competitor.** Step 1.5 and this step are not atomic — Step 2's
 readiness assessment (and, on the takeover path, a user prompt) sits between them,
@@ -349,7 +359,8 @@ brainstorming's approval gate in Step 3, or the push verification failing in
 Step 5 — release the lock before ending:
 
 ```bash
-gh issue edit $ISSUE --remove-label enrichment-ongoing
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
+with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing
 ```
 
 No `2>/dev/null || true` on this one: this run applied that label itself, so a
@@ -762,6 +773,7 @@ remove the other two in one call, so a re-enriched issue never carries two sizes
 
 ```bash
 source "$HOME/.claude/scripts/lib/plan-size.sh"
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
 size=$(sed -n 's/^size=\([sml]\) .*/\1/p' plan-size.txt)
 [[ -n "$size" ]] || { echo "plan-size.txt missing or malformed, run Step 5.6 first" >&2; exit 1; }
 for s in s m l; do
@@ -769,7 +781,7 @@ for s in s m l; do
     --description "$(size_label_desc "$s")" 2>/dev/null || true
 done
 others=$(for s in s m l; do [[ "$s" == "$size" ]] || printf 'size:%s,' "$s"; done)
-gh issue edit $ISSUE --add-label "size:$size" --remove-label "${others%,}"
+with_backoff gh issue edit $ISSUE --add-label "size:$size" --remove-label "${others%,}"
 ```
 
 #### Clear the readiness labels and release the lock
@@ -779,10 +791,15 @@ mean "not ready yet," and the issue now is. Leaving either on is a silent trap:
 `/gh:implement` treats them as a hard stop regardless of what the body says.
 
 ```bash
-gh issue edit $ISSUE --remove-label needs-enrichment 2>/dev/null || true
-gh issue edit $ISSUE --remove-label "❓ to-be-defined" 2>/dev/null || true
-gh issue edit $ISSUE --remove-label enrichment-ongoing
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
+with_backoff gh issue edit $ISSUE --remove-label needs-enrichment 2>/dev/null || true
+with_backoff gh issue edit $ISSUE --remove-label "❓ to-be-defined" 2>/dev/null || true
+with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing
+gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-ongoing") == null'
 ```
+
+Anything but `true` from the read-back means the lock is still held — that is the
+"tell the user the lock is still held" case below.
 
 The third line releases the Step 2.5 lock — enrichment is done, so the issue is
 free for another session. The lock *comment* stays as an audit trail; only the

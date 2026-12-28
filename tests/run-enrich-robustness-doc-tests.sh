@@ -68,6 +68,37 @@ assert_lacks "no text-mode comment read in the GitHub section" "$github" 'gh iss
 assert_has "Step 1 reads comments as JSON" "$(step 1)" '--json comments'
 assert_has "Step 2.5's re-check reads comments as JSON" "$(step 2.5)" '--json comments'
 
+# --- D3: label edits retried and read back -----------------------------------
+
+section "label edits are retried and read back (D3)"
+
+both="$github"$'\n'"$headless"
+edits="$(grep -E '^[[:space:]]*(with_backoff )?gh issue edit .*--(add|remove)-label' <<< "$(fenced "$both")" || true)"
+bare="$(grep -Ev '^[[:space:]]*with_backoff gh issue edit' <<< "$edits" || true)"
+if [[ -n "$edits" && -z "$bare" ]]; then
+  pass "every label edit in a fence runs under with_backoff"
+else
+  fail "every label edit in a fence runs under with_backoff" "bare: $bare"
+fi
+
+# Each fence that calls with_backoff must source the helper itself: fences run
+# as separate shells, so a function sourced in an earlier fence is gone.
+unsourced="$(awk '
+  /^```bash$/ { f = 1; wb = 0; src = 0; n++; next }
+  f && /^```$/ { f = 0; if (wb && !src) print n; next }
+  f && /with_backoff/ { wb = 1 }
+  f && /gh-retry\.sh/ { src = 1 }
+' <<< "$both")"
+if [[ -z "$unsourced" ]]; then
+  pass "every fence using with_backoff sources gh-retry.sh"
+else
+  fail "every fence using with_backoff sources gh-retry.sh" "fences: $unsourced"
+fi
+
+assert_lacks "comments are never retried" "$both" 'with_backoff gh issue comment'
+assert_has "Step 2.5 reads the lock label back" "$(step 2.5)" 'index("enrichment-ongoing") != null'
+assert_has "Step 6 reads the released lock back" "$(step 6)" 'index("enrichment-ongoing") == null'
+
 # --- summary -----------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
