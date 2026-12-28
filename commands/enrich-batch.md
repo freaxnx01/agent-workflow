@@ -38,18 +38,30 @@ target is not the cwd's repo, add `--repo <owner/name>` to every `gh` call in
 this command and use the literal name where Step 1 runs `gh repo view`.
 
 **Target clone.** Needed only when cwd is not a clone of the target. Use the
-clone the user named; otherwise the autopilot cache clone:
+clone the user named; otherwise a cache clone synced with the autopilot helper,
+under a cache root this command owns:
 
 ```bash
+export AUTOPILOT_CACHE_DIR="$HOME/.cache/agent-workflow/enrich-batch"
 source "$HOME/.claude/scripts/lib/autopilot-clone.sh"
 sync_autopilot_clone "<owner/name>"
 clone="$(autopilot_clone_dir "<owner/name>")"
 git -C "$clone" remote get-url origin
 ```
 
-The last line must name the target repo; if it does not, stop. A clone the user
-named is only ever fetched (`git -C <clone> fetch origin`), never reset. Make
-sure `.worktrees/` is ignored there, without touching tracked files:
+Set that cache root in **every** block of this session that sources the helper:
+`sync_autopilot_clone` does `checkout -B`, `reset --hard` and `clean -qfdx`, and
+the unattended lane runs `/enrich` in the main worktree of its own cache clone
+with no lock on either side. Sharing the default cache root would let this step
+destroy an in-flight autopilot run's uncommitted spec and plan. For the same
+reason, when the batch clone already exists, check it before syncing: if
+`git -C <clone> status --porcelain` prints anything, another `/enrich-batch`
+session is working there — skip `sync_autopilot_clone`, `git -C <clone> fetch
+origin` instead, and leave its tree alone.
+
+The `remote get-url` line must name the target repo; if it does not, stop. A
+clone the user named is only ever fetched (`git -C <clone> fetch origin`), never
+reset. Make sure `.worktrees/` is ignored there, without touching tracked files:
 
 ```bash
 git -C "<clone>" check-ignore -q .worktrees/probe \
@@ -57,8 +69,9 @@ git -C "<clone>" check-ignore -q .worktrees/probe \
 ```
 
 **Pre-flight: can this login write labels?** A read-only check does not prove
-it, so do an idempotent label write. It is the same label and description
-`/enrich` Step 2.5 creates, so it changes nothing that was not going to change:
+it, so do an idempotent label write. The label and description are the ones
+`/enrich` Step 2.5 creates; when the label already exists this normalises its
+description to that text, which is the only edit the probe makes:
 
 ```bash
 gh label create enrichment-ongoing --repo "<owner/name>" --color FBCA04 \
@@ -70,7 +83,10 @@ gh label create enrichment-ongoing --repo "<owner/name>" --color FBCA04 \
 Exit 0 means the default login is enough; there is no wrapper. On a non-zero
 exit, look for an allowed direnv `.envrc` above the target clone, as the
 user-level auth rule says. Run `direnv status` inside the clone (or cwd): it
-must show `Found RC path` and `Found RC allowed true`. The wrapper is then
+must show a `Found RC path` line, and its `Found RC allowed` value must be
+`true` or `0` — direnv changed that field from a number to a boolean, so
+accepting both keeps an older direnv from reading as "not allowed"; anything
+else (`false`, `1`, `2`) means the `.envrc` is not allowed. The wrapper is then
 `direnv exec <rc-dir>`, with `<rc-dir>` the directory of that `.envrc`. Run the
 probe again as `direnv exec <rc-dir> bash -c '<the probe above>'`.
 
@@ -167,6 +183,14 @@ in the target clone from Step 0, before the `Agent` call:
 git -C <clone> fetch origin
 git -C <clone> worktree add <clone>/.worktrees/enrich-<n> -b enrich/<n> origin/main
 ```
+
+The path and the branch are fixed per issue, so a re-dispatch of the same issue
+(Step 5's answered `needs-human`, or Step 6 resuming a cut-off run) finds them
+taken and `worktree add` fails. Check first: reuse an existing
+`<clone>/.worktrees/enrich-<n>` on `enrich/<n>` as-is when the re-dispatch
+continues that run's drafts, otherwise remove both
+(`git -C <clone> worktree remove --force <clone>/.worktrees/enrich-<n>` and
+`git -C <clone> branch -D enrich/<n>`) before the `worktree add`.
 
 The prompt names that path and branch, so a cut-off run's worktree is known to
 Step 6.

@@ -146,7 +146,10 @@ check "Step 0 resolves the target clone" "$pre" 'target clone' -Fi
 check "Step 0 verifies the clone's origin" "$pre" 'remote get-url origin' -F
 check "Step 0 falls back to the autopilot clone" "$pre" 'sync_autopilot_clone' -F
 check "Step 0 probes label write with gh label" "$pre" 'gh label (create|edit) enrichment-ongoing' -E
+check "Step 0 keeps the cache clone out of the autopilot lane's" "$pre" 'AUTOPILOT_CACHE_DIR' -F
 check "Step 0 finds the wrapper with direnv status" "$pre" 'direnv status' -F
+# shellcheck disable=SC2016  # backticks are markdown in the doc text, not a subshell
+check "Step 0 accepts both direnv allowed spellings" "$pre" '`true` or `0`' -F
 check "Step 0 wraps with direnv exec" "$pre" 'direnv exec' -F
 check "Step 0 stops before dispatch when nothing can write labels" "$pre" 'before dispatch|do not dispatch' -Ei
 check "Step 0 never logs in interactively" "$pre" 'interactive login' -Fi
@@ -154,6 +157,7 @@ check "Step 0 never logs in interactively" "$pre" 'interactive login' -Fi
 disp="$(section 'Step 4')"
 check "isolation worktree only when cwd is the target" "$disp" 'only when.*(cwd|current).*target' -Ei
 check "creates the worktree in the target clone" "$disp" 'git -C <clone> worktree add <clone>/.worktrees/enrich-<n> -b enrich/<n> origin/main' -F
+check "clears an existing worktree before re-dispatching an issue" "$disp" 'git -C <clone> worktree remove --force <clone>/.worktrees/enrich-<n>' -F
 check "prompt names the worktree path and branch" "$disp" 'Your worktree' -F
 check "prompt carries the auth wrapper" "$disp" '<wrapper> gh' -F
 # shellcheck disable=SC2016  # literal $GH_TOKEN: the doc text, not an expansion

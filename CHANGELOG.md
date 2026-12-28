@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **enrich-batch:** a batch session can enrich a repo it is not checked out in.
+  `--repo <owner/name>` names the target, a new Step 0 resolves a clone of it
+  and the credentials that can write its labels, dispatch creates each
+  subagent's worktree in that clone, and housekeeping removes worktrees and
+  branches through the clone that owns them (#618).
 - **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
   from that plan, even when its description mentions another plan file (#1056).
 - **self-fix:** a self-fix no longer reverts planned work to satisfy a review
