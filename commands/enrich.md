@@ -429,55 +429,45 @@ both honour "user preferences for spec/plan location override this default".
 
 ### Step 5 — Push to remote
 
-Ensure both the spec and plan files are committed and pushed before touching the
-issue body — the body will reference these files by path and the agent must be
-able to check them out:
+The spec and plan reach `main`, which the implementing agent starts from, **always
+through a PR**, whether `main` is protected or not. The base rule says:
+*"All changes go through a PR, including docs-only ones. There is no trivial-edit
+exception."* A direct push at an unprotected `main` breaks that rule. The auto-mode
+permission classifier also refuses it as "Merge Without Review" (#455), so a headless
+run could not take that path anyway.
+
+Push the run's branch and open the PR. If Step 2.6 resumed an existing PR, skip the
+`gh pr create`:
 
 ```bash
-git push
+git fetch origin
+git rebase origin/main
+git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE
+gh pr create --base main --head docs/enrich-$ISSUE --title "docs(<scope>): add spec and plan for #$ISSUE" --body "…"
 ```
 
-**The spec and plan must reach the branch the implementing agent starts from —
-normally `main`.** A plain `git push` from a local-only scratch branch (e.g. a
-long-lived `.worktrees/<name>` checkout) publishes nothing the agent can see, and
-the body's paths dangle.
+`--force-with-lease` is safe here: `docs/enrich-$ISSUE` is this run's own branch,
+and the rebase rewrote its checkpoint commits.
 
-**Check whether `main` is protected before deciding how to get them there.** Many
-repos require a PR and passing checks, and pushing straight at `main` bypasses that
-— git reports it after the fact:
-
-```text
-remote: Bypassed rule violations for refs/heads/main:
-remote: - Required status check "build-and-test" is expected.
-```
-
-That is a rule violation whether or not the content is harmless, and a repo's own
-`CLAUDE.md` usually forbids it explicitly. Ask git, don't assume:
+Then check whether `main` is protected:
 
 ```bash
 gh api "repos/{owner}/{repo}/branches/main/protection" >/dev/null 2>&1 \
-  && echo "protected — open a PR" || echo "unprotected — direct push is fine"
+  && echo "protected" || echo "unprotected"
 ```
 
-**Protected → open a PR** and merge it before Step 6, so the paths in the issue body
-resolve:
+- **Protected:** wait for the required checks, then merge.
+- **Unprotected:** merge right away. First confirm the PR touches only the spec and
+  plan this run wrote:
 
 ```bash
-git fetch origin && git rebase origin/main
-git push -u origin <local-branch>
-gh pr create --base main --title "docs(<scope>): add spec and plan for #<issue>" --body "…"
-# wait for checks, then merge
-gh pr merge <pr> --rebase
+gh pr diff docs/enrich-$ISSUE --name-only
+gh pr merge docs/enrich-$ISSUE --rebase --delete-branch
 ```
 
-**Unprotected → push at main directly**, which is what most personal repos want:
+If the file list shows anything else, do not merge. Say so, and stop as below.
 
-```bash
-git fetch origin && git rebase origin/main   # main often moved while you were writing
-git push origin <local-branch>:main
-```
-
-Either way, prove the files landed before proceeding:
+Prove the files landed before proceeding:
 
 ```bash
 git fetch origin && git ls-tree -r --name-only origin/main -- docs | grep <today>

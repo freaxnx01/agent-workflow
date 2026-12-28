@@ -99,6 +99,20 @@ assert_lacks "comments are never retried" "$both" 'with_backoff gh issue comment
 assert_has "Step 2.5 reads the lock label back" "$(step 2.5)" 'index("enrichment-ongoing") != null'
 assert_has "Step 6 reads the released lock back" "$(step 6)" 'index("enrichment-ongoing") == null'
 
+# --- D1: Step 5 always goes through a PR -------------------------------------
+
+section "Step 5 always goes through a PR (D1)"
+
+s5="$(step 5)"
+assert_lacks "Step 5 never pushes at main" "$s5" ':main'
+assert_lacks "the unprotected direct-push branch is gone" "$s5" 'push at main directly'
+# shellcheck disable=SC2016  # literal doc text
+assert_has "the draft branch is docs/enrich-\$ISSUE" "$s5" 'HEAD:docs/enrich-$ISSUE'
+assert_has "Step 5 quotes the base rule" "$s5" 'All changes go through a PR, including docs-only ones'
+assert_has "Step 5 names the classifier refusal" "$s5" 'Merge Without Review'
+assert_has "the unprotected path checks the PR's files first" "$s5" '--name-only'
+assert_has "Step 5 merges the PR" "$s5" 'gh pr merge'
+
 # --- summary -----------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
