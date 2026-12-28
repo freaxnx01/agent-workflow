@@ -61,14 +61,22 @@ write_map() {
   local agent_yml="$1" runs="$2" dest="$3"
   local pr_runs="${4:-$FIX/runs-one.json}"
   local protection="${5:-$FIX/protection-required.json}"
+  local rules="${6:-$FIX/rules-none.json}"
   {
     printf 'event=pull_request\t%s\n'                      "$pr_runs"
     printf 'contents/.github/workflows/agent.yml\t%s\n'    "$agent_yml"
     printf 'actions/workflows/\t%s\n'                      "$runs"
     printf 'branches/main/protection\t%s\n'                "$protection"
+    # Before the `repos/o/r` catch-all: that substring matches the rules URL
+    # too, and the mock serves the FIRST match (#512).
+    printf 'rules/branches/main\t%s\n'                     "$rules"
     printf 'repos/o/r\t%s\n'                               "$FIX/repo-meta.json"
   } > "$dest"
 }
+
+# True when the last call under test consulted the rulesets endpoint. Callers
+# truncate $GH_MOCK_LOG first, so the log holds only that call's gh invocations.
+rules_called() { grep -q 'rules/branches' "$GH_MOCK_LOG"; }
 
 section "eligible"
 
@@ -225,6 +233,7 @@ esac
 
 # No stderr message at all — an opaque gh failure, i.e. an outage.
 printf 'branches/main/protection\n' > "$TMPDIR_T/protdown.fail"
+: > "$GH_MOCK_LOG"
 rc=0
 reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/prot404.map" \
           GH_MOCK_FAIL_MAP="$TMPDIR_T/protdown.fail" repo_eligible o/r ci.yml)" || rc=$?
@@ -237,6 +246,11 @@ case "$reason" in
   *"no branch protection"*) fail "an outage is not reported as unprotected" "reason was: $reason" ;;
   *) pass "an outage is not reported as unprotected" ;;
 esac
+if rules_called; then
+  fail "a classic outage does not fall through to rulesets"
+else
+  pass "a classic outage does not fall through to rulesets"
+fi
 
 section "gate runs query unreadable is not 'gate not found' (#381)"
 
@@ -284,6 +298,107 @@ assert_eq "pull-request runs 404 returns 1" "1" "$rc"
 case "$reason" in
   *"not found"*) pass "404 on the pull-request query reads as a missing gate" ;;
   *) fail "404 on the pull-request query reads as a missing gate" "reason was: $reason" ;;
+esac
+
+section "classic protection readable — rules endpoint not consulted (#512)"
+
+# The rulesets endpoint is a fallback for a classic 404, not a second opinion:
+# a readable classic rule decides on its own, as it always has.
+: > "$GH_MOCK_LOG"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/good.map" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "classic-only returns 0" "0" "$rc"
+if rules_called; then
+  fail "classic-only makes no rules call"
+else
+  pass "classic-only makes no rules call"
+fi
+
+# Both sources present: the classic rule still answers, so the reason carries no
+# ruleset suffix and the rules endpoint stays untouched.
+write_map "$FIX/agent-yml-good.yml" "$FIX/runs-one.json" "$TMPDIR_T/both.map" \
+  "$FIX/runs-one.json" "$FIX/protection-required.json" "$FIX/rules-required.json"
+: > "$GH_MOCK_LOG"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/both.map" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "classic plus ruleset returns 0" "0" "$rc"
+case "$reason" in
+  *"via ruleset"*) fail "classic protection is not credited to the ruleset" "reason was: $reason" ;;
+  *) pass "classic protection is not credited to the ruleset" ;;
+esac
+if rules_called; then
+  fail "a readable classic rule makes no rules call"
+else
+  pass "a readable classic rule makes no rules call"
+fi
+
+section "ruleset-only protection (#512)"
+
+# The #512 case: no classic rule, so the classic endpoint 404s, but an active
+# ruleset requires a check. That branch IS protected — it must not read as bare.
+write_map "$FIX/agent-yml-good.yml" "$FIX/runs-one.json" "$TMPDIR_T/rulesonly.map" \
+  "$FIX/runs-one.json" "$FIX/protection-required.json" "$FIX/rules-required.json"
+printf 'branches/main/protection\tHTTP 404: Not Found\n' > "$TMPDIR_T/rulesonly.fail"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/rulesonly.map" \
+          GH_MOCK_FAIL_MAP="$TMPDIR_T/rulesonly.fail" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "ruleset-only returns 0" "0" "$rc"
+case "$reason" in
+  *"via ruleset"*) pass "reason names the ruleset as the source" ;;
+  *) fail "reason names the ruleset as the source" "reason was: $reason" ;;
+esac
+# Two rulesets both require `ci`; that is one required check, not two.
+case "$reason" in
+  *"requires 1 check(s)"*) pass "a context required by two rulesets counts once" ;;
+  *) fail "a context required by two rulesets counts once" "reason was: $reason" ;;
+esac
+
+section "neither classic nor ruleset protection (#512)"
+
+# An empty rules list is the documented "nothing applies to this branch".
+write_map "$FIX/agent-yml-good.yml" "$FIX/runs-one.json" "$TMPDIR_T/neither.map"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/neither.map" \
+          GH_MOCK_FAIL_MAP="$TMPDIR_T/rulesonly.fail" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "classic 404 plus no rules returns 1" "1" "$rc"
+case "$reason" in
+  *"no branch protection"*) pass "neither source reads as unprotected" ;;
+  *) fail "neither source reads as unprotected" "reason was: $reason" ;;
+esac
+case "$reason" in
+  *ruleset*) pass "the refusal says the ruleset was looked at too" ;;
+  *) fail "the refusal says the ruleset was looked at too" "reason was: $reason" ;;
+esac
+
+# Rules exist, but none of them require a status check.
+write_map "$FIX/agent-yml-good.yml" "$FIX/runs-one.json" "$TMPDIR_T/otherrules.map" \
+  "$FIX/runs-one.json" "$FIX/protection-required.json" "$FIX/rules-other-only.json"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/otherrules.map" \
+          GH_MOCK_FAIL_MAP="$TMPDIR_T/rulesonly.fail" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "rules without required_status_checks returns 1" "1" "$rc"
+case "$reason" in
+  *"no branch protection"*) pass "a pull_request-only ruleset reads as unprotected" ;;
+  *) fail "a pull_request-only ruleset reads as unprotected" "reason was: $reason" ;;
+esac
+
+section "rules endpoint unreadable (#512)"
+
+# Same absent-vs-unreadable split the other calls get: an outage on the fallback
+# must not be reported as "this branch has nothing protecting it".
+printf 'branches/main/protection\tHTTP 404: Not Found\nrules/branches\n' \
+  > "$TMPDIR_T/rulesdown.fail"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/rulesonly.map" \
+          GH_MOCK_FAIL_MAP="$TMPDIR_T/rulesdown.fail" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "rules outage returns 1" "1" "$rc"
+case "$reason" in
+  *"check failed (rulesets)"*) pass "a rules outage reads as a failed check" ;;
+  *) fail "a rules outage reads as a failed check" "reason was: $reason" ;;
+esac
+case "$reason" in
+  *"no branch protection"*) fail "a rules outage is not reported as unprotected" "reason was: $reason" ;;
+  *) pass "a rules outage is not reported as unprotected" ;;
 esac
 
 printf '\n%s──────────%s\n' "$C_DIM" "$C_OFF"

@@ -14,7 +14,8 @@
 #      not read from the consumer repo) exists, has at least one COMPLETED run
 #      on the default branch, has at least one COMPLETED run for a
 #      `pull_request`, and the default branch requires at least one status
-#      check.
+#      check — through classic branch protection or, when there is no classic
+#      rule at all, through an active ruleset (#512).
 #
 # (The allowlist is the third condition, enforced by the driver before this is
 # called — an outer gate that cannot be flipped from inside a consumer repo.
@@ -42,6 +43,23 @@
 # Query-only. Requires: gh (authenticated), jq.
 set -euo pipefail
 IFS=$'\n\t'
+
+# Number of DISTINCT status-check contexts the rulesets covering <branch>
+# require. Prints the count and returns 0; returns 1, printing nothing, when the
+# call fails — every failure here is "unreadable", never "absent" (#512): the
+# endpoint is documented as answering 200 with [] when no rule applies, so a
+# non-zero exit is an outage or a scope problem, not an answer.
+#
+# Rules in "evaluate" or "disabled" rulesets are not returned, so no filtering
+# on enforcement is needed. Contexts are deduplicated: two rulesets both
+# requiring `ci` are still one required check.
+ruleset_required_check_count() {
+  local repo="$1" branch="$2" rules_json
+  rules_json="$(gh api "repos/$repo/rules/branches/$branch" 2>/dev/null)" || return 1
+  printf '%s' "$rules_json" | jq -r '
+    [.[]? | select(.type == "required_status_checks")
+          | .parameters.required_status_checks[]?.context] | unique | length'
+}
 
 repo_eligible() {
   local repo="$1" gate="$2" yaml default_branch runs runs_json
@@ -148,9 +166,11 @@ repo_eligible() {
   # #381: and the branch must actually require a check. Without this the lane
   # would merge into a branch nothing blocks.
   #
-  # This endpoint 404s BOTH when the branch is unprotected and when the token
-  # lacks scope to read protection. Both refuse; the distinction is what the
-  # operator reads. Same treatment as agent.yml above.
+  # This endpoint 404s when there is no CLASSIC protection rule — which covers
+  # a bare branch, a branch protected only by a ruleset (#512), and a token
+  # without scope to read protection. So a 404 is not an answer on its own:
+  # fall back to the rulesets endpoint before refusing. A non-404 failure is an
+  # outage and refuses without asking the fallback.
   prot_err="$(mktemp)"
   # shellcheck disable=SC2064  # expand prot_err now, on function return
   trap "rm -f '$agent_yml_err' '$runs_err' '$pr_runs_err' '$prot_err'" RETURN
@@ -158,9 +178,20 @@ repo_eligible() {
   if ! prot_json="$(gh api "repos/$repo/branches/$default_branch/protection" \
         2>"$prot_err")"; then
     if grep -qiE 'HTTP 404|Not Found' "$prot_err"; then
-      printf 'no branch protection on %s (or the token cannot read it)\n' \
-        "$default_branch"
-      return 1
+      local ruleset_contexts
+      if ! ruleset_contexts="$(ruleset_required_check_count "$repo" "$default_branch")"; then
+        printf 'eligibility check failed (rulesets)\n'
+        return 1
+      fi
+      if [[ -z "$ruleset_contexts" || "$ruleset_contexts" == "null" ]] \
+         || (( ruleset_contexts == 0 )); then
+        printf 'no branch protection or ruleset requiring status checks on %s (or the token cannot read classic protection)\n' \
+          "$default_branch"
+        return 1
+      fi
+      printf 'eligible (gate %s ran on a pull request; %s requires %s check(s) via ruleset)\n' \
+        "$gate" "$default_branch" "$ruleset_contexts"
+      return 0
     fi
     printf 'eligibility check failed (protection)\n'
     return 1

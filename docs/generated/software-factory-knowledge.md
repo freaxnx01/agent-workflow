@@ -3309,7 +3309,7 @@ failing towards the label is the conservative side of an advisory signal.
 
 **Source:** `docs/superpowers/specs/2026-12-18-manual-verification-owed-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@616cc24)
+# FILE: agent-workflow/docs/AUTOPILOT.md (@3109fc3)
 
 # The unattended enrich lane
 
@@ -3364,7 +3364,11 @@ below):
    - the gate workflow has completed a run on the default branch;
    - it has completed a run for a **pull request** — proof it runs on PRs at
      all, not merely that a trigger is declared somewhere in its YAML;
-   - the default branch has protection requiring **at least one** status check.
+   - the default branch requires **at least one** status check — through
+     classic branch protection or, when there is no classic rule at all,
+     through an **active** ruleset (#512). Rulesets in `evaluate` or
+     `disabled` enforcement mode do not count: the rules endpoint does not
+     return them.
 
    No auto-merge on an unrun gate (#263), and none behind a gate that gates
    nothing (#381).
@@ -3610,7 +3614,7 @@ script:
 |---|---|
 | `disabled: <path> present` | The kill switch is on; nothing was read |
 | `already running — exiting` | Another run (timer or shell) holds the lock |
-| `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection — which this endpoint also reports when the token cannot read protection, so the reason names both — or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)` and `(protection)`) — reason names which |
+| `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection or ruleset requiring status checks — the classic endpoint 404s both when the branch is bare and when the token cannot read protection, and the ruleset fallback found nothing either, so the reason names both — or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)`, `(protection)` and `(rulesets)`) — reason names which |
 | `no candidates` | The repo is eligible and the candidate query succeeded; genuinely nothing was enrichable |
 | `skipped (candidate query failed)` | The repo passed `repo_eligible`, but the candidate query (`gh issue list`) itself failed — distinct from `no candidates` (query succeeded, returned nothing) and distinct from the `skipped (<reason>)` row above (that one is `repo_eligible` failing to read `agent.yml`/its metadata, not `gh issue list` failing to list issues) |
 | `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` did not leave every label in place before the first dispatch of this run — either the call broke outright (#380) or a single label is still missing after its create, e.g. a token without `issues: write` (#383; the lane runs the script with `ENSURE_LABELS_STRICT=1`, so a per-label failure exits 64 instead of being reported as `present:`). The repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent. A repo whose token cannot create labels keeps hitting this on every run, and no issue is touched — so no `needs-human` is raised either; the log line is the only signal |
@@ -5722,7 +5726,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@9af4b3e)
+# FILE: bridge/README.md (@f5dea6a)
 
 # bridge
 
@@ -5788,7 +5792,7 @@ Telegram admin session (steer bridge from your phone): see [docs/admin-session.m
 
 Legacy flag spellings (`-r`, `--refresh`, `-D`, `-a`/`--attach`, `--status`, `--dashboard`, `away`/`back`/`auto`) are silently rewritten to the modern subcommand form so bash-bridge muscle memory keeps working. See `cmd/bridge/legacy.go`.
 
-`bridge nav` is a two-screen interactive navigator: a repo picker (local repos plus async remote rows you can clone on select) and a per-repo dashboard of tmux sessions and worktrees with async git-dirty status and remote sync (ahead/behind, refreshed by a background fetch). Repos archived on their forge are hidden from the picker — including local clones of them — and `ctrl+a` toggles them back into view, muted and tagged `archived`. On the dashboard, the highlighted worktree's branches, recent commits, and git status show in read-only panels alongside the list (on terminals ≥90 columns; narrower terminals show the list only). Attaching or launching a session goes through tmux and returns you to the dashboard on detach. It is Unix/tmux-only — on Windows or a non-TTY stream it prints a notice and exits.
+`bridge nav` is a two-screen interactive navigator: a repo picker (local repos plus async remote rows you can clone on select) and a per-repo dashboard of tmux sessions and worktrees with async git-dirty status and remote sync (ahead/behind, refreshed by a background fetch). Repos archived on their forge are hidden from the picker — including local clones of them — and `ctrl+a` toggles them back into view, muted and tagged `archived`. On a **Recent** row, `x` (or Delete) forgets that repo and `X` then `y` clears the whole recent list; both only rewrite the MRU cache file, the repos themselves are untouched. On the dashboard, the highlighted worktree's branches, recent commits, and git status show in read-only panels alongside the list (on terminals ≥90 columns; narrower terminals show the list only). Attaching or launching a session goes through tmux and returns you to the dashboard on detach. It is Unix/tmux-only — on Windows or a non-TTY stream it prints a notice and exits.
 
 JSON output for every read command is documented in [`docs/cli-json-schema.md`](docs/cli-json-schema.md).
 
