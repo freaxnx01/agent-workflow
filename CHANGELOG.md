@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **agent.yml:** this repo's own caller accepts the retry dispatch (`workflow_dispatch` with `issue-number` and `attempt`), so a failed run is retried instead of dying on HTTP 422 (#351)
 - **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
   from that plan, even when its description mentions another plan file (#1056).
 - **self-fix:** a self-fix no longer reverts planned work to satisfy a review
