@@ -22,7 +22,14 @@
 #      decided what this attempt is worth spending; letting the keywords vote
 #      again is how a retry landed on Opus at $5.67 (#516). An explicit
 #      `model:*` label still wins — stage 1 ran first.
-#   2. Heuristic over the issue body — keyword-based for now. The
+#   2. Heuristic over the issue *description* — keyword-based for now. Since
+#      /enrich inlines the whole plan into the body, the keywords are read
+#      above the `## Implementation Plan` heading only (`body_before_plan`):
+#      a plan's code and test names describe the work's parts, not its size,
+#      and grading them matched one list or the other on nearly every enriched
+#      issue (#516). The plan's task count is weighed instead — a plan of more
+#      than PLAN_SIZE_S_MAX_TASKS tasks is not trivial-edit work, whatever the
+#      description calls it. The
 #      DESIGN target is a Haiku-powered classifier; that's a future
 #      swap-in. Until then the heuristic + the override label are
 #      good enough and cost nothing to run.
@@ -84,6 +91,8 @@ require_env() {
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/blocked-models.sh disable=SC1091  # hook runs without -x; SC1091 is conventionally suppressed
 source "$HERE/lib/blocked-models.sh"
+# shellcheck source=scripts/lib/plan-size.sh disable=SC1091  # hook runs without -x; SC1091 is conventionally suppressed
+source "$HERE/lib/plan-size.sh"  # plan_task_count + PLAN_SIZE_S_MAX_TASKS; pulls in plan-workflows.sh's body_before_plan
 
 require_env ISSUE_NUMBER
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
@@ -240,15 +249,39 @@ if [[ -z "$chosen" ]]; then
   # escalate off keywords; every other agent stays on DEFAULT_MODEL, same as
   # the no-match branch. An explicit `model:*` override label (section 1
   # above) is still the way to pick a specific OpenRouter model.
+  # Keywords are graded on the description alone: an inlined plan's `migrate()`
+  # or `rename` names a symbol it touches, not the shape of the work (#516).
+  # A body with no plan heading passes through whole, as it always did.
+  keyword_text="$(body_before_plan <<< "$ISSUE_BODY")"
+
+  # The plan's own size, as classify-turns.sh already measures it for the turn
+  # budget — fence-aware, so an example `### Task` does not count. Only a body
+  # that carries a plan has one; a planless issue scores 0 and the keywords
+  # decide alone. Here-strings throughout: `printf | grep -q` loses the match
+  # to SIGPIPE on a large body (~42% of runs on #280's 57 KB issue), which on
+  # this path reads as "no keyword matched" and silently picks the default.
+  task_count=0
+  if grep -qi '^## Implementation Plan' <<< "$ISSUE_BODY"; then
+    task_count="$(plan_task_count <<< "$ISSUE_BODY")"
+  fi
+
   if [[ "$AGENT" != "claude" ]]; then
     chosen="$DEFAULT_MODEL"
     reason="heuristic: default (AGENT=$AGENT, keyword escalation is claude-only)"
-  elif grep -qiE 'refactor|redesign|architecture|migrat[ei]|complex|cross-cutting' <<< "$ISSUE_BODY"; then
+  elif grep -qiE 'refactor|redesign|architecture|migrat[ei]|complex|cross-cutting' <<< "$keyword_text"; then
     chosen=claude-opus-5
     reason='heuristic: refactor/architecture keywords'
-  elif grep -qiE 'typo|spelling|grammar|wording|rename|comment-only' <<< "$ISSUE_BODY"; then
-    chosen=claude-haiku-4-5
-    reason='heuristic: trivial-edit keywords'
+  elif grep -qiE 'typo|spelling|grammar|wording|rename|comment-only' <<< "$keyword_text"; then
+    # A plan bigger than size:s is not a trivial edit, whatever its description
+    # calls it: #167 said "rename the tool buttons" over an 8-task plan, ran on
+    # Haiku, and shipped 3 of the 8 tasks.
+    if (( task_count > PLAN_SIZE_S_MAX_TASKS )); then
+      chosen="$DEFAULT_MODEL"
+      reason="heuristic: default ($task_count plan tasks, trivial-edit keywords ignored)"
+    else
+      chosen=claude-haiku-4-5
+      reason='heuristic: trivial-edit keywords'
+    fi
   else
     chosen="$DEFAULT_MODEL"
     reason='heuristic: default'

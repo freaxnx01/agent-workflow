@@ -530,6 +530,44 @@ out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=false \
        ISSUE_BODY='fix a typo' ISSUE_LABELS='agent:claude' bash "$CLASSIFY" 2>&1)"
 assert_contains "$out" 'chosen: claude-haiku-4-5 (heuristic: trivial-edit keywords)' "no escalation keeps the heuristic"
 
+# --- the heuristic reads the description, not the inlined plan (#516) -------
+#
+# game-rhyflitzer #167: an 8-task plan whose description says "rename" ran on
+# Haiku and finished 3 of 8 tasks. The same run's turn heuristic already knew
+# the plan was big ("8 plan tasks"); plan size now dominates the keywords.
+
+plan8=$'\n## Implementation Plan\n'
+for n in 1 2 3 4 5 6 7 8; do plan8+=$'\n### Task '"$n"$': step\n\n**Files:** `a.js`\n'; done
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' \
+       ISSUE_BODY=$'editor phase 2: rename the tool buttons\n'"$plan8" bash "$CLASSIFY" 2>&1)"
+assert_not_contains "$out" 'claude-haiku-4-5' "#167: an 8-task plan never resolves to haiku via keywords"
+assert_contains "$out" 'chosen: claude-sonnet-5 (heuristic: default (8 plan tasks, trivial-edit keywords ignored))' \
+  "#167: plan size dominates the trivial-edit keywords"
+
+plan2=$'\n## Implementation Plan\n\n### Task 1: a\n\n### Task 2: b\n'
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' ISSUE_BODY=$'fix a typo\n'"$plan2" bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-haiku-4-5 (heuristic: trivial-edit keywords)' "a 2-task plan may still use haiku"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' \
+       ISSUE_BODY=$'add a button\n\n## Implementation Plan\n\n### Task 1: x\nrefactor the migrate() helper\n' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-sonnet-5 (heuristic: default)' "keywords inside the plan are ignored"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' \
+       ISSUE_BODY=$'cross-cutting refactor of the store\n\n## Implementation Plan\n\n### Task 1: x\n' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5 (heuristic: refactor/architecture keywords)' "keywords in the description still escalate"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' ISSUE_BODY='please refactor the parser' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5' "a planless body is grepped whole, as before"
+
+# SIGPIPE: a keyword before a large plan must match every time (#280 shape).
+big=$'architecture overhaul\n'"$(cat "$ROOT/tests/fixtures/issue-body-large-plan.md")"
+misses=0
+for _ in $(seq 20); do
+  o="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' ISSUE_BODY="$big" bash "$CLASSIFY" 2>/dev/null)"
+  [[ "$o" == *'refactor/architecture keywords'* ]] || misses=$((misses + 1))
+done
+assert_equals "$misses" '0' "a pre-plan keyword on a large body matches 20 of 20 runs"
+
 # --- cost-guarded models (#350) -------------------------------------------
 #
 # The guard is about who chose the model, not which model it is. An explicit
