@@ -67,6 +67,22 @@ assert_eq "#430 shape names tasks 2 and 3" "2,3" "$(field "$out" missing-tasks)"
 assert_eq "partial has no reason" "" "$(field "$out" reason)"
 assert_eq "output is exactly four lines" "4" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
 
+section "the #167 shape: 8 tasks planned, 3 landed"
+
+# game-rhyflitzer #167 ran before this grading existed (#473) and reported
+# Outcome: success with tasks 4-8 missing. The pin keeps that run's shape —
+# a long plan, a prefix of it landed — graded partial, with the rest named.
+{
+  printf 'Editor phase 2.\n\n## Implementation Plan\n\n'
+  for n in 1 2 3 4 5 6 7 8; do
+    printf '### Task %s: step %s\n\n**Files:**\n- Create: `src/t%s.js`\n\n' "$n" "$n" "$n"
+  done
+} > "$T/body-167.md"
+printf 'src/t1.js\nsrc/t2.js\nsrc/t3.js\n' > "$T/changed-167.txt"
+out="$(grade "$T/body-167.md" "$T/changed-167.txt")"
+assert_eq "#167 shape is partial" "partial" "$(field "$out" coverage)"
+assert_eq "#167 shape names tasks 4-8" "4,5,6,7,8" "$(field "$out" missing-tasks)"
+
 section "every task landed"
 
 printf 'scripts/parse.sh\n.github/workflows/agent-implement.yml\ndocs/DESIGN.md\n' > "$T/changed-all.txt"
