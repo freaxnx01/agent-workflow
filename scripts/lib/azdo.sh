@@ -31,6 +31,12 @@
 #                       a caller can guard its write with the rev it composed from
 #   azdo_closed_states  echoes "'A','B'" — the project's closed state names
 #   azdo_wiql <query>   echoes matching work-item ids, one per line
+#   azdo_iteration_dates
+#                       echoes every iteration, root included, parents before
+#                       children, as <System.IterationPath><TAB><finish date>
+#   azdo_iteration_clause <path>
+#                       echoes the WIQL condition scoping a query to <path>
+#                       (nothing for an empty <path>)
 #   azdo_tag_adder <id> <tag>
 #                       echoes the uniqueName of the identity that most recently
 #                       added <tag> (exit 64 if no revision has it)
@@ -413,6 +419,59 @@ for c in (json.load(sys.stdin).get("children") or []):
 
 azdo_areas()      { _azdo_nodes area; }
 azdo_iterations() { _azdo_nodes iteration; }
+
+# azdo_iteration_dates  echoes every iteration, root included, parents before
+# children, as `<System.IterationPath><TAB><YYYY-MM-DD>`. An iteration with no
+# finish date gets `9999-12-31`, so the column sorts without a null case.
+#
+# Two reasons this is not azdo_iterations with a date column. It descends into
+# `children` rather than listing the first level, because iterations NEST and
+# the sprints that hold work items are the nested ones. And it converts the
+# node's `path` into the form work items actually store: a node's path is
+# `\MyProject\Iteration\Sprint 1`, while System.IterationPath is
+# `MyProject\Sprint 1` -- so a path read straight off the listing matches no
+# work item at all.
+#
+# The segment that goes is the one at index 1, dropped BY POSITION and never by
+# name: it is the classification root's localized name, so matching the literal
+# `Iteration` breaks on a non-English organization.
+azdo_iteration_dates() {
+  : "${AZDO_PROJECT:?AZDO_PROJECT must be set — call resolve_azdo_context first}"
+  az boards iteration project list --org "$(azdo_org_url)" --project "$AZDO_PROJECT" \
+    --depth 3 --output json --only-show-errors \
+  | python3 -c '
+import sys, json
+
+def walk(node):
+    parts = [p for p in (node.get("path") or "").split("\\") if p]
+    del parts[1:2]
+    attrs = node.get("attributes") or {}
+    finish = (attrs.get("finishDate") or "9999-12-31T00:00:00Z")[:10]
+    print("\\".join(parts), finish, sep="\t")
+    for child in (node.get("children") or []):
+        walk(child)
+
+walk(json.load(sys.stdin))'
+}
+
+# azdo_iteration_clause <path>  echoes the WIQL condition that scopes a query to
+# <path>, led by a newline so it appends to a query line; nothing at all for an
+# empty <path>, which is what makes an unscoped caller a no-op.
+#
+# The project root takes `=`, not `UNDER`: every work item in the project is
+# UNDER the root, so `UNDER` there scopes to everything. The root is this
+# forge's `backlog`, and `backlog` has to mean the items parked at the root.
+#
+# Single quotes in the path are doubled -- WIQL's own escape -- so an iteration
+# named `Bob's` produces a query that still parses.
+azdo_iteration_clause() {
+  local path="${1:-}"
+  [[ -n "$path" ]] || return 0
+  local op=UNDER
+  if [[ "$path" == "${AZDO_PROJECT:-}" ]]; then op='='; fi
+  local quoted="${path//\'/\'\'}"
+  printf "\n  AND [System.IterationPath] %s '%s'\n" "$op" "$quoted"
+}
 
 # azdo_active_pr_work_items  echoes the ids of work items linked to an ACTIVE
 # pull request, one per line, sorted and deduplicated.

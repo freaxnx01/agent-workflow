@@ -28,18 +28,7 @@
 #   no GRADED task at all (every task SKIPPED)  → unverifiable
 #   otherwise                                   → complete
 #
-# Parsing rules:
-#   - only from a `## Implementation Plan` heading onward (a suffix such as
-#     "(revised)" is fine); once a task has been seen, the next non-task h2
-#     (e.g. `## Spec`) ends the plan. h2s before the first task
-#     (`## Global Constraints`) do not;
-#   - lines inside fenced code blocks are ignored (a fence closes on a line of
-#     at least as many backticks as opened it, so ```` can wrap ```);
-#   - file lines are `- Create|Modify|Test|Delete|Rename: ...`; each backticked
-#     token on the line counts when it is path-shaped (contains `/` or ends in
-#     a `.ext`), with a trailing `:<digit>...` line range stripped. A Rename
-#     line contributes both paths. A one-line `**Files:** ...` (with or
-#     without a verb in front of the paths) is read the same way.
+# The plan itself is parsed by lib/plan-scope.sh (plan_records).
 #
 # Env (required):
 #   ISSUE_BODY_FILE     the issue body
@@ -58,6 +47,10 @@
 set -euo pipefail
 IFS=$'\n\t'
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/plan-scope.sh
+source "$SCRIPT_DIR/lib/plan-scope.sh"
+
 usage_error() { printf 'error: %s\n' "$1" >&2; exit 2; }
 
 [[ -n "${ISSUE_BODY_FILE:-}" && -r "${ISSUE_BODY_FILE:-}" ]] \
@@ -67,46 +60,6 @@ usage_error() { printf 'error: %s\n' "$1" >&2; exit 2; }
 
 emit() {
   printf 'coverage=%s\nmissing-tasks=%s\nunparsed-tasks=%s\nreason=%s\n' "$1" "$2" "$3" "$4"
-}
-
-# One record per line:
-#   P               the plan heading was seen
-#   T<TAB>n         a task heading
-#   N<TAB>n         task n says `**Files:** none`
-#   F<TAB>n<TAB>p   task n names path p
-parse_plan() {
-  awk '
-    function ticks(s,   n) { n = 0; while (substr(s, n + 1, 1) == "`") n++; return n }
-    function paths(line, task,   path) {
-      while (match(line, /`[^`]+`/)) {
-        path = substr(line, RSTART + 1, RLENGTH - 2)
-        line = substr(line, RSTART + RLENGTH)
-        sub(/:[0-9].*$/, "", path)
-        if (path ~ /\// || path ~ /\.[A-Za-z0-9]+$/) print "F\t" task "\t" path
-      }
-    }
-    {
-      t = ticks($0)
-      if (infence) { if (t >= flen && $0 ~ /^`+[[:space:]]*$/) infence = 0; next }
-      if (t >= 3) { infence = 1; flen = t; next }
-    }
-    !inplan && tolower($0) ~ /^## implementation plan/ { inplan = 1; print "P"; next }
-    !inplan { next }
-    /^###? Task [0-9]+/ {
-      match($0, /Task [0-9]+/)
-      task = substr($0, RSTART + 5, RLENGTH - 5)
-      print "T\t" task
-      next
-    }
-    /^## / && task != "" { exit }
-    task != "" && tolower($0) ~ /^\*\*files:\*\*[[:space:]]*none/ { print "N\t" task; next }
-    task != "" && /^- (Create|Modify|Test|Delete|Rename): / { paths($0, task); next }
-    # One-line forms, as headless /enrich writes them in some repos:
-    #   **Files:** modify `game.js` (line 1987, ...) and create `docs/x.md`   (game-rhyflitzer #454)
-    #   **Files:** `world.js` (`cutNetwork`, `world.js:425-431`), `tests/x.mjs` (#147, #449)
-    # The prose is free; only backticked tokens that look like paths count.
-    task != "" && tolower($0) ~ /^\*\*files:\*\*/ { paths($0, task); next }
-  ' "$ISSUE_BODY_FILE"
 }
 
 records_of() { awk -F'\t' -v kind="$2" -v t="$3" '$1 == kind && $2 == t { print ($3 != "" ? $3 : $2) }' <<< "$1"; }
@@ -124,7 +77,7 @@ join_commas() { local IFS=,; printf '%s' "$*"; }
 
 main() {
   local plan tasks=() task missing=() unparsed=() graded=0
-  plan="$(parse_plan)"
+  plan="$(plan_records "$ISSUE_BODY_FILE")"
 
   if ! grep -qx 'P' <<< "$plan"; then
     emit unverifiable '' '' no-plan; return 0

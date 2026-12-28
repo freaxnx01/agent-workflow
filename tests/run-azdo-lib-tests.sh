@@ -151,6 +151,30 @@ assert_eq "childless project yields nothing, does not error" "" \
 assert_eq "nested project lists its children" "$(printf 'MyProject\nempty-area')" \
   "$(run_lib azdo-areas-nested.json azdo_areas)"
 
+section "azdo_iteration_dates / azdo_iteration_clause"
+
+# azdo_iterations returns first-level NAMES only, which cannot resolve a nested
+# sprint and cannot be fed to WIQL: a node's `path` is `\MyProject\Iteration\
+# Sprint 1`, while System.IterationPath stores `MyProject\Sprint 1`. The second
+# segment is dropped BY POSITION because it is localized -- a German-language
+# organization spells it `Iteration` too, but neither that nor `Area` is
+# guaranteed, and matching on the word is what breaks there.
+assert_eq "iteration dates cover the root and nested nodes" \
+  "$(printf 'MyProject\t9999-12-31\nMyProject\\Sprint 1\t2026-12-31\nMyProject\\Sprint 1\\Week A\t9999-12-31')" \
+  "$(run_lib azdo-iterations-dated.json azdo_iteration_dates)"
+assert_eq "a childless project yields only the root" "$(printf 'MyProject\t9999-12-31')" \
+  "$(run_lib azdo-areas-childless.json azdo_iteration_dates)"
+assert_eq "clause: an empty path adds nothing" "" \
+  "$(run_lib azdo-wiql-rows.json azdo_iteration_clause '')"
+# The project root needs `=`: UNDER the root matches every work item in the
+# project, which is the opposite of scoping to this forge's `backlog`.
+assert_eq "clause: root uses =" "$(printf "\n  AND [System.IterationPath] = 'MyProject'")" \
+  "$(run_lib azdo-wiql-rows.json azdo_iteration_clause 'MyProject')"
+assert_eq "clause: a sprint uses UNDER" "$(printf "\n  AND [System.IterationPath] UNDER 'MyProject\\\\Sprint 1'")" \
+  "$(run_lib azdo-wiql-rows.json azdo_iteration_clause 'MyProject\Sprint 1')"
+assert_eq "clause: doubles single quotes" "$(printf "\n  AND [System.IterationPath] UNDER 'MyProject\\\\Bob''s'")" \
+  "$(run_lib azdo-wiql-rows.json azdo_iteration_clause "MyProject\\Bob's")"
+
 section "azdo_active_pr_work_items — WIP is an ACTIVE pr, nothing else"
 
 # These two calls run with `--output tsv --query ...`, so the fixture is what az

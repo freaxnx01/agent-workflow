@@ -1,0 +1,39 @@
+{
+  "attributes": null,
+  "children": [
+    {
+      "attributes": {
+        "startDate": "2026-12-01T00:00:00Z",
+        "finishDate": "2026-12-31T00:00:00Z",
+        "timeFrame": "current"
+      },
+      "children": [
+        {
+          "attributes": null,
+          "children": null,
+          "hasChildren": false,
+          "id": 12,
+          "identifier": "00000000-0000-0000-0000-000000000000",
+          "name": "Week A",
+          "path": "\\MyProject\\Iteration\\Sprint 1\\Week A",
+          "structureType": "iteration",
+          "url": "https://dev.azure.com/contoso/00000000-0000-0000-0000-000000000000/_apis/wit/classificationNodes/Iterations/Sprint%201/Week%20A"
+        }
+      ],
+      "hasChildren": true,
+      "id": 10,
+      "identifier": "00000000-0000-0000-0000-000000000000",
+      "name": "Sprint 1",
+      "path": "\\MyProject\\Iteration\\Sprint 1",
+      "structureType": "iteration",
+      "url": "https://dev.azure.com/contoso/00000000-0000-0000-0000-000000000000/_apis/wit/classificationNodes/Iterations/Sprint%201"
+    }
+  ],
+  "hasChildren": true,
+  "id": 8,
+  "identifier": "00000000-0000-0000-0000-000000000000",
+  "name": "MyProject",
+  "path": "\\MyProject\\Iteration",
+  "structureType": "iteration",
+  "url": "https://dev.azure.com/contoso/00000000-0000-0000-0000-000000000000/_apis/wit/classificationNodes/Iterations"
+}

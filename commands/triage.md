@@ -1,6 +1,6 @@
 ---
 description: Open issues ordered bugs/fixes first, then quick wins — optionally scoped to one milestone, minus parked/roadmap
-argument-hint: "[<milestone> | pick]"
+argument-hint: "[<milestone> | --milestone <name> | pick]"
 ---
 
 Detect the forge, then run the matching section below.
@@ -17,8 +17,16 @@ The argument is **optional** and chooses which issues to triage:
 | Argument | Meaning |
 | --- | --- |
 | *(none)* | Every in-scope issue. The default, unchanged. |
-| `pick` | List the open milestones with their open counts, ask which to triage, then scope to the answer. |
-| `<name>` | Scope to one milestone — exact title, else a **unique** case-insensitive substring. |
+| `pick`, or `--milestone` with no name | List the milestones with their open counts, ask which one, then scope to the answer. |
+| `<name>`, `--milestone <name>` or `--milestone=<name>` | Scope to one milestone — exact title, else a **unique** case-insensitive substring. |
+
+The name is **everything after the flag**, minus one pair of surrounding quotes, so
+a title with spaces needs no quoting. Text before the flag, or any other flag →
+print the usage line and **stop**.
+
+**Always look the name up, on every forge, even when it looks exact.** A filter on a
+title that does not exist returns an empty list and exit 0 (`gh issue list
+--milestone` does), so a typo would read as "nothing open".
 
 Resolving `<name>`:
 
@@ -48,7 +56,8 @@ aren't current work — **not parked** (no `parked` label) and **not roadmap**
 `/parked`. Roadmap issues are planned for a future milestone rather than current
 work; list them with `/roadmap`.
 
-For `pick`, or to resolve an ambiguous `<name>`, list the open milestones first:
+For `pick`, or to resolve any `<name>` (see above — required for an exact title
+too), list the open milestones first:
 
 ```bash
 repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
@@ -147,7 +156,8 @@ for i in json.load(sys.stdin):
           "||", (i.get("body") or "")[:200].replace(chr(10), " "))'
 ```
 
-For `pick`, or to resolve an ambiguous `<name>`, list the open milestones first:
+For `pick`, or to resolve any `<name>` (see above — required for an exact title
+too), list the open milestones first:
 
 ```bash
 tea api --login git-home "repos/$repo/milestones?state=open&limit=50" | python3 -c '
@@ -218,12 +228,13 @@ which is harder to notice.
 Select the type in the query and bucket on it:
 
 ```bash
+iteration=""   # the resolved iteration path when scoped — see below
 rc=0; ids=$(azdo_wiql "SELECT [System.Id] FROM WorkItems
 WHERE [System.TeamProject] = @project
   AND [System.AreaPath] UNDER '$AZDO_PROJECT\\$AZDO_REPO'
   AND [System.State] NOT IN ($(azdo_closed_states))
   AND [System.Tags] NOT CONTAINS 'parked'
-  AND [System.Tags] NOT CONTAINS 'roadmap'
+  AND [System.Tags] NOT CONTAINS 'roadmap'$(azdo_iteration_clause "$iteration")
 ORDER BY [System.CreatedDate] DESC" | tr '\n' ',' | sed 's/,$//') || rc=$?
 ```
 
@@ -246,6 +257,34 @@ feedback types — and **no `Bug` at all** — while an Agile-derived one does h
 it. Read the list, pick the defect-ish types from what is actually there, and if
 none of them is defect-shaped, say so rather than silently returning an empty
 bugs bucket.
+
+### The milestone argument maps to Iteration Path
+
+A milestone on this forge is an **iteration** (ADR-012). Resolve the name
+**before** running the query above — it reads `iteration`, and
+`azdo_iteration_clause` expands to nothing while that is empty, so an unscoped
+run sends exactly the query it always did.
+
+```bash
+azdo_iteration_dates     # <System.IterationPath><TAB><finish date>, parents first
+```
+
+- Match the name against an iteration's **last path segment** or its **full
+  path**, case-insensitively, exact before substring. Two iterations sharing a
+  last segment are **ambiguous** — print the list and ask, the same as a name
+  that matches nothing. Never fall back to every work item.
+- **`backlog` means the project root**, i.e. the row whose path is just the
+  project name, unless an iteration is genuinely *named* `backlog` — then that
+  wins. Say which you used. `azdo_iteration_clause` filters the root with `=`
+  rather than `UNDER`, because every work item in the project is UNDER the root.
+- The second column is the **finish date**; `9999-12-31` means there is none.
+
+Set `iteration` to the full path from column one. Iterations **nest**, and a
+listing node's own `path` is not what a work item stores — `azdo_iteration_dates`
+handles both; see `commands/issues.md` step 5 and `scripts/lib/azdo.sh`.
+
+When an iteration is in scope, skip the closing no-iteration count here too — it
+is zero by construction. Name the iteration instead.
 
 ### Ordering
 
