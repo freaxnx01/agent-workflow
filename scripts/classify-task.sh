@@ -16,6 +16,12 @@
 #      if `AGENT != opencode` the script WARNS to stderr and falls
 #      back to DEFAULT_MODEL (does not exit non-zero — per ADR-001
 #      the agent step is what enforces auth/model compatibility).
+#   1b. Escalated agent: when classify-agent.sh chose `claude` by retry
+#      escalation or by its credential guard (AGENT_ESCALATED=true), the model
+#      is ESCALATE_MODEL and the heuristic is skipped. The escalation already
+#      decided what this attempt is worth spending; letting the keywords vote
+#      again is how a retry landed on Opus at $5.67 (#516). An explicit
+#      `model:*` label still wins — stage 1 ran first.
 #   2. Heuristic over the issue body — keyword-based for now. The
 #      DESIGN target is a Haiku-powered classifier; that's a future
 #      swap-in. Until then the heuristic + the override label are
@@ -54,6 +60,9 @@
 #                  cost guard also applies to a model an explicit label
 #                  chose: the first Fable attempt was a decision, the
 #                  automatic repeat is not.
+#   AGENT_ESCALATED  "true" when classify-agent.sh picked the agent by retry
+#                  escalation or by its credential guard, exported job-wide
+#                  to $GITHUB_ENV. Unset or empty means false.
 #
 # Output:
 #   Writes `model=<chosen>` and `reason=<text>` to $GITHUB_OUTPUT when set,
@@ -87,6 +96,7 @@ DEFAULT_MODEL="${DEFAULT_MODEL:-claude-sonnet-5}"
 AGENT="${AGENT:-claude}"
 ESCALATE_MODEL="${ESCALATE_MODEL:-claude-sonnet-5}"
 ATTEMPT="${ATTEMPT:-1}"
+AGENT_ESCALATED="${AGENT_ESCALATED:-false}"
 
 # Cost guard on the repo-level knobs. Neither carries a per-issue decision —
 # they are whatever a consumer's agent.yml says for every issue it dispatches —
@@ -196,6 +206,20 @@ while IFS= read -r label; do
       ;;
   esac
 done <<< "$ISSUE_LABELS"
+
+# --- 1b) escalated agent: the escalation already chose ---------------------
+#
+# classify-agent.sh sets AGENT_ESCALATED=true for its two overriding stages,
+# retry escalation and the credential guard. Both mean the agent is claude
+# because something failed, not because anyone asked — and `escalate-model` is
+# the model the consumer named for exactly that case. Running the keyword
+# heuristic afterwards overrode it in both directions on game-rhyflitzer:
+# Opus off `migrat[ei]` in an inlined plan (#169/#170), Haiku off `rename`
+# (#167). An explicit `model:*` label was handled above and still wins.
+if [[ -z "$chosen" && "$AGENT_ESCALATED" == "true" ]]; then
+  chosen="$ESCALATE_MODEL"
+  reason='agent escalated: escalate model, heuristic skipped'
+fi
 
 # --- 2) heuristic over title+body -----------------------------------------
 

@@ -504,6 +504,32 @@ out="$(ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY='Refactor the auth middleware' bash "$CLASSIFY")"
 assert_contains "$out" 'claude-haiku-4-5 (label model:haiku)' "override label beats heuristic"
 
+# --- escalated agent keeps ESCALATE_MODEL (#516) ---------------------------
+#
+# game-rhyflitzer #170: the first attempt died on a missing OpenRouter model,
+# the retry escalated the agent to claude, and the heuristic then read
+# `Store._migrate()` out of the inlined plan and spent $5.67 on Opus — where
+# the repo had configured `escalate-model: claude-sonnet-5` as the fallback.
+# An escalation already decided the model; the heuristic does not get a vote.
+
+body170=$'fix the store\n\n## Implementation Plan\n\n### Task 1: x\nCall Store._migrate() on load.\n'
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=true DEFAULT_MODEL=z-ai/glm-5.2 \
+       ISSUE_BODY="$body170" ISSUE_LABELS='ai-implement' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-sonnet-5 (agent escalated' "escalated agent runs ESCALATE_MODEL, not the heuristic"
+assert_not_contains "$out" 'claude-opus-5' "escalated agent never reaches the opus keywords"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=true ESCALATE_MODEL=claude-opus-5 \
+       ISSUE_BODY='typo fix' ISSUE_LABELS='' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5 (agent escalated' "the escalated model follows ESCALATE_MODEL"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=true \
+       ISSUE_BODY='x' ISSUE_LABELS='model:opus' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5 (label model:opus)' "a model label still wins over escalation"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=false \
+       ISSUE_BODY='fix a typo' ISSUE_LABELS='agent:claude' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-haiku-4-5 (heuristic: trivial-edit keywords)' "no escalation keeps the heuristic"
+
 # --- cost-guarded models (#350) -------------------------------------------
 #
 # The guard is about who chose the model, not which model it is. An explicit
