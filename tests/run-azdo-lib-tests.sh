@@ -113,14 +113,14 @@ section "azdo_work_item_types — what /new offers and /triage orders by"
 # ADO has no `bug` label, it has a Bug TYPE, so /triage's bugs-first ordering
 # keys off this rather than a tag.
 assert_eq "lists the project's types" "$(printf 'Issue\nEpic\nTask')" \
-  "$(run_lib azdo-workitemtypes-basic.json azdo_work_item_types | head -3)"
+  "$(run_lib azdo-workitemtypes-basic.json azdo_work_item_types | sed -n '1,3p')"
 
 section "azdo_fields — System.Tags is ABSENT, not empty, when unset"
 
 # Work item 1 genuinely carries no tags, and the API omits the key entirely
 # rather than returning null or "". Indexing it directly is the bug this guards.
 assert_eq "absent tags default to empty string" "1||A linked to an active PR (section 7)" \
-  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | head -1 \
+  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | sed -n 1p \
      | python3 -c 'import sys,json; d=json.loads(sys.stdin.readline()); print("%s|%s|%s" % (d["id"], d["tags"], d["title"]))')"
 
 assert_eq "present tags come through" "alpha; beta; unparked" \
@@ -136,7 +136,7 @@ assert_eq "azdo_fields emits the item's rev" "7" \
 # null -- distinguishable from "no revision" spelled as "" or 0 -- so a caller
 # guarding a write can tell the two apart.
 assert_eq "azdo_fields leaves rev null (not \"\" or 0) when the batch omits it" "None" \
-  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | head -1 \
+  "$(run_lib azdo-batch-fields.json azdo_fields 1,4 | sed -n 1p \
      | python3 -c 'import sys,json; print(json.loads(sys.stdin.readline())["rev"])')"
 
 section "azdo_areas / azdo_iterations — children[] and the null case"
@@ -490,7 +490,7 @@ assert_eq "usage error without text" "2" \
      printf '%s' "$rc" )"
 
 assert_eq "unescapes HTML entities" "a note & update" \
-  "$(run_cm azdo-comments-locked.json azdo_comments 5 | head -1)"
+  "$(run_cm azdo-comments-locked.json azdo_comments 5 | sed -n 1p)"
 
 rm -rf "$cm_dir"
 

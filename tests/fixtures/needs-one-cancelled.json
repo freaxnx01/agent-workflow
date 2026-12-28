@@ -1,0 +1,4 @@
+{
+  "call-a": { "result": "cancelled", "outputs": {} },
+  "verify-a": { "result": "skipped", "outputs": {} }
+}

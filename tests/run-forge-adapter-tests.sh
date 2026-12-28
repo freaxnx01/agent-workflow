@@ -380,7 +380,7 @@ cbody() { az_block C | python3 -c 'import sys,json; print(json.load(sys.stdin)[i
 REPORT_HEAD='## ai-implement run (pipeline, Azure DevOps) — attempt 1'
 
 assert_eq "web-UI report body starts with the report heading" "$REPORT_HEAD" \
-  "$(cbody 0 | head -n1)"
+  "$(cbody 0 | sed -n 1p)"
 case "$(cbody 0)" in
   *$'\n**Outcome:** failed: transient'*) pass "report body keeps its outcome line on its own line" ;;
   *) fail "report body keeps its outcome line on its own line" ;;
@@ -389,7 +389,7 @@ assert_eq "entities are unescaped after tags are stripped" "a <b> tag & text" "$
 assert_eq "ISSUE_JSON comments match ISSUE_COMMENTS_JSON" "$(cbody 0)" \
   "$(az_block J | python3 -c 'import sys,json; print(json.load(sys.stdin)["comments"][0]["body"], end="")')"
 assert_eq "pipeline-posted body keeps its newlines and heading" "$REPORT_HEAD" \
-  "$(cbody 3 | head -n1)"
+  "$(cbody 3 | sed -n 1p)"
 assert_eq "pipeline-posted body ends with the unescaped note" "- note: a < b && c > d" \
   "$(cbody 3 | tail -n1)"
 
