@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **enrich:** the headless blockers hit running `/enrich` unattended. Issue
+  comments are read with `--json comments` instead of flaky text mode; every
+  label edit runs under `with_backoff` and the lock is read back after it is
+  taken and released; Step 5 always lands the spec and plan through a PR on
+  `docs/enrich-<n>`, never a direct push at `main`; a new Step 2.6 resumes a
+  cut-off run from its pushed draft branch; ad-hoc files go in a per-issue
+  scratchpad subfolder, with no stdlib-named helper scripts; and a refused
+  compound snippet may be split once into plain commands (#455). GitHub only —
+  the Forgejo and Azure DevOps sections are unchanged.
 - **enrich-batch:** a batch session can enrich a repo it is not checked out in.
   `--repo <owner/name>` names the target, a new Step 0 resolves a clone of it
   and the credentials that can write its labels, dispatch creates each
