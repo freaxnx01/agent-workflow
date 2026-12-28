@@ -1669,6 +1669,23 @@ if printf '' | head_has_usable_review "$SHA_A"; then fail "no comments → not u
 if printf '<!-- review-pr:%s -->\nlegacy body\n' "$SHA_A" | head_has_usable_review "$SHA_A"; then pass "legacy comment without ai-review marker → usable"; else fail "legacy comment without ai-review marker → usable"; fi
 if { usable_comment "$SHA_A" review_failed; usable_comment "$SHA_A" approve; } | head_has_usable_review "$SHA_A"; then pass "failed then approve at head → usable"; else fail "failed then approve at head → usable"; fi
 
+section "review-marker — match a head's review by verdict (#507)"
+
+# Legacy and azdo comments carry no `ai-review:` line, so the verdict has to
+# come from the heading render_comment always writes.
+heading_only_comment() {
+  # shellcheck disable=SC2016  # literal Markdown code span, not shell
+  printf '<!-- review-pr:%s -->\n\n## Automated review — verdict: `%s`\n\n_Agent: claude · head: `%s`_\n' "$1" "$2" "$1"
+}
+if usable_comment "$SHA_A" request_changes | head_has_review_with_verdict "$SHA_A" request_changes; then pass "same verdict at head → match"; else fail "same verdict at head → match"; fi
+if usable_comment "$SHA_A" block | head_has_review_with_verdict "$SHA_A" request_changes; then fail "different verdict at head → no match"; else pass "different verdict at head → no match"; fi
+if usable_comment "$SHA_B" request_changes | head_has_review_with_verdict "$SHA_A" request_changes; then fail "same verdict at another head → no match"; else pass "same verdict at another head → no match"; fi
+if heading_only_comment "$SHA_A" approve | head_has_review_with_verdict "$SHA_A" approve; then pass "heading-only (legacy/azdo) same verdict → match"; else fail "heading-only (legacy/azdo) same verdict → match"; fi
+if heading_only_comment "$SHA_A" block | head_has_review_with_verdict "$SHA_A" request_changes; then fail "heading-only different verdict → no match"; else pass "heading-only different verdict → no match"; fi
+if printf '<!-- review-pr:%s -->\nlegacy body\n' "$SHA_A" | head_has_review_with_verdict "$SHA_A" approve; then fail "block with no verdict → no match"; else pass "block with no verdict → no match"; fi
+if { usable_comment "$SHA_A" block; usable_comment "$SHA_A" request_changes; } | head_has_review_with_verdict "$SHA_A" request_changes; then pass "second block at head matches"; else fail "second block at head matches"; fi
+if printf '' | head_has_review_with_verdict "$SHA_A" approve; then fail "no comments → no match"; else pass "no comments → no match"; fi
+
 section "check-review-exists — pre-check before any agent call (#739)"
 
 EXISTS="$ROOT/scripts/check-review-exists.sh"
