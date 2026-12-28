@@ -140,7 +140,7 @@ project_types="$(azdo_work_item_types)" || {
 }
 
 missing_type() { # <name> <flag>
-  printf '%s\n' "$project_types" | grep -qxF -- "$1" && return 1
+  grep -qxF -- "$1" <<< "$project_types" && return 1
   printf "%s: work item type '%s' does not exist in '%s' — override it with %s\n" \
     "$SELF" "$1" "$AZDO_PROJECT" "$2" >&2
   return 0
@@ -165,7 +165,7 @@ if [[ -n "$area_node" && "$area_node" != "$AZDO_PROJECT" ]]; then
     printf '%s: could not read the areas of %s\n' "$SELF" "$AZDO_PROJECT" >&2
     exit 2
   }
-  if ! printf '%s\n' "$project_areas" | grep -qxF -- "$area_node"; then
+  if ! grep -qxF -- "$area_node" <<< "$project_areas"; then
     printf "%s: --area '%s' does not exist — '%s' is not an area of '%s'\n" \
       "$SELF" "$AREA" "$area_node" "$AZDO_PROJECT" >&2
     exit 2

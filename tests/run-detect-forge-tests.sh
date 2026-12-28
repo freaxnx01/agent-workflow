@@ -129,6 +129,14 @@ assert_eq "unrecognized host, no gh/tea match" "unknown gitlab.example.com" \
   "$(run_detect_forge "$REPO" "" "")"
 rm -rf "$REPO"
 
+# A here-string feeds grep one blank line even when `tea` prints nothing, and an
+# empty host matches that line.
+REPO="$(mktemp -d)"
+git -C "$REPO" init -q
+assert_eq "no origin remote, no gh/tea match" "unknown " \
+  "$(run_detect_forge "$REPO" "" "")"
+rm -rf "$REPO"
+
 section "azure devops — detection"
 
 REPO="$(make_repo "https://dev.azure.com/contoso/MyProject/_git/my-repo")"

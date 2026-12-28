@@ -159,7 +159,7 @@ for ((i = 0; i < candidate_count; i++)); do
   # Blocked-by list — otherwise we have no reason to evaluate it as a
   # successor of the closed one.
   closed_ref="#${CLOSED_ISSUE_NUMBER}"
-  if ! printf '%s\n' "$blocked_by" | tr ' ' '\n' | grep -qFx "$closed_ref"; then
+  if ! grep -qFx -- "$closed_ref" <<< "$(tr ' ' '\n' <<< "$blocked_by")"; then
     continue
   fi
 

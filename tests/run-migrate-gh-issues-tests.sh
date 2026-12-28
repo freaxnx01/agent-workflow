@@ -306,7 +306,7 @@ assert_eq "migrate_CommentsInOrderWithHeader: headers in createdAt order" \
   "$(comment_texts | sed 's/\\n.*//' | paste -sd'|' -)"
 # shellcheck disable=SC2016
 assert_contains "migrate_CommentsInOrderWithHeader: body follows a blank line" \
-  "$(comment_texts | head -1)" '2026-02-01:\n\nFirst, with a `fence`'
+  "$(comment_texts | sed -n 1p)" '2026-02-01:\n\nFirst, with a `fence`'
 
 section "the GitHub write-back, and --close"
 
