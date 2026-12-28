@@ -479,6 +479,63 @@ else
 fi
 rm -rf "$fs_dir"
 
+section "the GitHub prompt names the work branch (#743)"
+
+# prepare-agent-branch.sh puts HEAD on a work branch before the agent starts;
+# the closing text names it. wb_prompt <file> [VAR=value ...]
+wb_dir="$tmp/work-branch"; mkdir -p "$wb_dir"
+wb_prompt() {
+  local out="$wb_dir/$1"; shift
+  env ISSUE_JSON='{"title":"T","body":"B","comments":[]}' ISSUE_NUMBER=1284 REPO=o/r \
+    PROMPT_FILE="$out" "$@" bash "$SCRIPT" >/dev/null 2>&1 || true
+  cat "$out" 2>/dev/null || true
+}
+# shellcheck disable=SC2016  # the backticks are Markdown in the prompt, not expansions
+{
+wb_pr="$(wb_prompt pr AGENT_BRANCH=fix/1284-x AGENT_PR_NUMBER=1297 DEFAULT_BRANCH=main)"
+assert_contains "$wb_pr" 'You are on branch `fix/1284-x`'  "open PR: names the branch"
+assert_contains "$wb_pr" 'draft pull request #1297'        "open PR: names the PR"
+assert_contains "$wb_pr" 'git push origin HEAD:fix/1284-x' "open PR: names the push command"
+assert_contains "$wb_pr" 'Do NOT open a new pull request'  "open PR: no new PR"
+assert_contains "$wb_pr" '"Closes #1284"'                  "open PR: the closing reference stays"
+assert_contains "$wb_pr" 'Never push to the default branch `main`' "open PR: never the default branch"
+assert_not_contains "$wb_pr" 'open a DRAFT pull request'   "open PR: does not ask for a PR"
+assert_not_contains "$wb_pr" 'gh pr create'                "open PR: does not mention gh pr create"
+
+wb_new="$(wb_prompt new AGENT_BRANCH=ai/issue-1284-42 AGENT_PR_NUMBER='' DEFAULT_BRANCH=main)"
+assert_contains "$wb_new" 'You are on branch `ai/issue-1284-42`, created for this run' "fresh: names the branch"
+assert_contains "$wb_new" 'open a DRAFT pull request'      "fresh: asks for a draft PR"
+assert_contains "$wb_new" 'Closes #1284'                   "fresh: demands the closing reference"
+assert_contains "$wb_new" '--head ai/issue-1284-42'        "fresh: names the PR head"
+assert_contains "$wb_new" 'Never push to the default branch `main`' "fresh: never the default branch"
+
+wb_nodef="$(wb_prompt nodef AGENT_BRANCH=ai/issue-1284-42)"
+assert_contains "$wb_nodef" 'Never push to the default branch.' "no DEFAULT_BRANCH: no empty name"
+
+for wb in "$wb_pr" "$wb_new"; do
+  assert_contains "$wb" 'git config may be read-only'       "work branch: keeps the read-only config rule (#835)"
+  assert_contains "$wb" 'not use `git push -u`'             "work branch: keeps the push -u rule (#835)"
+  assert_contains "$wb" 'git add -f <path>'                 "work branch: keeps the staging rule (#1020)"
+  assert_contains "$wb" 'PIPELINE-TOKEN-EXPIRED'            "work branch: keeps the token-expiry rule (#974)"
+done
+
+wb_unset="$(wb_prompt unset DEFAULT_BRANCH=main AGENT_PR_NUMBER=1297)"
+assert_contains "$wb_unset" 'Implement the change on a new branch and open a DRAFT pull request.' \
+  "no AGENT_BRANCH: the old text"
+assert_not_contains "$wb_unset" 'You are on branch'         "no AGENT_BRANCH: no branch named"
+assert_not_contains "$wb_unset" 'Never push to the default' "no AGENT_BRANCH: nothing added"
+}
+# Azure DevOps: the driver owns the branch, so the variables change no byte.
+for wb_push in 1 0; do
+  wb_prompt "az$wb_push" PROMPT_FORGE=azdo PROMPT_PUSH="$wb_push" >/dev/null
+  wb_prompt "az$wb_push-set" PROMPT_FORGE=azdo PROMPT_PUSH="$wb_push" \
+    AGENT_BRANCH=x AGENT_PR_NUMBER=3 DEFAULT_BRANCH=main >/dev/null
+  if [[ -s "$wb_dir/az$wb_push" ]] && cmp -s "$wb_dir/az$wb_push" "$wb_dir/az$wb_push-set"; then
+    pass "azdo PROMPT_PUSH=$wb_push: byte-identical with the branch variables set"
+  else
+    fail "azdo PROMPT_PUSH=$wb_push: byte-identical with the branch variables set"
+  fi
+done
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
