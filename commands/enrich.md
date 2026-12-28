@@ -368,6 +368,36 @@ non-zero exit is a real failure, not a missing repo convention. If it fails, tel
 the user the lock is still held and has to be removed by hand — otherwise it
 blocks the issue for the full 24 hours.
 
+### Step 2.6 — Resume from a pushed draft
+
+A run can be cut off mid-way (usage limit, crash, timeout). The next run picks up its
+draft instead of starting over. Only **pushed** drafts count. The unattended lane
+resets its checkout before every run (`checkout -B`, `reset --hard`, `clean -qfdx` in
+`scripts/lib/autopilot-clone.sh`), so local files never survive. Steps 3 and 4 push
+the branch `docs/enrich-$ISSUE` after each commit for this reason.
+
+```bash
+git fetch origin
+git ls-remote --heads origin docs/enrich-$ISSUE
+gh pr list --head docs/enrich-$ISSUE --state all --json number,state
+```
+
+- **A merged PR:** the spec and plan are already on `main`. Find them with
+  `git log origin/main --name-only --grep "#$ISSUE" -- docs`, then go to Step 5.5.
+- **The branch exists**, with or without an open PR:
+  `git switch -C docs/enrich-$ISSUE origin/docs/enrich-$ISSUE`. Then list its drafts
+  with `git diff --name-only origin/main...HEAD -- docs`.
+  - **Spec and plan:** go to Step 5.
+  - **Spec only:** go to Step 4.
+  In quick mode, take the Assumptions and Consequences from the spec's own sections.
+  Do not re-derive them.
+- **Nothing:** `git switch -C docs/enrich-$ISSUE origin/main`, then continue with
+  Step 3.
+
+Reuse a draft only if its spec names this issue (`#$ISSUE`). If it doesn't, the branch
+is someone else's. Stop and say so, following [Never wait](#never-wait) in headless
+mode.
+
 ### Step 3 — Brainstorm spec
 
 Invoke **superpowers:brainstorming** with the issue as context. The goal is a
@@ -381,6 +411,17 @@ approval gate — treat the spec as approved the moment brainstorming's own
 self-review passes. Carry the assumptions and consequences forward to Step 6.
 
 Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the problem down.
+
+**In quick mode the spec carries its own `## Assumptions` and `## Consequences`
+sections**, in the format above. A resumed run (Step 2.6) reads them back from the
+spec.
+
+Commit the spec on `docs/enrich-$ISSUE` and push it as a checkpoint, so a cut-off
+run leaves a draft Step 2.6 can resume:
+
+```bash
+git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE
+```
 
 ### Step 4 — Write implementation plan
 
@@ -426,6 +467,13 @@ Prefer whichever sibling convention the repo already uses — look for existing 
 
 Tell the brainstorming and writing-plans skills the resolved path explicitly —
 both honour "user preferences for spec/plan location override this default".
+
+Commit the plan on `docs/enrich-$ISSUE` and push it as a checkpoint, so a cut-off
+run leaves a draft Step 2.6 can resume:
+
+```bash
+git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE
+```
 
 ### Step 5 — Push to remote
 

@@ -113,6 +113,23 @@ assert_has "Step 5 names the classifier refusal" "$s5" 'Merge Without Review'
 assert_has "the unprotected path checks the PR's files first" "$s5" '--name-only'
 assert_has "Step 5 merges the PR" "$s5" 'gh pr merge'
 
+# --- D5: resume from the pushed draft ----------------------------------------
+
+section "a cut-off run resumes from its pushed draft (D5)"
+
+s26="$(step 2.6)"
+# shellcheck disable=SC2016  # literal doc text
+checkpoint='git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE'
+# shellcheck disable=SC2016  # literal doc text
+assert_has "Step 2.6 looks for the draft branch" "$s26" 'git ls-remote --heads origin docs/enrich-$ISSUE'
+# shellcheck disable=SC2016  # literal doc text
+assert_has "Step 2.6 looks for a PR in any state" "$s26" 'gh pr list --head docs/enrich-$ISSUE --state all'
+assert_has "Step 2.6 cites why local drafts cannot survive" "$s26" 'autopilot-clone.sh'
+assert_has "Step 2.6 routes a merged PR past Step 5" "$s26" 'Step 5.5'
+assert_has "Step 3 checkpoints the spec" "$(step 3)" "$checkpoint"
+assert_has "Step 4 checkpoints the plan" "$(step 4)" "$checkpoint"
+assert_has "quick-mode specs carry their assumptions" "$(step 3)" '## Assumptions'
+
 # --- summary -----------------------------------------------------------------
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
