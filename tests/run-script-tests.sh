@@ -27,12 +27,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # $GITHUB_ENV for the whole implement job (#253), and the self-fix step in
 # agent-implement.yml sets REPO/PR_NUMBER/MODEL/FIX_AGENT/FIX_MODEL as step
 # env for the fix agent it spawns — which is exactly the process that would
-# run this suite (#264). Unsetting the whole set here, instead of an `env -u`
-# guard per call site, covers every "missing X -> exit N" assertion that
-# depends on one of these being absent, present and future.
-unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_TOKEN \
+# run this suite (#264), and classify-agent.sh exports AGENT_ESCALATED job-wide
+# for the model triage to read (#516). Unsetting the whole set here, instead of
+# an `env -u` guard per call site, covers every "missing X -> exit N" assertion
+# that depends on one of these being absent, present and future.
+unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ENV GITHUB_ACTIONS GITHUB_TOKEN \
       REPO ISSUE_BODY ISSUE_LABELS ISSUE_JSON ISSUE_COMMENTS_JSON \
-      PR_NUMBER FIX_AGENT FIX_MODEL MODEL OPENROUTER_API_KEY
+      PR_NUMBER FIX_AGENT FIX_MODEL MODEL OPENROUTER_API_KEY AGENT_ESCALATED
 SCRIPT="$ROOT/scripts/post-run-report.sh"
 FIXTURES="$ROOT/tests/fixtures"
 MOCKS="$ROOT/tests/mocks"
@@ -929,6 +930,27 @@ assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
 # Missing REPO → exit 2
 ec="$(run_capture_ec env ISSUE_NUMBER=1 bash "$CLASSIFY_AGENT")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
+
+# --- AGENT_ESCALATED --------------------------------------------------------
+#
+# The escalation signal reaches classify-task.sh through $GITHUB_ENV (#516):
+# an escalated agent runs ESCALATE_MODEL, not whatever the body heuristic
+# reads out of an inlined plan. Only the two stages that override what anyone
+# asked for count — a label and the workflow default are not escalations.
+
+genv="$(mktemp)"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='' ATTEMPT=2 GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=true' "retry escalation exports AGENT_ESCALATED=true"
+: > "$genv"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='' DEFAULT_AGENT=opencode HAS_OPENROUTER_KEY=false GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=true' "credential guard exports AGENT_ESCALATED=true"
+: > "$genv"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='agent:claude' ATTEMPT=2 GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=false' "an agent:claude label on retry is not an escalation"
+: > "$genv"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='' GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=false' "the workflow default is not an escalation"
+rm -f "$genv"
 
 section "check-opencode-auth — OpenRouter key preflight (#164)"
 
