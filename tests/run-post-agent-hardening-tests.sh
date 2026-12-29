@@ -957,6 +957,22 @@ wf_step post_agent_scripts || true
 assert_eq "guard_fallback: exit 1" "1" "$(wf_step_ec default_branch_guard_fallback)"
 assert_guard_tripped "guard_fallback" default_branch_guard_fallback
 
+section "#743: a run that tampered with the snapshot fails"
+# Nothing can check the default branch then, and the gate finds the older PR.
+guard_case guardtamper
+wf_step post_agent_snapshot || true
+printf 'tampered\n' >> "$(out_of post_agent_snapshot tar)"
+wf_step post_agent_scripts || true
+assert_eq "guard_tampered: exit 1" "1" "$(wf_step_ec default_branch_guard_tampered)"
+if grep -q '::error title=Default branch not checked::' "$T/wf.out"; then
+  pass "guard_tampered: the step errors"; else fail "guard_tampered: the step errors" "$(tail -3 "$T/wf.out")"; fi
+assert_eq "guard_tampered: the gate gets a failed result" "true 3" \
+  "$(out_of default_branch_guard_tampered result-json | jq -r '"\(.is_error) \(.num_turns)"' 2>/dev/null || true)"
+out_of default_branch_guard_tampered result-json | tr -d '\n' > "$T/result.raw"
+RESULT_JSON_FILE="$T/result.raw" OUT_DIR="$T/gate" bash "$ROOT/scripts/import-result-output.sh" > "$T/import"
+assert_eq "guard_tampered: the gate reads it as a bug, not retried" "class=bug" \
+  "$(RESULT_FILE="$T/gate/claude-result.json" bash "$ROOT/scripts/classify-failure.sh" | grep '^class=')"
+
 section "#743: the pre-push hook is removed, the consumer's comes back"
 guard_case hookgone
 hooks="$WORK/.git/hooks"
@@ -1015,13 +1031,14 @@ for mode in ("trusted", "tampered", "fallback", ""):
                          "agent_branch": {"default-sha": "abc"},
                          "post_agent_scripts": {"mode": mode}}}
     ran = [i for i in ("post_agent_token", "push_commits", "default_branch_guard",
-                       "default_branch_guard_fallback", "verify_pr", "verify_pr_fallback")
+                       "default_branch_guard_fallback", "default_branch_guard_tampered",
+                       "verify_pr", "verify_pr_fallback")
            if sim.evaluate_if(str(steps[i]["if"]), state)]
     print(f"{mode or '<none>'}:{','.join(ran)}")
 MATRIX
 )"
 assert_eq "c1_if_matrix" "$(printf '%s\n' \
-  'trusted:post_agent_token,push_commits,default_branch_guard,verify_pr' 'tampered:' \
+  'trusted:post_agent_token,push_commits,default_branch_guard,verify_pr' 'tampered:default_branch_guard_tampered' \
   'fallback:default_branch_guard_fallback,verify_pr_fallback' \
   '<none>:default_branch_guard_fallback,verify_pr_fallback')" "$c1_matrix"
 

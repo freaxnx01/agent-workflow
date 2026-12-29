@@ -261,7 +261,7 @@ else:
 # #743: the default-branch check holds a token too (github.token, read by one
 # ls-remote) and decides over the job, so it follows the token readers' rules.
 RESTORED_RUNNERS = POST_TOKEN_READERS | {"default_branch_guard"}
-PINNED = RESTORED_RUNNERS | {"post_agent_scripts", "remove_pre_push_hook"}
+PINNED = RESTORED_RUNNERS | {"post_agent_scripts", "default_branch_guard_tampered", "remove_pre_push_hook"}
 BLANKED = ("BASH_ENV", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")
 for s in impl_steps:
     sid = s.get("id")
@@ -307,7 +307,8 @@ if prompt_at is not None:
                        "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}"}.items():
         if env.get(key) != value:
             problems.append(f"implement: the prompt step's {key} is {env.get(key)!r}, want {value!r} (#743)")
-for sid in ("default_branch_guard", "default_branch_guard_fallback"):
+GUARDS = ("default_branch_guard", "default_branch_guard_fallback", "default_branch_guard_tampered")
+for sid in GUARDS:
     i = at(sid)
     if i is None:
         problems.append(f"implement: no {sid} step (#743)")
@@ -319,10 +320,11 @@ for sid in ("default_branch_guard", "default_branch_guard_fallback"):
         problems.append(f"implement: {sid} must run under always() (#743)")
     if s.get("continue-on-error"):
         problems.append(f"implement: {sid} must be able to fail the job (#743)")
-    if (s.get("env") or {}).get("DEFAULT_SHA_BEFORE") != "${{ steps.agent_branch.outputs.default-sha }}":
+    if sid != "default_branch_guard_tampered" and (s.get("env") or {}).get("DEFAULT_SHA_BEFORE") != "${{ steps.agent_branch.outputs.default-sha }}":
         problems.append(f"implement: {sid} must compare with agent_branch's default-sha (#743)")
 want = ("${{ steps.default_branch_guard.outputs.result-json || "
         "steps.default_branch_guard_fallback.outputs.result-json || "
+        "steps.default_branch_guard_tampered.outputs.result-json || "
         "steps.export_result.outputs.result-json }}")
 if (impl_job.get("outputs") or {}).get("result-json") != want:
     problems.append("implement: the result-json output must prefer the default-branch check's failed result (#743)")
@@ -492,6 +494,7 @@ mutate_agent_branch_before_toolchain() {
 mutate_agent_branch_soft() { yaml_edit "$1" 'step("agent_branch")["continue-on-error"] = True'; }
 mutate_prompt_without_branch() { yaml_edit "$1" 'del step("issue")["env"]["AGENT_BRANCH"]'; }
 mutate_drop_guard() { yaml_edit "$1" 'steps.remove(step("default_branch_guard"))'; }
+mutate_drop_tamper_guard() { yaml_edit "$1" 'steps.remove(step("default_branch_guard_tampered"))'; }
 mutate_guard_soft() { yaml_edit "$1" 'step("default_branch_guard")["continue-on-error"] = True'; }
 mutate_guard_after_verify() { move_after "$1" default_branch_guard verify_pr; }
 mutate_guard_not_always() {
@@ -551,6 +554,7 @@ POST_MINT_MUTATORS=(
   "mutate_agent_branch_soft|agent_branch must be fatal"
   "mutate_prompt_without_branch|the prompt step's AGENT_BRANCH is None"
   "mutate_drop_guard|no default_branch_guard step"
+  "mutate_drop_tamper_guard|no default_branch_guard_tampered step"
   "mutate_guard_soft|default_branch_guard must be able to fail the job"
   "mutate_guard_after_verify|default_branch_guard must run after the last agent step and before verify_pr"
   "mutate_guard_not_always|default_branch_guard must run under always()"

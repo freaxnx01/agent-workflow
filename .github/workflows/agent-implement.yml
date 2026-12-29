@@ -492,9 +492,9 @@ jobs:
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
       agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}
       # Evidence: produced after the agent ran, re-validated by implement_gate.
-      # #743: a run that moved the default branch hands over a failed result
-      # instead of the agent's own.
-      result-json:         ${{ steps.default_branch_guard.outputs.result-json || steps.default_branch_guard_fallback.outputs.result-json || steps.export_result.outputs.result-json }}
+      # #743: a run that moved the default branch, or made the check for that
+      # impossible, hands over a failed result instead of the agent's own.
+      result-json:         ${{ steps.default_branch_guard.outputs.result-json || steps.default_branch_guard_fallback.outputs.result-json || steps.default_branch_guard_tampered.outputs.result-json || steps.export_result.outputs.result-json }}
       execution-usage:     ${{ steps.export_result.outputs.execution-usage }}
       salvaged:            ${{ steps.verify_pr.outputs.salvaged || steps.verify_pr_fallback.outputs.salvaged }}
     env:
@@ -1325,7 +1325,7 @@ jobs:
           SNAPSHOT_TAR: ${{ steps.post_agent_snapshot.outputs.tar }}
           SNAPSHOT_DIGEST: ${{ steps.post_agent_snapshot.outputs.digest }}
           NO_SNAPSHOT: The pre-agent snapshot is missing (its step failed). No fresh token and no push of the agent commits; Verify or recover PR runs the pre-#1026 way.
-          TAMPERED: The pre-agent snapshot changed or vanished while the agent ran. No fresh token, no push, no Verify or recover PR, no check of the default branch.
+          TAMPERED: The pre-agent snapshot changed or vanished while the agent ran. No fresh token, no push, no Verify or recover PR. The default branch cannot be checked, so the run fails.
           NOT_RESTORED: The pre-agent snapshot could not be copied, read or unpacked (full disk or I/O error?), and no change to it was found. No fresh token and no push of the agent commits; Verify or recover PR runs the pre-#1026 way.
         run: |
           PATH=/usr/bin:/bin; d="$(mktemp -d /tmp/post-agent.XXXXXX)"; t="$d/s.tar"; printf 'tmp=%s\n' "$d" >> "$GITHUB_OUTPUT"
@@ -1452,6 +1452,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: PIPELINE_TRUSTED_PATH="$PATH" bash .claude-pipeline/scripts/check-default-branch-untouched.sh
 
+      - name: Fail a run whose default-branch check was tampered with
+        # #743: after tampering no script here can be trusted to compare the
+        # default branch, and the restore step is continue-on-error, so an older
+        # draft PR would let such a run end as a success. Fail it instead: the
+        # job goes red and the gate gets a failed result, cost and turns kept.
+        id: default_branch_guard_tampered
+        if: ${{ always() && steps.agent_branch.outputs.default-sha != '' && steps.agent_reached.outputs.reached == 'true' && steps.post_agent_scripts.outputs.mode == 'tampered' }}
+        shell: /bin/bash -p -e {0}
+        env:
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          RESULT_JSON: ${{ steps.export_result.outputs.result-json }}
+          FAILED: '{"type":"result","subtype":"error_default_branch_unchecked","is_error":true,"num_turns":0,"total_cost_usd":0,"duration_ms":0,"result":"The pipeline scripts were changed during the run, so nobody checked whether it pushed to the default branch. A human has to look."}'
+          WHY: The pre-agent snapshot changed or vanished while the agent ran, so nothing can vouch that this run left the default branch alone. Check it by hand.
+        run: |
+          PATH=/usr/bin:/bin; printf '::error title=Default branch not checked::%s\n' "$WHY"
+          printf '> [!CAUTION]\n> %s\n' "$WHY" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          kept="$(jq -sce --argjson b "$FAILED" '(.[0] // {}) | {num_turns, total_cost_usd, duration_ms, session_id, usage} | $b + with_entries(select(.value != null))' <<<"$RESULT_JSON" 2>/dev/null)" || kept="$FAILED"
+          printf 'result-json=%s\n' "$kept" >> "$GITHUB_OUTPUT"
+          exit 1
+
       - name: Verify or recover PR
         id: verify_pr
         # #1026: the snapshot's copy of the script, as for the push step above;
@@ -1508,7 +1531,8 @@ jobs:
       - name: Remove the default-branch pre-push hook
         # #743: a self-hosted runner keeps .git/hooks between jobs, and another
         # workflow on this checkout may push the default branch on purpose.
-        # Only our hook goes; a consumer hook set aside comes back.
+        # Only our hook goes, also where a hook manager renamed it; a consumer
+        # hook set aside takes its place.
         id: remove_pre_push_hook
         if: ${{ always() && !inputs.stub-claude }}
         shell: /bin/bash -p -e {0}
@@ -1520,9 +1544,10 @@ jobs:
           HOOK: .git/hooks/pre-push
         run: |
           PATH=/usr/bin:/bin
-          if ! grep -qsxF '# agent-workflow: default-branch guard' "$HOOK"; then exit 0; fi
-          rm -f "$HOOK"
-          if [[ -e "$HOOK.consumer" || -L "$HOOK.consumer" ]]; then mv -f "$HOOK.consumer" "$HOOK"; fi
+          for f in "$HOOK"*; do
+            grep -qsxF '# agent-workflow: default-branch guard' "$f" || continue
+            if [[ -e "$HOOK.consumer" || -L "$HOOK.consumer" ]]; then mv -f "$HOOK.consumer" "$f"; else rm -f "$f"; fi
+          done
 
       - name: Remove the restored post-agent scripts
         # #1026: the restore's /tmp dir outlives the job on a self-hosted runner.
