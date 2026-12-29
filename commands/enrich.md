@@ -120,16 +120,19 @@ Color and description match `scripts/ensure-issue-labels.sh`; the create fails
 harmlessly when the label already exists. Then read it back:
 
 ```bash
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
 gh label create needs-human --color D93F0B \
   --description "Autopilot could not decide this unattended — a human must resolve it" \
   2>/dev/null || true
-gh issue edit $ISSUE --add-label needs-human --remove-label enrichment-ongoing
+with_backoff gh issue edit $ISSUE --add-label needs-human --remove-label enrichment-ongoing
 gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("needs-human") != null'
 ```
 
-If the read-back prints anything but `true`, the escalation did not land.
-Follow [Never wait](#never-wait): report the error and stop. Do not retry
-with variations and do not go on to any later step.
+If the read-back prints anything but `true`, the escalation did not land —
+**including no output at all**: `gh-retry.sh` sets `set -euo pipefail` at file
+scope, so a `with_backoff` that exhausts its retries aborts the fence on that
+line and the read-back never runs. Follow [Never wait](#never-wait): report the
+error and stop. Do not retry with variations and do not go on to any later step.
 
 ### Accept-low policy
 
@@ -166,10 +169,24 @@ A headless run has nobody to answer a prompt and nobody to notice a stall. If a
 tool call fails or is denied and the current step cannot go on without it:
 
 1. Do not retry it with variations — a denied call stays denied.
-2. Release the lock **only if this run acquired it in Step 2.5**:
-   `gh issue edit $ISSUE --remove-label enrichment-ongoing`. If that fails,
-   say so. A run that stops before Step 2.5 releases nothing — any lock on
-   the issue then belongs to another session.
+
+   **Exception: splitting a compound snippet.** The permission layer may refuse a
+   **compound** snippet: one that runs `source`, a `&&` chain, or a `for` loop
+   calling `gh`. If it does, run its parts once as separate plain commands. That is
+   splitting, not retrying with variations. If a single plain command is refused,
+   the rule above applies.
+
+2. Release the lock **only if this run acquired it in Step 2.5**. This is the
+   one edit whose transient failure strands the issue for the full 24-hour lock
+   window, so it runs under `with_backoff` like every other label edit:
+
+   ```bash
+   source "$HOME/.claude/scripts/lib/gh-retry.sh"
+   with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing
+   ```
+
+   If that fails, say so. A run that stops before Step 2.5 releases nothing —
+   any lock on the issue then belongs to another session.
 3. Make the exact error text the final output, and stop.
 
 The session's exit status is **not** part of the contract: `claude --print`
@@ -230,11 +247,34 @@ Enrich GitHub issue #$ISSUE (strip any leading `#`) so it is ready for the
 agent-workflow. The pipeline reads only the issue **body** — everything the agent
 needs must end up there.
 
+### Scratch files
+
+Parallel enrich subagents share one session scratchpad. Each subagent has its own
+checkout, and the snippets' own files (`plan-size.txt`, `orig-body.md`, …) stay in
+it. Anything ad hoc goes in `<scratchpad>/enrich-$ISSUE/`, never in the scratchpad
+root. Never name a helper script after a standard-library module: an `inspect.py` in
+a shared directory broke `numpy` imports for other agents (#455). Run Python helpers
+with `python3 -I`.
+
 ### Step 1 — Read the issue
 
+First take a fingerprint of what the issue asks for. Note it as `<basis>`; Step 3
+records it in the spec. Take it before the read, so that an edit in between can only
+make a later run start over:
+
 ```bash
-gh issue view $ISSUE --comments
+source "$HOME/.claude/scripts/lib/enrich-resume.sh"
+enrich_basis $ISSUE
 ```
+
+```bash
+gh issue view $ISSUE --json title,state,labels,body
+gh issue view $ISSUE --json comments --jq '.comments[] | .createdAt + " " + .body'
+```
+
+Read comments as JSON, never with text-mode `--comments`. Text mode intermittently
+prints nothing and exits 0 (#455). Step 1.5 would then see no lock comment and treat
+a held lock as stale.
 
 If the issue is closed, already has `ai-implement` label, or is `parked`, stop and say so.
 
@@ -307,11 +347,22 @@ gh issue comment $ISSUE --body "🔒 Enrichment lock re-acquired at $(date -u +%
 ```
 
 Note the exact timestamp you posted — the re-check below compares against it. Then
-apply the label:
+apply the label and read it back:
 
 ```bash
-gh issue edit $ISSUE --add-label enrichment-ongoing
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
+with_backoff gh issue edit $ISSUE --add-label enrichment-ongoing
+gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-ongoing") != null'
 ```
+
+Anything but `true` means the lock did not land, **including no output at all**:
+`gh-retry.sh` sets `set -euo pipefail` at file scope, so a `with_backoff` that
+exhausts its retries aborts the fence before the read-back runs. Headless: follow
+[Never wait](#never-wait). Otherwise tell the user and stop.
+
+`with_backoff` (`scripts/lib/gh-retry.sh`) retries transient failures such as
+`dial tcp … i/o timeout`. Label edits are idempotent and safe to retry. Comments are
+not: never wrap `gh issue comment`.
 
 **Then re-check for a competitor.** Step 1.5 and this step are not atomic — Step 2's
 readiness assessment (and, on the takeover path, a user prompt) sits between them,
@@ -319,7 +370,7 @@ so a second session can have passed Step 1.5 and acquired in that gap. Both sess
 would otherwise brainstorm the same issue. Re-fetch the comments:
 
 ```bash
-gh issue view $ISSUE --comments
+gh issue view $ISSUE --json comments --jq '.comments[] | .createdAt + " " + .body'
 ```
 
 Look for a `🔒 Enrichment lock (re-)acquired` comment that is **not** the one you
@@ -344,13 +395,83 @@ brainstorming's approval gate in Step 3, or the push verification failing in
 Step 5 — release the lock before ending:
 
 ```bash
-gh issue edit $ISSUE --remove-label enrichment-ongoing
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
+with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing
 ```
 
 No `2>/dev/null || true` on this one: this run applied that label itself, so a
 non-zero exit is a real failure, not a missing repo convention. If it fails, tell
 the user the lock is still held and has to be removed by hand — otherwise it
 blocks the issue for the full 24 hours.
+
+### Step 2.6 — Resume from a pushed draft
+
+A run can be cut off mid-way (usage limit, crash, timeout). The next run picks up its
+draft instead of starting over. Only **pushed** drafts count. The unattended lane
+resets its checkout before every run (`checkout -B`, `reset --hard`, `clean -qfdx` in
+`scripts/lib/autopilot-clone.sh`), so local files never survive. Steps 3 and 4 push
+the branch `docs/enrich-$ISSUE` after each commit for this reason.
+
+This step switches branches, and an interactive run does that in the user's own
+checkout. Look before switching:
+
+```bash
+git status --porcelain --untracked-files=no
+git symbolic-ref --short -q HEAD || git rev-parse HEAD
+```
+
+If the first command prints anything, the checkout has uncommitted changes. Do not
+switch: name the files, release the lock (see *Releasing early*) and stop. Headless:
+follow [Never wait](#never-wait). The second command prints the starting branch, or
+the commit if `HEAD` is detached. Note it as `<start>`. However the run ends from
+here on, early stops included, return to it as in Step 7.
+
+Then look for earlier work. `--prune` matters: a leftover `origin/docs/enrich-$ISSUE`
+from a merged and deleted branch makes Step 3's `--force-with-lease` push fail with
+"stale info".
+
+```bash
+source "$HOME/.claude/scripts/lib/enrich-resume.sh"
+git fetch --prune origin
+branch_sha="$(git ls-remote --heads origin docs/enrich-$ISSUE | cut -f1)"
+gh pr list --head docs/enrich-$ISSUE --state all --json number,state,mergedAt,headRefOid \
+  | enrich_resume_route $ISSUE "$branch_sha"
+```
+
+**The rule:** a draft is resumed only if the issue still reads exactly as it did when
+the draft's run read it, which the `<basis>` recorded in its spec proves. The
+fingerprint covers the title, the body, every comment but the lock comments, and every
+time `needs-human` was set. So an amendment, an escalated run and a completed run
+(Step 6 rewrites the body) all start over. Follow the printed route:
+
+- **`route=plan`:** `git switch -C docs/enrich-$ISSUE origin/docs/enrich-$ISSUE`, then
+  go to Step 5.
+- **`route=spec`:** the same switch, then go to Step 4.
+- **`route=merged`:** a merged PR whose run was cut off before Step 6. Run
+  `git switch -C docs/enrich-$ISSUE origin/main` so that Steps 5.5 and 5.6 find the
+  plan file, then go to Step 5.5. The paths come from `gh pr diff <number> --name-only`,
+  not from the log: Step 5 merges with `--rebase`, which appends no `(#N)`.
+- **`route=fresh`, an error or no output:**
+  `git switch -C docs/enrich-$ISSUE origin/main`, then continue with Step 3. Do not
+  reuse the old draft. When in doubt, take this route: redoing work is safe, shipping
+  a stale or unapproved plan is not.
+
+Before following any route but `fresh`:
+
+- **Answers given to this run** (the `[confirmed]` answers `/enrich-batch` puts in the
+  prompt) must all be in the spec as `[confirmed]`. If one is missing, take
+  `route=fresh`.
+- **Without `--quick`:** show the user the spec with its Assumptions, say that an
+  earlier run wrote it, and get Step 3's approval. If they want changes, take
+  `route=fresh`.
+- **With `--quick` or `--headless`:** take the Assumptions and Consequences from the
+  spec's own sections, and apply this mode's stops to them (one-way door, ⛔, `[low]`)
+  as if this run had written them.
+
+If the switch fails because another worktree holds the branch (`git worktree list`
+shows it), leave that worktree alone and use a local name of your own, for example
+`docs/enrich-$ISSUE-<HHMMSS>`. Every push names the remote branch, so the local name
+does not matter.
 
 ### Step 3 — Brainstorm spec
 
@@ -365,6 +486,26 @@ approval gate — treat the spec as approved the moment brainstorming's own
 self-review passes. Carry the assumptions and consequences forward to Step 6.
 
 Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the problem down.
+
+**In quick mode the spec carries its own `## Assumptions` and `## Consequences`
+sections**, in the format above. A resumed run (Step 2.6) reads them back from the
+spec.
+
+**In every mode the spec carries the fingerprint from Step 1**, on a line of its own
+under the title, replacing any older one. Without `--quick`, add it only once the user
+has approved the spec. If Step 1 printed none, leave the line out; a later run then
+starts over:
+
+```markdown
+<!-- enrich-basis: <basis> -->
+```
+
+Commit the spec on `docs/enrich-$ISSUE` and push it as a checkpoint, so a cut-off
+run leaves a draft Step 2.6 can resume:
+
+```bash
+git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE
+```
 
 ### Step 4 — Write implementation plan
 
@@ -411,61 +552,70 @@ Prefer whichever sibling convention the repo already uses — look for existing 
 Tell the brainstorming and writing-plans skills the resolved path explicitly —
 both honour "user preferences for spec/plan location override this default".
 
-### Step 5 — Push to remote
-
-Ensure both the spec and plan files are committed and pushed before touching the
-issue body — the body will reference these files by path and the agent must be
-able to check them out:
+Commit the plan on `docs/enrich-$ISSUE` and push it as a checkpoint, so a cut-off
+run leaves a draft Step 2.6 can resume:
 
 ```bash
-git push
+git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE
 ```
 
-**The spec and plan must reach the branch the implementing agent starts from —
-normally `main`.** A plain `git push` from a local-only scratch branch (e.g. a
-long-lived `.worktrees/<name>` checkout) publishes nothing the agent can see, and
-the body's paths dangle.
+### Step 5 — Push to remote
 
-**Check whether `main` is protected before deciding how to get them there.** Many
-repos require a PR and passing checks, and pushing straight at `main` bypasses that
-— git reports it after the fact:
+The spec and plan reach `main`, which the implementing agent starts from, **always
+through a PR**, whether `main` is protected or not. The base rule says:
+*"All changes go through a PR, including docs-only ones. There is no trivial-edit
+exception."* A direct push at an unprotected `main` breaks that rule. The auto-mode
+permission classifier also refuses it as "Merge Without Review" (#455), so a headless
+run could not take that path anyway.
 
-```text
-remote: Bypassed rule violations for refs/heads/main:
-remote: - Required status check "build-and-test" is expected.
+Push the run's branch and open the PR. If the branch already has an open PR, skip the
+`gh pr create`:
+
+```bash
+git fetch origin
+git rebase origin/main
+git push --force-with-lease -u origin HEAD:docs/enrich-$ISSUE
+gh pr create --base main --head docs/enrich-$ISSUE --title "docs(<scope>): add spec and plan for #$ISSUE" --body "…"
 ```
 
-That is a rule violation whether or not the content is harmless, and a repo's own
-`CLAUDE.md` usually forbids it explicitly. Ask git, don't assume:
+`--force-with-lease` is safe here: `docs/enrich-$ISSUE` is this run's own branch,
+and the rebase rewrote its checkpoint commits.
+
+Then check whether `main` is protected:
 
 ```bash
 gh api "repos/{owner}/{repo}/branches/main/protection" >/dev/null 2>&1 \
-  && echo "protected — open a PR" || echo "unprotected — direct push is fine"
+  && echo "protected" || echo "unprotected"
 ```
 
-**Protected → open a PR** and merge it before Step 6, so the paths in the issue body
-resolve:
+- **Protected:** wait for the required checks, then merge.
+- **Unprotected:** merge right away. First confirm the PR touches only the spec and
+  plan this run wrote:
 
 ```bash
-git fetch origin && git rebase origin/main
-git push -u origin <local-branch>
-gh pr create --base main --title "docs(<scope>): add spec and plan for #<issue>" --body "…"
-# wait for checks, then merge
-gh pr merge <pr> --rebase
+gh pr diff docs/enrich-$ISSUE --name-only
 ```
 
-**Unprotected → push at main directly**, which is what most personal repos want:
+If the file list shows anything else, do not merge. Say so, and stop as below.
+Otherwise:
 
 ```bash
-git fetch origin && git rebase origin/main   # main often moved while you were writing
-git push origin <local-branch>:main
+gh pr merge docs/enrich-$ISSUE --rebase --delete-branch
 ```
 
-Either way, prove the files landed before proceeding:
+Deleting the local branch can fail when another worktree holds it. The merge itself
+still stands, so let the next check decide.
+
+Prove the files landed before proceeding. The first command must print both paths, the
+second nothing:
 
 ```bash
-git fetch origin && git ls-tree -r --name-only origin/main -- docs | grep <today>
+git fetch origin
+git ls-tree -r --name-only origin/main -- <spec-file> <plan-file>
+git diff --stat <head> origin/main -- <spec-file> <plan-file>
 ```
+
+`<head>` is the commit pushed above (`git rev-parse HEAD` before the merge).
 
 If a PR is required and you cannot merge it yet, say so and stop before Step 6 —
 an issue body pointing at paths that are not on `main` is worse than no issue body,
@@ -757,6 +907,7 @@ remove the other two in one call, so a re-enriched issue never carries two sizes
 
 ```bash
 source "$HOME/.claude/scripts/lib/plan-size.sh"
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
 size=$(sed -n 's/^size=\([sml]\) .*/\1/p' plan-size.txt)
 [[ -n "$size" ]] || { echo "plan-size.txt missing or malformed, run Step 5.6 first" >&2; exit 1; }
 for s in s m l; do
@@ -764,7 +915,7 @@ for s in s m l; do
     --description "$(size_label_desc "$s")" 2>/dev/null || true
 done
 others=$(for s in s m l; do [[ "$s" == "$size" ]] || printf 'size:%s,' "$s"; done)
-gh issue edit $ISSUE --add-label "size:$size" --remove-label "${others%,}"
+with_backoff gh issue edit $ISSUE --add-label "size:$size" --remove-label "${others%,}"
 ```
 
 #### Clear the readiness labels and release the lock
@@ -774,10 +925,18 @@ mean "not ready yet," and the issue now is. Leaving either on is a silent trap:
 `/gh:implement` treats them as a hard stop regardless of what the body says.
 
 ```bash
-gh issue edit $ISSUE --remove-label needs-enrichment 2>/dev/null || true
-gh issue edit $ISSUE --remove-label "❓ to-be-defined" 2>/dev/null || true
-gh issue edit $ISSUE --remove-label enrichment-ongoing
+source "$HOME/.claude/scripts/lib/gh-retry.sh"
+with_backoff gh issue edit $ISSUE --remove-label needs-enrichment 2>/dev/null || true
+with_backoff gh issue edit $ISSUE --remove-label "❓ to-be-defined" 2>/dev/null || true
+with_backoff gh issue edit $ISSUE --remove-label enrichment-ongoing
+gh issue view $ISSUE --json labels --jq '[.labels[].name] | index("enrichment-ongoing") == null'
 ```
+
+Anything but `true` from the read-back means the lock is still held — that is the
+"tell the user the lock is still held" case below. **No output counts as anything
+but `true`**: `gh-retry.sh` sets `set -euo pipefail` at file scope, so an exhausted
+`with_backoff` on the third line aborts the fence before the read-back runs. (The
+first two lines end in `|| true`, so they never abort it.)
 
 The third line releases the Step 2.5 lock — enrichment is done, so the issue is
 free for another session. The lock *comment* stays as an audit trail; only the
@@ -813,6 +972,13 @@ Print:
 - After a headless `size:l` escalation: in place of the line below: "Issue is
   enriched but `size:l` — escalated to `needs-human`."
 - "Issue is ready — run `/gh:implement $ISSUE` to trigger the agent-workflow."
+
+Before printing, clean up. Do not print these steps:
+
+- Return to the `<start>` noted in Step 2.6: `git switch <start>`, or
+  `git switch --detach <start>` if it was a commit. If `<start>` was
+  `docs/enrich-$ISSUE` itself and the merge deleted it, stay where you are.
+- Remove `<scratchpad>/enrich-$ISSUE/` if this run created it.
 
 ---
 
