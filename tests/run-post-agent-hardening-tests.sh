@@ -174,8 +174,8 @@ EOF
   # The hardened scrub drops GH_MOCK_LOG, so the wrapper sets it.
   # It also logs the GH_TOKEN each call got, for the C1 fallback cases.
   # shellcheck disable=SC2016  # $GH_TOKEN and $@ expand in the wrapper, not here
-  printf '#!/bin/sh\nprintf "%%s\\n" "$GH_TOKEN" >> %s\nGH_MOCK_LOG=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
-    "$T/gh-tokens.log" "$T/gh.log" "$MOCKS/gh" > "$TB/gh"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$GH_TOKEN" >> %s\nGH_MOCK_LOG=%s GH_MOCK_STDOUT_MAP=%s GH_MOCK_AUTH_HOSTS=trusted.test exec %s "$@"\n' \
+    "$T/gh-tokens.log" "$T/gh.log" "$T/gh-map" "$MOCKS/gh" > "$TB/gh"
   chmod +x "$TB/git" "$TB/gh"
 }
 
@@ -896,6 +896,119 @@ state_set "s['outputs']['post_agent_snapshot']['digest'] = '$unpack_digest'"
 c1_post_agent
 assert_c1_fallback "c1_unpack_fail"
 
+# ═══ #743: the default-branch check and the pre-push hook ════════════════════
+# Same simulator. The job token is ghs_jobTOKEN; the check must not hand it to a
+# program the agent planted.
+
+# guard_case <name> — c1_case with main's sha recorded, as agent_branch does.
+guard_case() {
+  c1_case "$1"
+  state_set "s['outputs']['agent_branch'] = {'default-sha': '$(remote_tip main)'}; s['outputs']['export_result'] = {'result-json': '{\"type\":\"result\",\"is_error\":false,\"num_turns\":3}'}"
+}
+# agent_moves_main — the agent pushes to main past any hook, then hides it.
+# GitHub's activity record shows that push.
+agent_moves_main() {
+  jq -n --arg b "$(remote_tip main)" --arg a "$(git -C "$WORK" rev-parse HEAD)" \
+    '[{before: $b, after: $a, activity_type: "push", actor: {login: "pipeline[bot]"}}]' > "$T/activity.json"
+  printf 'repos/o/r/activity\t%s\n' "$T/activity.json" > "$T/gh-map"
+  : > "$T/gh-tokens.log"
+  git -C "$WORK" push -q --no-verify "$REMOTE" HEAD:main
+  git -C "$WORK" config remote.origin.url 'git@github.com:o/r.git'
+  git -C "$WORK" config core.sshCommand "$(spy guard)"
+  git -C "$WORK" config core.fsmonitor "$(spy guard)"
+}
+# assert_guard_tripped <label> <step id>
+assert_guard_tripped() {
+  if grep -q '::error title=Run pushed to the default branch::' "$T/wf.out"; then
+    pass "$1: the step errors"; else fail "$1: the step errors" "$(tail -3 "$T/wf.out")"; fi
+  assert_eq "$1: the gate gets a failed result" "true 3" \
+    "$(out_of "$2" result-json | jq -r '"\(.is_error) \(.num_turns)"' 2>/dev/null || true)"
+}
+# wf_step_ec <id> — the exit code of one step.
+wf_step_ec() { local ec=0; wf_step "$1" || ec=$?; printf '%s' "$ec"; }
+
+section "#743: the check runs the restored copy and fails on the run's own push"
+guard_case guardown
+wf_step post_agent_snapshot || true
+printf '#!/usr/bin/env bash\nexit 0\n' > "$WORK/.claude-pipeline/scripts/check-default-branch-untouched.sh"
+agent_moves_main; reset_spy guard
+wf_step post_agent_scripts || true
+assert_eq "guard_own_push: exit 1" "1" "$(wf_step_ec default_branch_guard)"
+assert_guard_tripped "guard_own_push" default_branch_guard
+assert_eq "guard_own_push: gh got the job token" "ghs_jobTOKEN" "$(sort -u "$T/gh-tokens.log")"
+if grep -qF -- 'push by pipeline[bot]' "$T/wf.out"; then pass "guard_own_push: the server's record is used"; else
+  fail "guard_own_push: the server's record is used"; fi
+if [[ ! -e "$T/spy-guard.log" ]]; then pass "guard_own_push: no planted program ran"; else
+  fail "guard_own_push: no planted program ran"; fi
+
+section "#743: the check passes when nobody moved the default branch"
+guard_case guardclean
+wf_step post_agent_snapshot || true
+wf_step post_agent_scripts || true
+assert_eq "guard_clean: exit 0" "0" "$(wf_step_ec default_branch_guard)"
+assert_eq "guard_clean: the agent's evidence stands" "" "$(out_of default_branch_guard result-json)"
+if grep -q 'default branch untouched' "$T/wf.out"; then pass "guard_clean: it compared"; else
+  fail "guard_clean: it compared" "$(tail -3 "$T/wf.out")"; fi
+
+section "#743: without a snapshot the fallback still trips"
+guard_case guardfallback
+agent_moves_main
+wf_step post_agent_scripts || true
+assert_eq "guard_fallback: exit 1" "1" "$(wf_step_ec default_branch_guard_fallback)"
+assert_guard_tripped "guard_fallback" default_branch_guard_fallback
+
+section "#743: a run that tampered with the snapshot fails"
+# Nothing can check the default branch then, and the gate finds the older PR.
+guard_case guardtamper
+wf_step post_agent_snapshot || true
+printf 'tampered\n' >> "$(out_of post_agent_snapshot tar)"
+wf_step post_agent_scripts || true
+assert_eq "guard_tampered: exit 1" "1" "$(wf_step_ec default_branch_guard_tampered)"
+if grep -q '::error title=Default branch not checked::' "$T/wf.out"; then
+  pass "guard_tampered: the step errors"; else fail "guard_tampered: the step errors" "$(tail -3 "$T/wf.out")"; fi
+assert_eq "guard_tampered: the gate gets a failed result" "true 3" \
+  "$(out_of default_branch_guard_tampered result-json | jq -r '"\(.is_error) \(.num_turns)"' 2>/dev/null || true)"
+out_of default_branch_guard_tampered result-json | tr -d '\n' > "$T/result.raw"
+RESULT_JSON_FILE="$T/result.raw" OUT_DIR="$T/gate" bash "$ROOT/scripts/import-result-output.sh" > "$T/import"
+assert_eq "guard_tampered: the gate reads it as a bug, not retried" "class=bug" \
+  "$(RESULT_FILE="$T/gate/claude-result.json" bash "$ROOT/scripts/classify-failure.sh" | grep '^class=')"
+
+section "#743: the pre-push hook is removed, the consumer's comes back"
+guard_case hookgone
+hooks="$WORK/.git/hooks"
+printf '#!/bin/sh\n# lfs\n' > "$hooks/pre-push"; chmod +x "$hooks/pre-push"
+( cd "$WORK" || exit 99
+  ISSUE_NUMBER=7 DEFAULT_BRANCH=main RUN_ID=1 REPO=o/r PIPELINE_PRS_JSON='[]' \
+    bash "$ROOT/scripts/prepare-agent-branch.sh" ) >/dev/null 2>&1
+if [[ -e "$hooks/pre-push.consumer" ]]; then pass "control: the consumer hook was set aside"; else
+  fail "control: the consumer hook was set aside"; fi
+wf_step remove_pre_push_hook || true
+assert_eq "hook_removed: the consumer hook is back" "# lfs" "$(sed -n 2p "$hooks/pre-push")"
+if [[ ! -e "$hooks/pre-push.consumer" ]]; then pass "hook_removed: nothing left aside"; else
+  fail "hook_removed: nothing left aside"; fi
+# A hook manager moved ours to pre-push.legacy and put its own in place.
+( cd "$WORK" || exit 99
+  ISSUE_NUMBER=7 DEFAULT_BRANCH=main RUN_ID=1 REPO=o/r PIPELINE_PRS_JSON='[]' \
+    bash "$ROOT/scripts/prepare-agent-branch.sh" ) >/dev/null 2>&1
+mv "$hooks/pre-push" "$hooks/pre-push.legacy"; printf '#!/bin/sh\n# manager\n' > "$hooks/pre-push"
+wf_step remove_pre_push_hook || true
+assert_eq "hook_renamed: the manager's hook stays" "# manager" "$(sed -n 2p "$hooks/pre-push")"
+assert_eq "hook_renamed: the consumer hook takes ours' place" "# lfs" "$(sed -n 2p "$hooks/pre-push.legacy")"
+assert_eq "hook_renamed: no hook of ours is left" "" "$(grep -lF 'agent-workflow: default-branch guard' "$hooks"/* || true)"
+# The manager was there before us and was installed again during the run: putting
+# its set-aside copy in ours' place would make it call itself without end.
+mv "$hooks/pre-push.legacy" "$T/lfs-hook"
+( cd "$WORK" || exit 99
+  ISSUE_NUMBER=7 DEFAULT_BRANCH=main RUN_ID=1 REPO=o/r PIPELINE_PRS_JSON='[]' \
+    bash "$ROOT/scripts/prepare-agent-branch.sh" ) >/dev/null 2>&1
+mv "$hooks/pre-push" "$hooks/pre-push.legacy"; cp "$hooks/pre-push.consumer" "$hooks/pre-push"
+wf_step remove_pre_push_hook || true
+assert_eq "hook_bothsides: only the manager's hook is left" "pre-push" \
+  "$(cd "$hooks" && printf '%s\n' pre-push* | grep -v sample)"
+printf '#!/bin/sh\n# lfs\n' > "$hooks/pre-push"
+wf_step remove_pre_push_hook || true
+assert_eq "hook_removed: a hook that is not ours is left alone" "# lfs" "$(sed -n 2p "$hooks/pre-push")"
+
 section "cleanup removes only the exact restored directory"
 c1_case cleanupguard
 restored="$(mktemp -d /tmp/post-agent.XXXXXX)"
@@ -925,15 +1038,19 @@ steps = {s.get("id"): s for s in yaml.safe_load(open(sys.argv[2]))["jobs"]["impl
 for mode in ("trusted", "tampered", "fallback", ""):
     state = {"inputs": {"dry-run": False}, "env": {"PIPELINE_APP_ID": "1"},
              "outputs": {"agent_reached": {"reached": "true"}, "stub_run": {"result-file": "/x"},
+                         "agent_branch": {"default-sha": "abc"},
                          "post_agent_scripts": {"mode": mode}}}
-    ran = [i for i in ("post_agent_token", "push_commits", "verify_pr", "verify_pr_fallback")
+    ran = [i for i in ("post_agent_token", "push_commits", "default_branch_guard",
+                       "default_branch_guard_fallback", "default_branch_guard_tampered",
+                       "verify_pr", "verify_pr_fallback")
            if sim.evaluate_if(str(steps[i]["if"]), state)]
     print(f"{mode or '<none>'}:{','.join(ran)}")
 MATRIX
 )"
 assert_eq "c1_if_matrix" "$(printf '%s\n' \
-  'trusted:post_agent_token,push_commits,verify_pr' 'tampered:' \
-  'fallback:verify_pr_fallback' '<none>:verify_pr_fallback')" "$c1_matrix"
+  'trusted:post_agent_token,push_commits,default_branch_guard,verify_pr' 'tampered:default_branch_guard_tampered' \
+  'fallback:default_branch_guard_fallback,verify_pr_fallback' \
+  '<none>:default_branch_guard_fallback,verify_pr_fallback')" "$c1_matrix"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then printf '  - %s\n' "${FAIL_NAMES[@]}"; exit 1; fi

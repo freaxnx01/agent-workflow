@@ -474,6 +474,23 @@ Mark it required under **Settings → Branches → Branch protection → Require
 
 If no such check is required, `ai-review-ai-merge: true` lets a malicious dependency bump squash-merge into `main`. The pipeline does not block manifest changes itself — gate 6 only blocks `.github/` and secret files (full list in ADR-002 §2.6).
 
+### Recommended: protect the default branch
+
+An implement run never starts on the default branch: the pipeline puts the agent on the open pipeline PR's branch, or on a fresh `ai/issue-<N>-<run-id>` branch. It does **not** continue an open PR, and says so in a warning, when nobody could vouch for that branch:
+
+- its tip is not the PR's head commit, or cannot be fetched or checked out;
+- it or the default branch tracks `.claude-pipeline`;
+- it changes agent startup configuration at the repo root (`.claude/settings*.json`, `.claude/hooks`, `.mcp.json`, `opencode.json(c)`, `.opencode`, `bunfig.toml`, `.env*` except `.env.example`), or one of these is a symlink. Changes made only on the default branch do not count.
+
+A PR from a fork is passed over as if it did not exist. Two more guards back that up (#743):
+
+- **A `pre-push` hook** in the runner checkout's `.git/hooks` refuses pushes to the default branch. It is untracked, removed after the run, and refuses nothing in any other run. An existing `pre-push` hook there keeps running after it. The hook is **not installed when `core.hooksPath` is set**, and it stops working when a tool sets `core.hooksPath` or replaces the hook during the run (husky, lefthook). `git push --no-verify` skips it.
+- **A check after the agent** fails the run when it pushed to the default branch directly. It reports the push but does not revert it. GitHub's repository activity tells merges from direct pushes, so pull requests merged during the run are fine. Two false alarms remain, both only when the agent fetched the commit: someone else's **direct** push during the run, and any move while GitHub's activity API gives no complete answer.
+
+A run that tampers with the pipeline's post-agent snapshot fails too, because the check cannot run then.
+
+Neither is a server-side guarantee. Only **branch protection** (or a ruleset) that requires a pull request stops a push to the default branch, so turn it on wherever `ai-implement` runs.
+
 ### Optional: per-repo path blocklist
 
 Drop a `.claude-auto-merge-blocklist` at the repo root, one glob per line, `#` for comments:

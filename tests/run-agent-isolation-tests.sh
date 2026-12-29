@@ -239,29 +239,34 @@ else:
                         f"'{impl_steps[last_agent_at].get('name')}' (#1026)")
     if post_at is not None and restore_at > post_at:
         problems.append("implement: post_agent_scripts restores after the post_agent_token mint (#1026)")
-    # The one exception is the pre-#1026 fallback verify, and only while it
-    # runs exactly when the restore did not vouch for the snapshot and did not
-    # detect tampering either; it must never see the fresh token (the reader
+    # The exceptions are the pre-#1026 fallback verify and the fallback of the
+    # #743 default-branch check, and only while they run exactly when the restore did not vouch for the snapshot and did not
+    # detect tampering either; they must never see the fresh token (the reader
     # check above).
+    FALLBACKS = ("verify_pr_fallback", "default_branch_guard_fallback")
     FALLBACK_IF = ("steps.post_agent_scripts.outputs.mode != 'trusted'",
                    "steps.post_agent_scripts.outputs.mode != 'tampered'")
     for s in impl_steps[restore_at:]:
         if ".claude-pipeline/scripts" not in text(s):
             continue
-        if s.get("id") == "verify_pr_fallback" and all(c in str(s.get("if")) for c in FALLBACK_IF):
+        if s.get("id") in FALLBACKS and all(c in str(s.get("if")) for c in FALLBACK_IF):
             continue
         problems.append(f"implement: '{s.get('name')}' runs the checkout's "
                         ".claude-pipeline/scripts after the restore (#1026)")
     # The fresh token and the hardened steps run only on a vouched-for restore.
-    for sid in ("post_agent_token", "push_commits", "verify_pr"):
+    for sid in ("post_agent_token", "push_commits", "default_branch_guard", "verify_pr"):
         i = at(sid)
         if i is not None and "steps.post_agent_scripts.outputs.mode == 'trusted'" not in str(impl_steps[i].get("if")):
             problems.append(f"implement: '{impl_steps[i].get('name')}' must be gated on "
                             "post_agent_scripts mode == 'trusted' (#1026)")
+# #743: the default-branch check holds a token too (github.token, read by one
+# ls-remote) and decides over the job, so it follows the token readers' rules.
+RESTORED_RUNNERS = POST_TOKEN_READERS | {"default_branch_guard"}
+PINNED = RESTORED_RUNNERS | {"post_agent_scripts", "default_branch_guard_tampered", "remove_pre_push_hook"}
 BLANKED = ("BASH_ENV", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH")
 for s in impl_steps:
     sid = s.get("id")
-    if sid not in POST_TOKEN_READERS | {"post_agent_scripts", "post_agent_token"}:
+    if sid not in PINNED | {"post_agent_token"}:
         continue
     env = s.get("env") or {}
     for key in BLANKED if sid != "post_agent_token" else BLANKED[1:]:
@@ -272,11 +277,61 @@ for s in impl_steps:
     if not str(s.get("shell") or "").startswith("/bin/bash -p "):
         problems.append(f"implement: '{s.get('name')}' must run under the pinned shell "
                         "'/bin/bash -p' (#1026)")
-    if sid in POST_TOKEN_READERS and "PIPELINE_TRUSTED_DIR/scripts/" not in str(s.get("run")):
+    if sid in RESTORED_RUNNERS and "PIPELINE_TRUSTED_DIR/scripts/" not in str(s.get("run")):
         problems.append(f"implement: '{s.get('name')}' must run the restored scripts (#1026)")
 push_step = impl_steps[at("push_commits")] if at("push_commits") is not None else {}
 if push_step and push_step.get("continue-on-error") is not True:
     problems.append("implement: push_commits must be continue-on-error — it must never fail the job (#1026)")
+
+# #743: HEAD leaves the default branch before the prompt is built and before any
+# agent step, but after ensure-toolchain.sh, which installs the jq and gh the PR
+# lookup needs. After the agent, the default-branch check fails the job, and its
+# failed result replaces the agent's own evidence: implement_gate judges that
+# output, never the job's conclusion.
+def running(script): return next((i for i, s in enumerate(impl_steps) if script in (s.get("run") or "")), None)
+branch_at, prompt_at = running("scripts/prepare-agent-branch.sh"), running("scripts/build-agent-prompt.sh")
+if branch_at is None or impl_steps[branch_at].get("id") != "agent_branch":
+    problems.append("implement: no agent_branch step runs prepare-agent-branch.sh (#743)")
+else:
+    if prompt_at is None or branch_at > prompt_at or branch_at > first_agent_at:
+        problems.append("implement: agent_branch must run before the prompt and every agent step (#743)")
+    if toolchain_at is None or branch_at < toolchain_at:
+        problems.append("implement: agent_branch must run after ensure-toolchain.sh (#743)")
+    if impl_steps[branch_at].get("continue-on-error"):
+        problems.append("implement: agent_branch must be fatal, or the agent starts on the default branch (#743)")
+    if str(impl_steps[branch_at].get("if", "")).strip() != "${{ !inputs.stub-claude }}":
+        problems.append("implement: agent_branch must run for every real agent run (#743)")
+if prompt_at is not None:
+    env = impl_steps[prompt_at].get("env") or {}
+    for key, value in {"AGENT_BRANCH": "${{ steps.agent_branch.outputs.branch }}",
+                       "AGENT_PR_NUMBER": "${{ steps.agent_branch.outputs.pr-number }}",
+                       "DEFAULT_BRANCH": "${{ github.event.repository.default_branch }}"}.items():
+        if env.get(key) != value:
+            problems.append(f"implement: the prompt step's {key} is {env.get(key)!r}, want {value!r} (#743)")
+GUARDS = ("default_branch_guard", "default_branch_guard_fallback", "default_branch_guard_tampered")
+for sid in GUARDS:
+    i = at(sid)
+    if i is None:
+        problems.append(f"implement: no {sid} step (#743)")
+        continue
+    s = impl_steps[i]
+    if i < last_agent_at or i > at("verify_pr"):
+        problems.append(f"implement: {sid} must run after the last agent step and before verify_pr (#743)")
+    if "always()" not in str(s.get("if")):
+        problems.append(f"implement: {sid} must run under always() (#743)")
+    if s.get("continue-on-error"):
+        problems.append(f"implement: {sid} must be able to fail the job (#743)")
+    if sid != "default_branch_guard_tampered" and (s.get("env") or {}).get("DEFAULT_SHA_BEFORE") != "${{ steps.agent_branch.outputs.default-sha }}":
+        problems.append(f"implement: {sid} must compare with agent_branch's default-sha (#743)")
+want = ("${{ steps.default_branch_guard.outputs.result-json || "
+        "steps.default_branch_guard_fallback.outputs.result-json || "
+        "steps.default_branch_guard_tampered.outputs.result-json || "
+        "steps.export_result.outputs.result-json }}")
+if (impl_job.get("outputs") or {}).get("result-json") != want:
+    problems.append("implement: the result-json output must prefer the default-branch check's failed result (#743)")
+hook_at = at("remove_pre_push_hook")
+if hook_at is None or hook_at < last_agent_at or "always()" not in str(impl_steps[hook_at].get("if")):
+    problems.append("implement: remove_pre_push_hook must run after the agent under always() (#743)")
 print("\n".join(problems))
 PY
 }
@@ -436,6 +491,36 @@ mutate_push_fatal() { yaml_edit "$1" 'del step("push_commits")["continue-on-erro
 mutate_fallback_on_tamper() {
   yaml_edit "$1" 'step("verify_pr_fallback")["if"] = step("verify_pr_fallback")["if"].replace(" && steps.post_agent_scripts.outputs.mode != \"tampered\"", "").replace(" && steps.post_agent_scripts.outputs.mode != '"'"'tampered'"'"'", "")'
 }
+# #743
+mutate_drop_agent_branch() { yaml_edit "$1" 'steps.remove(step("agent_branch"))'; }
+mutate_agent_branch_after_prompt() { move_after "$1" agent_branch issue; }
+mutate_agent_branch_before_toolchain() {
+  yaml_edit "$1" 'm = step("agent_branch"); steps.remove(m); steps.insert(0, m)'
+}
+mutate_agent_branch_soft() { yaml_edit "$1" 'step("agent_branch")["continue-on-error"] = True'; }
+mutate_prompt_without_branch() { yaml_edit "$1" 'del step("issue")["env"]["AGENT_BRANCH"]'; }
+mutate_drop_guard() { yaml_edit "$1" 'steps.remove(step("default_branch_guard"))'; }
+mutate_drop_tamper_guard() { yaml_edit "$1" 'steps.remove(step("default_branch_guard_tampered"))'; }
+mutate_guard_soft() { yaml_edit "$1" 'step("default_branch_guard")["continue-on-error"] = True'; }
+mutate_guard_after_verify() { move_after "$1" default_branch_guard verify_pr; }
+mutate_guard_not_always() {
+  yaml_edit "$1" 'step("default_branch_guard")["if"] = step("default_branch_guard")["if"].replace("always() && ", "")'
+}
+mutate_guard_runs_checkout_script() {
+  yaml_edit "$1" 'step("default_branch_guard")["run"] = "bash .claude-pipeline/scripts/check-default-branch-untouched.sh"'
+}
+mutate_guard_default_shell() { yaml_edit "$1" 'del step("default_branch_guard")["shell"]'; }
+mutate_guard_keeps_bash_env() { yaml_edit "$1" 'del step("default_branch_guard")["env"]["BASH_ENV"]'; }
+mutate_guard_reads_fresh_token() {
+  yaml_edit "$1" 'step("default_branch_guard")["env"]["GH_TOKEN"] = "${{ steps.post_agent_token.outputs.token }}"'
+}
+mutate_guard_fallback_on_tamper() {
+  yaml_edit "$1" 'step("default_branch_guard_fallback")["if"] = "${{ always() }}"'
+}
+mutate_result_keeps_agent_evidence() {
+  yaml_edit "$1" 'wf["jobs"]["implement"]["outputs"]["result-json"] = "${{ steps.export_result.outputs.result-json }}"'
+}
+mutate_hook_stays() { yaml_edit "$1" 'steps.remove(step("remove_pre_push_hook"))'; }
 mutate_mint_ungated() {
   yaml_edit "$1" 'step("post_agent_token")["if"] = step("post_agent_token")["if"].replace("steps.post_agent_scripts.outputs.mode == '"'"'trusted'"'"'", "true")'
 }
@@ -470,6 +555,23 @@ POST_MINT_MUTATORS=(
   "mutate_push_fatal|push_commits must be continue-on-error"
   "mutate_fallback_on_tamper|'Verify or recover PR (pre-#1026 fallback)' runs the checkout's .claude-pipeline/scripts after the restore"
   "mutate_mint_ungated|'Mint a fresh App token for the post-agent steps' must be gated on post_agent_scripts mode == 'trusted'"
+  "mutate_drop_agent_branch|no agent_branch step"
+  "mutate_agent_branch_after_prompt|agent_branch must run before the prompt"
+  "mutate_agent_branch_before_toolchain|agent_branch must run after ensure-toolchain.sh"
+  "mutate_agent_branch_soft|agent_branch must be fatal"
+  "mutate_prompt_without_branch|the prompt step's AGENT_BRANCH is None"
+  "mutate_drop_guard|no default_branch_guard step"
+  "mutate_drop_tamper_guard|no default_branch_guard_tampered step"
+  "mutate_guard_soft|default_branch_guard must be able to fail the job"
+  "mutate_guard_after_verify|default_branch_guard must run after the last agent step and before verify_pr"
+  "mutate_guard_not_always|default_branch_guard must run under always()"
+  "mutate_guard_runs_checkout_script|'Fail if this run moved the default branch' runs the checkout's .claude-pipeline/scripts"
+  "mutate_guard_default_shell|'Fail if this run moved the default branch' must run under the pinned shell"
+  "mutate_guard_keeps_bash_env|'Fail if this run moved the default branch' must blank BASH_ENV"
+  "mutate_guard_reads_fresh_token|'Fail if this run moved the default branch' mentions post_agent_token"
+  "mutate_guard_fallback_on_tamper|'Fail if this run moved the default branch (pre-#1026 fallback)' runs the checkout's .claude-pipeline/scripts"
+  "mutate_result_keeps_agent_evidence|the result-json output must prefer"
+  "mutate_hook_stays|remove_pre_push_hook must run after the agent"
 )
 for entry in "${POST_MINT_MUTATORS[@]}"; do
   mutator="${entry%%|*}"; want="${entry#*|}"
