@@ -760,7 +760,7 @@ extra file reads to orient itself. Replace the issue body with:
 1. The original description with any previous enrichment stripped — `kept-body.md`
    below (keep it — context for humans). When this is a bug issue and the
    investigation traced the defect to a merged PR, append
-   `<!-- caused-by: owner/repo#N -->` to the end of `kept-body.md`, above where
+   `<!-- caused-by: owner/repo#N -->` on its own line to the end of `kept-body.md`, above where
    `## Acceptance Criteria` goes, so a re-run keeps it instead of stripping it —
    it is not one of the enrich-owned headings the strip cuts. Don't add a
    second line for the same cause: if `kept-body.md` already carries this

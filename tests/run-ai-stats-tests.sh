@@ -442,14 +442,15 @@ jq -n '
     rec(2; "ai-review-ai-merge";    "2026-11-01T12:10:00Z"; ["2026-11-02T00:00:00Z"]),
     rec(3; "ai-review-ai-merge";    "2026-11-25T10:10:00Z"; ["2026-11-26T00:00:00Z"]),
     rec(4; "ai-review-human-merge"; "2026-11-04T10:10:00Z"; []),
-    rec(5; "ai-review-human-merge"; null;                   []) ]' > "$DORA_FILE"
+    rec(5; "ai-review-human-merge"; null;                   []),
+    (rec(6; "ai-review-human-merge"; "2026-11-04T10:10:00Z"; []) | del(.failure_refs)) ]' > "$DORA_FILE"
 DORA_REPORT="$(AI_STATS_NOW=2026-12-01T00:00:00Z bash "$SCRIPT" --from "$DORA_FILE")"
 rm -f "$DORA_FILE"
 
-assert_contains "$DORA_REPORT" "| Dispatch → PR opened | 10m | 10m | 4 | 1 |" "lead time: first segment, one unknown"
-assert_contains "$DORA_REPORT" "| PR opened → merged | 2h | 24d | 4 | 1 |"     "lead time: second segment"
+assert_contains "$DORA_REPORT" "| Dispatch → PR opened | 10m | 10m | 5 | 1 |" "lead time: first segment, one unknown"
+assert_contains "$DORA_REPORT" "| PR opened → merged | 3d | 24d | 5 | 1 |"     "lead time: second segment"
 assert_contains "$DORA_REPORT" "| ai-merge | 1 | 2 | 50% | 1 (1) | 0 |"        "failure rate counts closed windows only"
-assert_contains "$DORA_REPORT" "| human-merge | 0 | 1 | 0% | 0 (0) | 1 |"      "unknown stays out of the rate"
+assert_contains "$DORA_REPORT" "| human-merge | 0 | 1 | 0% | 0 (0) | 2 |"      "unknown stays out of the rate"
 assert_contains "$DORA_REPORT" "Unmarked bug issues: not recorded in this dump" "--from has no bug count"
 
 assert_contains "$REPORT" "| Dispatch → PR opened | - | - | 0 | 5 |" "an old dump renders with unknown lead times"
@@ -472,6 +473,16 @@ BIG_REPORT="$(gh() { cat "$BIG_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z ma
 rm -f "$BIG_FIXTURE"
 assert_contains "$BIG_REPORT" "**Issues:** 1200" "collection survives more data than one argument can hold"
 assert_contains "$BIG_REPORT" "Unmarked bug issues: 1998 of 2000" "the bug list survives it too"
+
+# gh prints the pages it already has before a later page fails.
+PARTIAL_ERR="$(mktemp)"
+# shellcheck disable=SC2317,SC2329  # gh is a mock, called inside main
+PARTIAL_REPORT="$(gh() { cat "$FAIL_FIXTURE"; printf '{"data":{"repository":null}}\n{"data":'; return 1; }
+  AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha 2>"$PARTIAL_ERR")" || true
+assert_contains "$PARTIAL_REPORT" "**Issues:** 3" "a failure on a later page keeps the pages already read"
+assert_contains "$PARTIAL_REPORT" "Unmarked bug issues: 3 of 5" "and keeps their bug issues"
+assert_contains "$(cat "$PARTIAL_ERR")" "acme/alpha" "and warns that the repo is incomplete"
+rm -f "$PARTIAL_ERR"
 
 EMPTY_FILE="$(mktemp)"; echo '[]' > "$EMPTY_FILE"
 assert_contains "$(bash "$SCRIPT" --from "$EMPTY_FILE")" "| PR opened → merged | - | - | 0 | 0 |" "no records, no division error"

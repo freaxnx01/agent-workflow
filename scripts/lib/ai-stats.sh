@@ -328,7 +328,10 @@ collect() {
   local repo owner name pages records_all='' bugs_all=''
   for repo in "${REPOS[@]}"; do
     owner="${repo%%/*}"; name="${repo#*/}"
-    pages="$(gh api graphql --paginate -f query="$(issue_query "$owner" "$name")" 2>/dev/null)" || continue
+    pages="$(gh api graphql --paginate -f query="$(issue_query "$owner" "$name")" 2>/dev/null)" \
+      || printf 'ai-stats: could not read all of %s, its numbers are incomplete\n' "$repo" >&2
+    # Keep the pages that did arrive; drop an error page or a cut-off last one.
+    pages="$(jq -c 'select(.data.repository.issues.nodes != null)' <<< "$pages" 2>/dev/null)" || true
     [[ -n "$pages" ]] || continue
     records_all+="$(jq -rs --arg repo "$repo" "$(shape_program)" <<< "$pages" | jq -s '.')"$'\n'
     bugs_all+="$(jq -rs --arg repo "$repo" "$(bugs_program)" <<< "$pages" | jq -s '.')"$'\n'
@@ -505,8 +508,9 @@ render_report() {
       $keys[] as $k
       | ($set | map(select(.lane == $k))) as $g
       | if ($g | length) == 0 then empty else
-          ($g | map(select(.failure_window == "closed"))) as $closed
-          | ($g | map(select(.failure_window == "open")))  as $openw
+          ($g | map(select(.failure != "unknown"))) as $known
+          | ($known | map(select(.failure_window == "closed"))) as $closed
+          | ($known | map(select(.failure_window == "open")))   as $openw
           | ($closed | map(select(.failure == "failed")) | length) as $failed
           | ($openw  | map(select(.failure == "failed")) | length) as $failed_open
           | ($g | map(select(.failure == "unknown")) | length) as $unk

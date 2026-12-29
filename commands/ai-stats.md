@@ -132,6 +132,11 @@ internal and may change shape.
 "instant". A `--from` dump taken before #1099, a PR missing a timestamp, or an issue
 that never shipped all read `null`.
 
+**Read lead time and failure rate live, not from an old dump.** A dump does not know
+about bugs filed after it was taken, so an aged one shows a closed window with too few
+failures. A dump taken with `--since` has lost the earlier dispatches, so reading it
+back with `--from` can shorten dispatch → PR.
+
 **Writer contract.** Any dispatcher that wants its dispatches attributed posts, as its
 own comment, immediately before it applies `ai-implement`:
 
@@ -175,7 +180,7 @@ caused by:
 <!-- caused-by: owner/repo#N -->
 ```
 
-`/new` and `/enrich` write it when the cause is established — never guessed. `N` may
+`/new`, `/enrich` and `/enrich-phased` write it when the cause is established — never guessed. `N` may
 name either the causing PR or the issue it closed; a cause in another repo still
 resolves, but only when that repo is also in scope (pass `--all` to cover every repo a
 cause might live in, not just the one you're asking about).
