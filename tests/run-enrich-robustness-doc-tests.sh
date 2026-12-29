@@ -6,7 +6,8 @@
 #   D2  comments are read as JSON, never in flaky text mode;
 #   D3  label edits run under with_backoff and are read back;
 #   D1  Step 5 always goes through a PR on docs/enrich-<n>;
-#   D5  a cut-off run resumes from its pushed draft branch;
+#   D5  a cut-off run resumes from its pushed draft branch, a finished one does
+#       not, and the user's checkout is left as it was;
 #   D4  ad-hoc files go in a per-issue scratchpad subfolder;
 #   D6  a refused compound snippet may be split once.
 #
@@ -141,6 +142,101 @@ assert_lacks "Step 2.6 does not search the log for the issue number" "$s26" '--g
 assert_has "Step 3 checkpoints the spec" "$(step 3)" "$checkpoint"
 assert_has "Step 4 checkpoints the plan" "$(step 4)" "$checkpoint"
 assert_has "quick-mode specs carry their assumptions" "$(step 3)" '## Assumptions'
+
+# A merged PR alone does not mean "cut off": a completed run leaves one too, and
+# re-enriching an amended issue must not reuse its plan. Step 6 always edits the
+# body after the merge, so an unedited body is what proves the run never finished.
+section "only a cut-off run resumes from a merged PR (D5)"
+
+# shellcheck disable=SC2016  # literal doc text
+assert_has "Step 2.6 reads the merge time and the merged head" "$s26" '--json number,state,mergedAt,headRefOid'
+assert_has "Step 2.6 reads when the body was last edited" "$s26" 'lastEditedAt // "never"'
+# shellcheck disable=SC2016  # literal doc text
+assert_has "an edited body means the run finished or was amended" "$s26" 'later than `mergedAt`'
+# shellcheck disable=SC2016  # literal doc text
+assert_has "a merged PR's leftover branch is not a draft" "$s26" 'equals the `headRefOid`'
+assert_has "no usable signal does not count as cut off" "$s26" 'No output'
+
+# fence_with — every bash fence of <text> that contains <fixed-string>, without the ``` lines.
+fence_with() { # <text> <fixed-string>
+  awk -v want="$2" '
+    /^```bash$/ { f = 1; buf = ""; next }
+    f && /^```$/ { f = 0; if (index(buf, want)) printf "%s", buf; next }
+    f { buf = buf $0 "\n" }
+  ' <<< "$1"
+}
+
+section "Step 2.6's git commands work in a real clone (D5)"
+
+SANDBOX="$(mktemp -d)"
+trap 'rm -rf "$SANDBOX"' EXIT
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+
+git init -q --bare -b main "$SANDBOX/remote.git"
+git clone -q "$SANDBOX/remote.git" "$SANDBOX/user" 2>/dev/null
+user() { git -C "$SANDBOX/user" "$@"; }
+# run_doc <snippet> — run doc commands in the user's clone, for issue 7.
+run_doc() { (cd "$SANDBOX/user" && ISSUE=7 bash -c "$1"); }
+
+printf 'one\n' > "$SANDBOX/user/code.txt"
+user add code.txt; user commit -qm init; user push -q origin HEAD:main
+
+# A previous run's PR: pushed, landed on main, branch deleted on the server only,
+# so this clone keeps a stale origin/docs/enrich-7 and an older local main.
+user switch -qc docs/enrich-7
+mkdir -p "$SANDBOX/user/docs"; printf 'plan\n' > "$SANDBOX/user/docs/plan.md"
+user add docs/plan.md; user commit -qm plan
+user push -q -u origin HEAD:docs/enrich-7; user push -q origin HEAD:main
+git -C "$SANDBOX/remote.git" update-ref -d refs/heads/docs/enrich-7
+user switch -q main
+
+pre="$(fence_with "$s26" 'git status --porcelain')"
+printf 'note\n' > "$SANDBOX/user/untracked.txt"
+if [[ -n "$pre" && "$(run_doc "$pre")" == main ]]; then
+  pass "a clean tree prints only the starting branch; untracked files do not count"
+else
+  fail "a clean tree prints only the starting branch; untracked files do not count"
+fi
+printf 'two\n' > "$SANDBOX/user/code.txt"
+if [[ -n "$pre" && "$(run_doc "$pre")" == *'M code.txt'* ]]; then
+  pass "uncommitted tracked work is reported"
+else
+  fail "uncommitted tracked work is reported"
+fi
+user restore code.txt
+user switch -q --detach main
+if [[ -n "$pre" && "$(run_doc "$pre")" == "$(user rev-parse HEAD)" ]]; then
+  pass "a detached start prints its commit"
+else
+  fail "a detached start prints its commit"
+fi
+user switch -q main
+
+fetch="$(grep -E '^git fetch ' <<< "$(fence_with "$s26" 'git ls-remote')" || true)"
+# shellcheck disable=SC2016  # literal doc text
+fresh='git switch -C docs/enrich-$ISSUE origin/main'
+assert_has "Step 2.6 bases the run on origin/main" "$s26" "$fresh"
+run_doc "$fetch" >/dev/null 2>&1; run_doc "$fresh" >/dev/null 2>&1
+if [[ -f "$SANDBOX/user/docs/plan.md" ]]; then
+  pass "after the switch the merged plan is in the working tree"
+else
+  fail "after the switch the merged plan is in the working tree"
+fi
+user commit -q --allow-empty -m "new spec"
+if run_doc "$checkpoint" >/dev/null 2>&1; then
+  pass "a re-enrichment can push after the old branch was deleted"
+else
+  fail "a re-enrichment can push after the old branch was deleted" "stale origin/docs/enrich-7: fetch must prune"
+fi
+
+section "the user's checkout is handed back"
+
+s7="$(step 7)"
+assert_has "a dirty tree stops the run before the switch" "$s26" 'uncommitted changes'
+assert_has "Step 2.6 returns to the start on every exit" "$s26" 'However the run ends'
+assert_has "Step 7 returns to the starting branch" "$s7" 'git switch <start>'
+assert_lacks "the cleanup is not an item to print" "$s7" '- Delete `<scratchpad>'
 
 # --- D4 / D6: scratchpad and compound snippets -------------------------------
 

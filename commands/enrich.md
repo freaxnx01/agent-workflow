@@ -403,26 +403,64 @@ resets its checkout before every run (`checkout -B`, `reset --hard`, `clean -qfd
 `scripts/lib/autopilot-clone.sh`), so local files never survive. Steps 3 and 4 push
 the branch `docs/enrich-$ISSUE` after each commit for this reason.
 
+This step switches branches, and an interactive run does that in the user's own
+checkout. Look before switching:
+
 ```bash
-git fetch origin
-git ls-remote --heads origin docs/enrich-$ISSUE
-gh pr list --head docs/enrich-$ISSUE --state all --json number,state
+git status --porcelain --untracked-files=no
+git symbolic-ref --short -q HEAD || git rev-parse HEAD
 ```
 
-- **A merged PR:** the spec and plan are already on `main`. Name them with
-  `gh pr diff <number> --name-only`, taking `<number>` from the `gh pr list` above.
-  Do not search the log for the issue number: Step 5 merges with `--rebase`, which
-  replays the branch's own checkpoint messages onto `main` unchanged and appends no
-  `(#N)`, and nothing requires those messages to cite the issue. Then go to Step 5.5.
-- **The branch exists**, with or without an open PR:
+If the first command prints anything, the checkout has uncommitted changes. Do not
+switch: name the files, release the lock (see *Releasing early*) and stop. Headless:
+follow [Never wait](#never-wait). The second command prints the starting branch, or
+the commit if `HEAD` is detached. Note it as `<start>`. However the run ends from
+here on, early stops included, return to it as in Step 7.
+
+Then look for earlier work. `--prune` matters: a leftover `origin/docs/enrich-$ISSUE`
+from a merged and deleted branch makes Step 3's `--force-with-lease` push fail with
+"stale info".
+
+```bash
+git fetch --prune origin
+git ls-remote --heads origin docs/enrich-$ISSUE
+gh pr list --head docs/enrich-$ISSUE --state all --json number,state,mergedAt,headRefOid
+gh api graphql -F owner='{owner}' -F repo='{repo}' -F number=$ISSUE \
+  -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){lastEditedAt}}}' \
+  --jq '.data.repository.issue.lastEditedAt // "never"'
+```
+
+Of several merged PRs, use the one with the latest `mergedAt`. A merged PR alone does
+not mean the run was cut off, because a completed run leaves one too. The body edit
+time tells them apart: Step 6 always edits the body after the merge. The labels do not:
+re-enriching puts `needs-enrichment` back, and Step 2.5 has just set
+`enrichment-ongoing`.
+
+Take the first case that applies:
+
+- **The branch exists**, with or without an open PR, and its commit is not the merged
+  PR's `headRefOid`:
   `git switch -C docs/enrich-$ISSUE origin/docs/enrich-$ISSUE`. Then list its drafts
   with `git diff --name-only origin/main...HEAD -- docs`.
   - **Spec and plan:** go to Step 5.
   - **Spec only:** go to Step 4.
   In quick mode, take the Assumptions and Consequences from the spec's own sections.
   Do not re-derive them.
-- **Nothing:** `git switch -C docs/enrich-$ISSUE origin/main`, then continue with
-  Step 3.
+  A branch whose commit equals the `headRefOid` is a leftover of that PR, not a draft.
+- **A merged PR, and the run was cut off before Step 6:** the body's last edit is
+  `never` or earlier than `mergedAt`, and no comment since the merge (lock comments
+  aside) changes what the issue asks for. The spec and plan are already on `main`.
+  Run `git switch -C docs/enrich-$ISSUE origin/main` so that Steps 5.5 and 5.6 find
+  the plan file. Name the files with
+  `gh pr diff <number> --name-only`, taking `<number>` from the `gh pr list` above.
+  Do not search the log for the issue number: Step 5 merges with `--rebase`, which
+  replays the branch's own checkpoint messages onto `main` unchanged and appends no
+  `(#N)`, and nothing requires those messages to cite the issue. Then go to Step 5.5.
+- **Anything else:** `git switch -C docs/enrich-$ISSUE origin/main`, then continue with
+  Step 3. That covers a first run with no draft, and a merged PR whose issue body was
+  edited later than `mergedAt`: that run finished or the issue was amended since, so
+  its plan must not be reused. No output from the edit-time query is an error, not
+  `never`: repeat it once, and if it stays empty, plan afresh here.
 
 The branch name already namespaces the draft by issue, so a `docs/enrich-$ISSUE`
 branch is this issue's draft by definition. Do not add a second ownership check on
@@ -907,8 +945,14 @@ Print:
   "Issue is split — run `/enrich` on each part."
 - After a headless `size:l` escalation: in place of the line below: "Issue is
   enriched but `size:l` — escalated to `needs-human`."
-- Delete `<scratchpad>/enrich-$ISSUE/` if this run created it.
 - "Issue is ready — run `/gh:implement $ISSUE` to trigger the agent-workflow."
+
+Before printing, clean up. Do not print these steps:
+
+- Return to the `<start>` noted in Step 2.6: `git switch <start>`, or
+  `git switch --detach <start>` if it was a commit. If `<start>` was
+  `docs/enrich-$ISSUE` itself and the merge deleted it, stay where you are.
+- Remove `<scratchpad>/enrich-$ISSUE/` if this run created it.
 
 ---
 
