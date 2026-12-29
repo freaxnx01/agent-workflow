@@ -422,7 +422,7 @@ for f in agent-yml-no-app agent-yml-app-id-only agent-yml-app-commented; do
 done
 
 # refused: allowlist
-for f in agent-yml-no-allowlist agent-yml-allowlist-default; do
+for f in agent-yml-no-allowlist agent-yml-allowlist-default agent-yml-allowlist-default-block; do
   write_map "$FIX/$f.yml" "$FIX/runs-one.json" "$TMPDIR_T/$f.map"
   rc=0
   reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/$f.map" repo_eligible o/r ci.yml)" || rc=$?

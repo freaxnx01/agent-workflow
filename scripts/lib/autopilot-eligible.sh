@@ -23,12 +23,14 @@
 #      the PR is authored by github-actions[bot], and its required checks sit at
 #      `action_required`, making gate 5 unreachable unattended (#508).
 #
-# (The allowlist is the third condition, enforced by the driver before this is
-# called — an outer gate that cannot be flipped from inside a consumer repo.
-# The allowlist is also where <gate> comes from: see
-# scripts/lib/autopilot-config.sh. It cannot live in the consumer's agent.yml
-# — the reusable workflow does not declare that input, and workflow_call
-# hard-fails on an undeclared one.)
+# Note: The agent.yml checks (conditions 1 and 3) are gate 1. Condition 2 and
+# the driver-enforced repo allowlist (from autopilot.conf) are gates 2 and 4.
+# This script checks conditions 1–3; the driver enforces the allowlist in
+# scripts/autopilot.sh (condition 4, an outer gate that cannot be flipped from
+# inside a consumer repo). The gate is named by the operator in autopilot.conf
+# via the allowlist — see scripts/lib/autopilot-config.sh. The gate input
+# cannot live in the consumer's agent.yml: the reusable workflow does not
+# declare that input, and workflow_call hard-fails on an undeclared one.
 #
 # Condition 2 is #263: no auto-merge on a gate that has never run. The gate is
 # named by the operator rather than this script guessing which workflow is
@@ -78,9 +80,9 @@ agent_yml_forwards_app_secrets() {
   fi
   local has_id has_key
   # shellcheck disable=SC2016  # $ is literal in the grep pattern
-  has_id="$(grep -c '^[[:space:]]*PIPELINE_APP_ID:[[:space:]]*\${{' <<< "$yaml" || true)"
+  has_id="$(grep -c '^[[:space:]]*PIPELINE_APP_ID:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
   # shellcheck disable=SC2016  # $ is literal in the grep pattern
-  has_key="$(grep -c '^[[:space:]]*PIPELINE_APP_PRIVATE_KEY:[[:space:]]*\${{' <<< "$yaml" || true)"
+  has_key="$(grep -c '^[[:space:]]*PIPELINE_APP_PRIVATE_KEY:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
   if (( has_id > 0 && has_key > 0 )); then
     return 0
   fi
@@ -98,26 +100,33 @@ agent_yml_allowlists_app_bot() {
 
   while IFS= read -r line; do
     if [[ "$line" =~ ^[[:space:]]*pipeline-author-allowlist: ]]; then
-      key_indent="${#line}" # rough estimate of indentation
       key_indent=$(echo "$line" | sed -n 's/^\( *\).*/\1/p' | wc -c)
       key_indent=$((key_indent - 1))
 
       # Check if there's an inline value
       local value="${line#*pipeline-author-allowlist:}"
-      value="${value//[[:space:]]/}"
+
+      # Remove leading/trailing whitespace
+      value="${value#"${value%%[![:space:]]*}"}"  # Remove leading whitespace
+      value="${value%"${value##*[![:space:]]}"}"  # Remove trailing whitespace
 
       # If value is empty, | or >, it's a block scalar
       if [[ -z "$value" ]] || [[ "$value" =~ ^[\|\>] ]]; then
         in_block=1
       else
-        # Inline value: strip quotes and check
+        # Inline value: strip quotes and check each entry
         value="${value//\'/}"
         value="${value//\"/}"
         value="${value%%#*}"  # Remove comments
+        value="${value%"${value##*[![:space:]]}"}"  # Remove trailing whitespace
 
-        if [[ -n "$value" ]] && [[ "$value" != "github-actions[bot]" ]] && [[ "$value" != "app/github-actions" ]]; then
-          return 0
-        fi
+        # Split on whitespace and check each entry
+        local entry
+        while read -r entry; do
+          if [[ -n "$entry" ]] && [[ "$entry" != "github-actions[bot]" ]] && [[ "$entry" != "app/github-actions" ]]; then
+            return 0
+          fi
+        done <<< "$(echo "$value" | tr -s '[:space:]' '\n')"
         return 1
       fi
     elif (( in_block )); then
