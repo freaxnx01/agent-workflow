@@ -199,6 +199,7 @@ The scrubbed environment drops the mock's variables, so this `gh` stub has its p
 section "the PR baseline survives the scrubbed environment (#1102)"
 fresh_case baseline
 mkdir -p "$T/basebin"
+# shellcheck disable=SC2016  # expands in the stub, not here
 printf '#!/bin/sh\n[ "$1 $2" = "pr list" ] && cat "%s"\nexit 0\n' "$T/old-prs.json" > "$T/basebin/gh"
 printf '#!/bin/sh\nexit 0\n' > "$T/basebin/sleep"
 chmod +x "$T/basebin/gh" "$T/basebin/sleep"
