@@ -18,7 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `ai/issue-<N>-<run-id>` branch, a pre-push hook refuses the default branch, and
   a run that moved it anyway fails instead of reporting success. A pull request
   someone else merges during the run does not count, even when the agent fetched
-  it (#743).
+  it. An open PR's branch is not continued when it comes from a fork, tracks
+  `.claude-pipeline` or changes agent startup configuration; the run then starts
+  on a fresh branch, with a warning. A run that tampers with the post-agent
+  snapshot now fails, because its pushes cannot be checked (#743).
 - **implement-azdo:** a work item with an inline `## Implementation Plan` is sized
   from that plan, even when its description mentions another plan file (#1056).
 - **self-fix:** a self-fix no longer reverts planned work to satisfy a review
