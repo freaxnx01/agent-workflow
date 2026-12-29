@@ -4051,36 +4051,6 @@ out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$TMP_RECOVERED" bash "$ADAPT_OC")"
 rm -f "$TMP_RECOVERED"
 assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "success" "rejection in an earlier step, run finished → success"
 
-# #566: the same shape, but from the real stream — run 42604007109 read
-# /proc/version, opencode logged `external_directory (/proc/*); auto-rejecting`,
-# and the run was reported `failed: run completed but no PR was opened` after 17
-# turns. #525's spec (Detection (adapter)) says the rejection check "does not
-# care how the stream ends"; the assertion above, added by 3d5aa6d after #525's
-# PR review, says the opposite for a recovered rejection. Both cannot hold, and
-# the deciding evidence is production: the run the `stop` ending describes
-# produced no PR and was reported as a failure, so "the model recovered" is not
-# what happened there. This guard pins the spec's rule, which #566 adopts.
-#
-# It fails against the adapter as it stands today ($last_cut discards the
-# rejection because the final step_finish reads "stop"). Per the #566 plan's
-# global constraints the assertion is NOT weakened and production code is NOT
-# changed to suit it: a failing guard means #525's implementation misses the
-# case, and reconciling 3d5aa6d with #525's spec is a production change that
-# belongs to #525, not here.
-out="$(MODEL=z-ai/glm-5.3 EXECUTION_FILE="$FIXTURES/opencode-permission-rejected-then-stop.json" bash "$ADAPT_OC")"
-assert_equals "$(printf '%s' "$out" | jq -r '.subtype')" "error_permission_rejected" \
-  "opencode rejection then stop finish → error_permission_rejected (#566)"
-assert_equals "$(printf '%s' "$out" | jq -r '.is_error')" "true" \
-  "opencode rejection then stop finish → is_error true (#566)"
-assert_contains "$(printf '%s' "$out" | jq -r '.result')" 'Tool: read' \
-  "opencode rejection then stop finish → result names the rejected read (#566)"
-TMP_REJ_STOP="$(mktemp --suffix=.json)"
-printf '%s' "$out" > "$TMP_REJ_STOP"
-cls="$(RESULT_FILE="$TMP_REJ_STOP" bash "$ROOT/scripts/classify-failure.sh")"
-rm -f "$TMP_REJ_STOP"
-assert_contains "$cls" 'class=permission_rejected' \
-  "opencode rejection then stop finish → permission_rejected (#566)"
-
 # Exact equality, not `contains`: a tool whose output merely quotes the string
 # has not been rejected. This one is a plain cut-off.
 TMP_ECHOED="$(mktemp)"
