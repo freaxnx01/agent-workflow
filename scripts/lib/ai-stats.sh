@@ -48,6 +48,16 @@
 # relabelled issue push the closer off the page and silently reintroduce the
 # undercount.
 #
+# Two more raw inputs feed lead time and the change failure rate (#1099):
+#
+#   prs           the same PRs as shipped_prs, carrying created_at/merged_at
+#   failure_refs  bug issues whose `<!-- caused-by: owner/repo#N -->` marker
+#                 names this record's own issue or one of its prs
+#
+# failure_refs is attached by a second pass (attach_program), after every
+# repo's bug issues (bugs_program) have been collected: a cause naming a PR in
+# a DIFFERENT repo still has to resolve, so it cannot be computed per-repo.
+#
 # Usage:
 #   ai-stats.sh                      # current repo (from git remote)
 #   ai-stats.sh --repo owner/name    # a named repo (repeatable)
@@ -176,11 +186,12 @@ query(\$endCursor:String){
   repository(owner:"$1",name:"$2"){
     issues(first:25, after:\$endCursor){
       pageInfo{hasNextPage endCursor}
-      nodes{ number title state body
+      nodes{ number title state body createdAt
+        labels(first:20){nodes{name}}
         timelineItems(first:100, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
         unlabeledEvents: timelineItems(first:100, itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt label{name}}}}
-        closedEvents: timelineItems(last:10, itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged}}}}}
-        closedByPullRequestsReferences(first:10, includeClosedPrs:true){nodes{number merged}}
+        closedEvents: timelineItems(last:10, itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged createdAt mergedAt repository{nameWithOwner}}}}}}
+        closedByPullRequestsReferences(first:10, includeClosedPrs:true){nodes{number merged createdAt mergedAt repository{nameWithOwner}}}
         comments(last:100){nodes{createdAt body}}
       }
     }
@@ -209,6 +220,19 @@ shape_program() {
                  + [ $i.closedByPullRequestsReferences.nodes[]
                      | select(.merged) | .number ]
                  | unique ),
+    # Same PRs as shipped_prs, carrying the timestamps lead time is derived
+    # from (#1099). A PR missing its own repo (an older page shape) falls back
+    # to the repo being scanned, never left blank.
+    prs: ( [ $i.closedEvents.nodes[]
+             | .closer
+             | select(. != null and .__typename == "PullRequest" and .merged)
+             | {repo: (.repository.nameWithOwner // $repo), number,
+                created_at: .createdAt, merged_at: .mergedAt} ]
+         + [ $i.closedByPullRequestsReferences.nodes[]
+             | select(.merged)
+             | {repo: (.repository.nameWithOwner // $repo), number,
+                created_at: .createdAt, merged_at: .mergedAt} ]
+         | unique_by([.repo, .number]) ),
     runs: [ $i.comments.nodes[]
             | select(.body | startswith("## ai-implement run"))
             | { at: .createdAt,
@@ -245,13 +269,72 @@ shape_program() {
 EOF
 }
 
+# One {repo, issue, at, causes} per bug issue in a repo's pages, dispatched or
+# not: a bug is counted toward the change failure rate whether or not it was
+# ever itself dispatched. A bug issue is a fix(...)!: title, the `bug` label,
+# or a non-empty causes list — whichever of the three fires first.
+bugs_program() {
+  cat <<'EOF'
+def causes: ("\n" + (. // "")) | gsub("\r"; "")
+  | (split("\n## (Acceptance Criteria|Assumptions|Consequences|Implementation Plan|Spec)[ \t]*\n"; null) | first)
+  | [ scan("\n[ \t]*<!--\\s*caused-by:\\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)\\s*-->") | first | ascii_downcase ]
+  | unique;
+[.[].data.repository.issues.nodes] | flatten | .[] | . as $i
+| ($i.body | causes) as $c
+| select( ($i.title | test("^fix(\\([^)]*\\))?!?:"))
+          or ( (($i.labels.nodes // []) | any(.name == "bug")) )
+          or ( ($c | length) > 0 ) )
+| { repo: $repo, issue: $i.number, at: $i.createdAt, causes: $c }
+EOF
+}
+
+# Joins shaped records to the bug issues that name them: input {records, bugs}
+# -> the records array, each with a failure_refs: [{ref, at, merged_at}] built
+# from the bugs whose caused-by marker points at this record, either by naming
+# one of its PRs directly or by naming the record's own issue (in which case
+# the latest merge among its PRs stands in for "the PR it names").
+attach_program() {
+  cat <<'EOF'
+def norm($repo; $n): ($repo + "#" + ($n | tostring) | ascii_downcase);
+.records as $recs | .bugs as $bugs
+| $recs
+| map(
+    . as $r
+    | ($r.prs // []) as $prs
+    | (norm($r.repo; $r.issue)) as $self
+    | $r + { failure_refs: (
+        [ $bugs[]
+          | select((.repo == $r.repo and .issue == $r.issue) | not)
+          | . as $b
+          | ( [ $prs[] | select(norm(.repo; .number) as $pn | $b.causes | index($pn) != null) ]
+              | first ) as $direct
+          | select( ($direct != null) or (($b.causes | index($self)) != null) )
+          | { ref: "\($b.repo)#\($b.issue)",
+              at: $b.at,
+              merged_at: ( if $direct != null then $direct.merged_at
+                           else ( [$prs[].merged_at] | map(select(. != null))
+                                  | if length == 0 then null else max end )
+                           end ) }
+        ] | sort_by(.ref) )
+      }
+  )
+EOF
+}
+
+# Reads each repo's pages once and runs both shape_program and bugs_program
+# over them, so a repo that cannot be read is skipped for both (#1099).
 collect() {
-  local repo owner name
+  local repo owner name pages records_all='' bugs_all=''
   for repo in "${REPOS[@]}"; do
     owner="${repo%%/*}"; name="${repo#*/}"
-    gh api graphql --paginate -f query="$(issue_query "$owner" "$name")" 2>/dev/null \
-      | jq -rs --arg repo "$repo" "$(shape_program)" || true
-  done | jq -s '.'
+    pages="$(gh api graphql --paginate -f query="$(issue_query "$owner" "$name")" 2>/dev/null)" || continue
+    [[ -n "$pages" ]] || continue
+    records_all+="$(jq -rs --arg repo "$repo" "$(shape_program)" <<< "$pages" | jq -s '.')"$'\n'
+    bugs_all+="$(jq -rs --arg repo "$repo" "$(bugs_program)" <<< "$pages" | jq -s '.')"$'\n'
+  done
+  jq -n --argjson records "$(jq -s 'add // []' <<< "$records_all")" \
+        --argjson bugs "$(jq -s 'add // []' <<< "$bugs_all")" \
+        '{records: $records, bugs: $bugs}'
 }
 
 # --- grading ----------------------------------------------------------------
@@ -497,13 +580,17 @@ main() {
   require_tools
 
   RECORDS="$(mktemp)"
-  trap 'rm -f "${RECORDS:-}" "${RECORDS:-}.graded"' EXIT
+  trap 'rm -f "${RECORDS:-}" "${RECORDS:-}.graded" "${RECORDS:-}.bugs"' EXIT
 
   if [[ -n "$FROM_FILE" ]]; then
     cp "$FROM_FILE" "$RECORDS"
+    printf 'null' > "$RECORDS.bugs"
   else
     resolve_repos
-    collect > "$RECORDS"
+    local collected
+    collected="$(collect)"
+    jq "$(attach_program)" <<< "$collected" > "$RECORDS"
+    jq '.bugs' <<< "$collected" > "$RECORDS.bugs"
   fi
 
   local excludes_json named_json

@@ -1,0 +1,148 @@
+{
+  "data": {
+    "repository": {
+      "issues": {
+        "pageInfo": { "hasNextPage": false, "endCursor": null },
+        "nodes": [
+          {
+            "number": 501,
+            "title": "feat: a",
+            "state": "CLOSED",
+            "body": "",
+            "createdAt": "2026-11-01T09:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [
+              { "closer": { "__typename": "PullRequest", "number": 901, "merged": true,
+                            "createdAt": "2026-11-01T10:30:00Z", "mergedAt": "2026-11-01T12:00:00Z",
+                            "repository": { "nameWithOwner": "acme/alpha" } } }
+            ] },
+            "closedByPullRequestsReferences": { "nodes": [
+              { "number": 901, "merged": true,
+                "createdAt": "2026-11-01T10:30:00Z", "mergedAt": "2026-11-01T12:00:00Z",
+                "repository": { "nameWithOwner": "acme/alpha" } }
+            ] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 502,
+            "title": "feat: b",
+            "state": "CLOSED",
+            "body": "",
+            "createdAt": "2026-11-01T09:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [
+              { "closer": { "__typename": "PullRequest", "number": 902, "merged": true,
+                            "createdAt": "2026-11-01T10:30:00Z", "mergedAt": "2026-11-01T12:00:00Z",
+                            "repository": { "nameWithOwner": "acme/beta" } } }
+            ] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 503,
+            "title": "feat: c",
+            "state": "CLOSED",
+            "body": "",
+            "createdAt": "2026-11-01T09:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [
+              { "createdAt": "2026-11-01T10:00:00Z", "label": { "name": "ai-implement" } }
+            ] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [
+              { "closer": { "__typename": "PullRequest", "number": 903, "merged": true } }
+            ] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 510,
+            "title": "fix: broken",
+            "state": "OPEN",
+            "body": "Something broke.\n\n<!-- caused-by: Acme/alpha#901 -->",
+            "createdAt": "2026-11-05T10:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 511,
+            "title": "fix(x)!: cross repo",
+            "state": "OPEN",
+            "body": "Cross repo issue.\r\n\r\n<!-- caused-by: acme/beta#902 -->\r\n<!-- caused-by: acme/alpha#501 -->\r\n",
+            "createdAt": "2026-11-06T10:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 512,
+            "title": "fix: malformed",
+            "state": "OPEN",
+            "body": "<!-- caused-by: #901 -->",
+            "createdAt": "2026-11-06T10:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 513,
+            "title": "fix: quoted",
+            "state": "OPEN",
+            "body": "See the note about `<!-- caused-by: acme/alpha#901 -->` in review.\n\n## Implementation Plan\n\n<!-- caused-by: acme/alpha#901 -->\n",
+            "createdAt": "2026-11-06T10:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 514,
+            "title": "chore: tidy",
+            "state": "OPEN",
+            "body": "General tidy up, nothing broken.",
+            "createdAt": "2026-11-06T10:00:00Z",
+            "labels": { "nodes": [] },
+            "timelineItems": { "nodes": [] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          },
+          {
+            "number": 515,
+            "title": "Something broke",
+            "state": "OPEN",
+            "body": null,
+            "createdAt": "2026-11-06T10:00:00Z",
+            "labels": { "nodes": [ { "name": "bug" } ] },
+            "timelineItems": { "nodes": [] },
+            "unlabeledEvents": { "nodes": [] },
+            "closedEvents": { "nodes": [] },
+            "closedByPullRequestsReferences": { "nodes": [] },
+            "comments": { "nodes": [] }
+          }
+        ]
+      }
+    }
+  }
+}

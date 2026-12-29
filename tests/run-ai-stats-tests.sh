@@ -151,6 +151,44 @@ assert_eq "$(jq -rs --arg repo "acme/alpha" "$(shape_program)" <<< "$CAPPED_PAGE
             | jq -c '.label_events_capped')" 'true' \
   "a full label-event page is flagged as capped"
 
+# --- shaping: PRs and caused-by (#1099) --------------------------------------
+
+section "shaping — PRs and caused-by (#1099)"
+
+FAIL_FIXTURE="$ROOT/tests/fixtures/ai-stats-graphql-failures.json"
+FAIL_RECORDS="$(jq -rs --arg repo "acme/alpha" "$(shape_program)" "$FAIL_FIXTURE" | jq -s '.')"
+FAIL_BUGS="$(jq -rs --arg repo "acme/alpha" "$(bugs_program)" "$FAIL_FIXTURE" | jq -s '.')"
+ATTACHED="$(jq -n --argjson r "$FAIL_RECORDS" --argjson b "$FAIL_BUGS" '{records:$r, bugs:$b}' | jq "$(attach_program)")"
+
+rec() { jq -c --argjson n "$1" ".[] | select(.issue == \$n) | $2" <<< "$ATTACHED"; }
+bug() { jq -c --argjson n "$1" '.[] | select(.issue == $n) | .causes' <<< "$FAIL_BUGS"; }
+
+assert_eq "$(rec 501 .prs)" \
+  '[{"repo":"acme/alpha","number":901,"created_at":"2026-11-01T10:30:00Z","merged_at":"2026-11-01T12:00:00Z"}]' \
+  "a PR named by both sources yields one prs entry with its timestamps"
+assert_eq "$(rec 501 .shipped_prs)" '[901]' "shipped_prs stays an array of numbers"
+assert_eq "$(rec 502 '.prs[0].repo')" '"acme/beta"' "a PR in another repo keeps its own repo"
+assert_eq "$(rec 503 .prs)" '[{"repo":"acme/alpha","number":903,"created_at":null,"merged_at":null}]' \
+  "missing timestamps are null and the repo falls back to the scanned one"
+assert_eq "$(jq -c 'map(.issue)' <<< "$FAIL_BUGS")" '[510,511,512,513,515]' \
+  "fix titles and the bug label make a bug issue, a chore does not"
+assert_eq "$(bug 510)" '["acme/alpha#901"]' "a marker is read and lower-cased"
+assert_eq "$(bug 511)" '["acme/alpha#501","acme/beta#902"]' "several markers are read, CRLF included"
+assert_eq "$(bug 512)" '[]' "a ref without owner/repo is not a marker"
+assert_eq "$(bug 513)" '[]' "a marker in prose or below an enrich heading is ignored"
+assert_eq "$(bug 515)" '[]' "a null body is an unmarked bug"
+assert_eq "$(rec 501 '[.failure_refs[].ref]')" '["acme/alpha#510","acme/alpha#511"]' \
+  "a cause may name the PR or the issue it closed"
+assert_eq "$(rec 502 .failure_refs)" \
+  '[{"ref":"acme/alpha#511","at":"2026-11-06T10:00:00Z","merged_at":"2026-11-01T12:00:00Z"}]' \
+  "a cross-repo cause is matched on the PR's repo"
+assert_eq "$(rec 503 .failure_refs)" '[]' "no marker, no failure ref"
+
+# shellcheck disable=SC2329,SC2034  # gh and REPOS are used by collect(), sourced from ai-stats.sh
+COLLECTED="$(gh() { cat "$FAIL_FIXTURE"; }; REPOS=(acme/alpha); collect)"
+assert_eq "$(jq -c '[(.records | length), (.bugs | length)]' <<< "$COLLECTED")" '[3,5]' \
+  "collect returns records and bugs from one read of the pages"
+
 # --- derivation: lane, source, enrichment (#843) -----------------------------
 
 section "derivation — lane, source, enrichment (#843)"
