@@ -33,6 +33,12 @@
 #   REPO         owner/repo. Default: $GITHUB_REPOSITORY.
 #   PROMPT_FILE  Where to write. Default: $RUNNER_TEMP/claude-prompt.md.
 #   GH_TOKEN     (or ambient gh auth)
+#   AGENT_BRANCH     GitHub only (#743): the work branch prepare-agent-branch.sh
+#                    put HEAD on; the closing text names it. Unset: the text that
+#                    asks the agent for a new branch.
+#   AGENT_PR_NUMBER  With AGENT_BRANCH: the open draft PR that branch belongs to.
+#                    The agent continues it instead of opening another.
+#   DEFAULT_BRANCH   With AGENT_BRANCH: named as the branch never to push to.
 #
 # Output (to $GITHUB_OUTPUT when set):
 #   prompt-file=<path>
@@ -142,6 +148,79 @@ dropped_untrusted=$(( $(jq 'length' <<<"$human_comments") - $(jq 'length' <<<"$t
 # what the counter is measured against, so it cannot be repeated here.
 comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\n\n")')"
 
+# --- GitHub closing text: which branch, which PR ------------------------------
+# #835: the Claude sandbox masks .git/config, so `push -u` pushes and then errors
+# on the upstream write; an agent that chases that error burns turns. Every
+# variant therefore names the plain push form and this rule.
+# shellcheck disable=SC2016  # the backticks are Markdown for the agent, not expansions
+{
+new_branch_text() {
+  printf 'Implement the change on a new branch and open a DRAFT pull request.\n'
+  closes_text
+  printf '\n'
+  printf 'Push with `git push origin HEAD:<branch>` and pass `--head <branch>`\n'
+  printf 'to `gh pr create`. git config may be read-only in this sandbox, so do\n'
+  read_only_config_text
+}
+
+# run_branch_text — HEAD is on a branch created for this run, no PR yet.
+run_branch_text() {
+  printf 'You are on branch `%s`, created for this run. Commit there,\n' "$AGENT_BRANCH"
+  printf 'do not create another branch, and open a DRAFT pull request.\n'
+  closes_text
+  printf '\n'
+  printf 'Push with `git push origin HEAD:%s` and pass\n' "$AGENT_BRANCH"
+  printf '`--head %s` to `gh pr create`.\n' "$AGENT_BRANCH"
+  never_default_text
+  printf 'git config may be read-only in this sandbox, so do\n'
+  read_only_config_text
+}
+
+# open_pr_text — HEAD is on the head branch of the issue's open draft PR.
+open_pr_text() {
+  printf 'You are on branch `%s`, the head of the open draft pull request #%s\n' \
+    "$AGENT_BRANCH" "$AGENT_PR_NUMBER"
+  printf 'for this issue. Look at what is already done there and continue: commit to\n'
+  printf 'this branch. Do NOT open a new pull request, even where a comment above\n'
+  printf 'asks for one -- update the description of #%s instead, and keep its\n' "$AGENT_PR_NUMBER"
+  printf '"Closes #%s" line: the pipeline finds the PR by that exact phrase.\n' "$ISSUE_NUMBER"
+  printf '\n'
+  printf 'Push with `git push origin HEAD:%s`.\n' "$AGENT_BRANCH"
+  never_default_text
+  printf 'git config may be read-only in this sandbox, so do\n'
+  read_only_config_text
+}
+
+never_default_text() {
+  if [[ -n "${DEFAULT_BRANCH:-}" ]]; then
+    printf 'Never push to the default branch `%s`.\n' "$DEFAULT_BRANCH"
+  else
+    printf 'Never push to the default branch.\n'
+  fi
+}
+
+read_only_config_text() {
+  printf 'not use `git push -u`, `git branch --set-upstream-to`, `git remote add`\n'
+  printf 'or `git config`.\n'
+}
+}
+
+closes_text() {
+  printf 'The PR body MUST include "Closes #%s" on its own line so the\n' "$ISSUE_NUMBER"
+  printf 'pipeline can link the PR back to this issue (find-pipeline-pr.sh\n'
+  printf 'searches for that exact phrase).\n'
+}
+
+github_branch_text() {
+  if [[ -z "${AGENT_BRANCH:-}" ]]; then
+    new_branch_text
+  elif [[ -n "${AGENT_PR_NUMBER:-}" ]]; then
+    open_pr_text
+  else
+    run_branch_text
+  fi
+}
+
 {
   printf '# Issue #%s\n\n# %s\n\n%s\n\n' "$ISSUE_NUMBER" "$title" "$body"
 
@@ -179,20 +258,7 @@ comments="$(printf '%s' "$trusted_comments" | jq -r 'map(.body) | join("\n\n---\
     printf 'links it to work item #%s. There is no "Closes #N" convention on this\n' "$ISSUE_NUMBER"
     printf 'forge, so do not add one.\n'
   else
-    printf 'Implement the change on a new branch and open a DRAFT pull request.\n'
-    printf 'The PR body MUST include "Closes #%s" on its own line so the\n' "$ISSUE_NUMBER"
-    printf 'pipeline can link the PR back to this issue (find-pipeline-pr.sh\n'
-    printf 'searches for that exact phrase).\n'
-    # #835: the Claude sandbox masks .git/config, so `push -u` pushes and then
-    # errors on the upstream write; an agent that chases that error burns turns.
-    # shellcheck disable=SC2016  # the backticks are Markdown for the agent, not expansions
-    {
-      printf '\n'
-      printf 'Push with `git push origin HEAD:<branch>` and pass `--head <branch>`\n'
-      printf 'to `gh pr create`. git config may be read-only in this sandbox, so do\n'
-      printf 'not use `git push -u`, `git branch --set-upstream-to`, `git remote add`\n'
-      printf 'or `git config`.\n'
-    }
+    github_branch_text
 
     # #1020: these names are in .git/info/exclude (exclude-sandbox-placeholders.sh),
     # so `git add -A` skips a real new file there without a word. The list is

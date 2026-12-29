@@ -492,7 +492,9 @@ jobs:
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
       agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}
       # Evidence: produced after the agent ran, re-validated by implement_gate.
-      result-json:         ${{ steps.export_result.outputs.result-json }}
+      # #743: a run that moved the default branch, or made the check for that
+      # impossible, hands over a failed result instead of the agent's own.
+      result-json:         ${{ steps.default_branch_guard.outputs.result-json || steps.default_branch_guard_fallback.outputs.result-json || steps.default_branch_guard_tampered.outputs.result-json || steps.export_result.outputs.result-json }}
       execution-usage:     ${{ steps.export_result.outputs.execution-usage }}
       salvaged:            ${{ steps.verify_pr.outputs.salvaged || steps.verify_pr_fallback.outputs.salvaged }}
     env:
@@ -692,6 +694,24 @@ jobs:
           ISSUE_NUMBER: ${{ inputs.issue-number }}
         run: bash .claude-pipeline/scripts/export-issue-context.sh
 
+      - name: Put the agent on a work branch
+        # #743: checkout leaves HEAD on the default branch, and one agent
+        # committed and pushed there. HEAD moves to the open pipeline PR's
+        # branch, or to a fresh ai/issue-<N>-<run-id>, and a pre-push hook
+        # refuses the default branch. Fatal on purpose: an agent must not start
+        # on the default branch. After "Ensure toolchain", because the PR lookup
+        # needs jq and gh, which that step installs on a self-hosted runner.
+        id: agent_branch
+        if: ${{ !inputs.stub-claude }}
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_ID: ${{ github.run_id }}
+          GH_TOKEN: ${{ github.token }}
+          AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+        run: bash .claude-pipeline/scripts/prepare-agent-branch.sh
+
       - name: Fetch issue context
         if: ${{ !inputs.stub-claude }}
         id: issue
@@ -699,6 +719,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
+          # #743: the prompt names the branch, and the PR when there is one.
+          AGENT_BRANCH: ${{ steps.agent_branch.outputs.branch }}
+          AGENT_PR_NUMBER: ${{ steps.agent_branch.outputs.pr-number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         # Extracted to a script (#393). The inline version fetched
         # `--json title,body`, so issue COMMENTS never reached the agent — and
         # the implementation contract /gh:implement posts is a comment. It
@@ -1301,7 +1325,7 @@ jobs:
           SNAPSHOT_TAR: ${{ steps.post_agent_snapshot.outputs.tar }}
           SNAPSHOT_DIGEST: ${{ steps.post_agent_snapshot.outputs.digest }}
           NO_SNAPSHOT: The pre-agent snapshot is missing (its step failed). No fresh token and no push of the agent commits; Verify or recover PR runs the pre-#1026 way.
-          TAMPERED: The pre-agent snapshot changed or vanished while the agent ran. No fresh token, no push, no Verify or recover PR.
+          TAMPERED: The pre-agent snapshot changed or vanished while the agent ran. No fresh token, no push, no Verify or recover PR. The default branch cannot be checked, so the run fails.
           NOT_RESTORED: The pre-agent snapshot could not be copied, read or unpacked (full disk or I/O error?), and no change to it was found. No fresh token and no push of the agent commits; Verify or recover PR runs the pre-#1026 way.
         run: |
           PATH=/usr/bin:/bin; d="$(mktemp -d /tmp/post-agent.XXXXXX)"; t="$d/s.tar"; printf 'tmp=%s\n' "$d" >> "$GITHUB_OUTPUT"
@@ -1380,6 +1404,77 @@ jobs:
           GIT_PUSH_TOKEN: ${{ steps.post_agent_token.outputs.token }}
         run: PATH="$PIPELINE_TRUSTED_PATH" exec /bin/bash -p "$PIPELINE_TRUSTED_DIR/scripts/push-agent-commits.sh"
 
+      - name: Fail if this run moved the default branch
+        # #743: the pre-push hook can be bypassed (--no-verify, core.hooksPath),
+        # so compare the remote default branch with the sha recorded before the
+        # agent. GitHub's activity record says how it moved: a direct push of a
+        # commit this checkout holds fails the job and hands the gate a failed
+        # result; merges and foreign pushes only get a notice. Without that
+        # record, holding the new commit is enough to fail. Nothing is reverted.
+        # The script is the snapshot's copy and never reads the checkout's git
+        # config. It only reads (contents: read), so it gets github.token: that
+        # one lives as long as the job, and the fresh token stays with its two
+        # readers. Not continue-on-error; the steps below run under always().
+        id: default_branch_guard
+        if: ${{ always() && steps.agent_branch.outputs.default-sha != '' && steps.agent_reached.outputs.reached == 'true' && steps.post_agent_scripts.outputs.mode == 'trusted' }}
+        shell: /bin/bash -p -e {0}
+        env:
+          # #1026: the agent can write $GITHUB_ENV; the step env wins over it.
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          PIPELINE_HARDENED: 'true'
+          PIPELINE_TRUSTED_DIR: ${{ steps.post_agent_scripts.outputs.dir }}
+          PIPELINE_TRUSTED_PATH: ${{ steps.post_agent_scripts.outputs.path }}
+          PIPELINE_SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEFAULT_SHA_BEFORE: ${{ steps.agent_branch.outputs.default-sha }}
+          RESULT_JSON: ${{ steps.export_result.outputs.result-json }}
+          GH_TOKEN: ${{ github.token }}
+        run: PATH="$PIPELINE_TRUSTED_PATH" exec /bin/bash -p "$PIPELINE_TRUSTED_DIR/scripts/check-default-branch-untouched.sh"
+
+      - name: Fail if this run moved the default branch (pre-#1026 fallback)
+        # #743: same rule as "Verify or recover PR (pre-#1026 fallback)" below:
+        # the restore could not vouch for the scripts but found no tampering, so
+        # the checkout's copy runs; a guard the agent could have edited still
+        # catches the accident it is for. github.token is nothing new to the
+        # agent: checkout persisted it in .claude-pipeline/.git/config.
+        id: default_branch_guard_fallback
+        if: ${{ always() && steps.agent_branch.outputs.default-sha != '' && steps.agent_reached.outputs.reached == 'true' && steps.post_agent_scripts.outputs.mode != 'trusted' && steps.post_agent_scripts.outputs.mode != 'tampered' }}
+        env:
+          PIPELINE_SERVER_URL: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          DEFAULT_SHA_BEFORE: ${{ steps.agent_branch.outputs.default-sha }}
+          RESULT_JSON: ${{ steps.export_result.outputs.result-json }}
+          GH_TOKEN: ${{ github.token }}
+        run: PIPELINE_TRUSTED_PATH="$PATH" bash .claude-pipeline/scripts/check-default-branch-untouched.sh
+
+      - name: Fail a run whose default-branch check was tampered with
+        # #743: after tampering no script here can be trusted to compare the
+        # default branch, and the restore step is continue-on-error, so an older
+        # draft PR would let such a run end as a success. Fail it instead: the
+        # job goes red and the gate gets a failed result, cost and turns kept.
+        id: default_branch_guard_tampered
+        if: ${{ always() && steps.agent_branch.outputs.default-sha != '' && steps.agent_reached.outputs.reached == 'true' && steps.post_agent_scripts.outputs.mode == 'tampered' }}
+        shell: /bin/bash -p -e {0}
+        env:
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          RESULT_JSON: ${{ steps.export_result.outputs.result-json }}
+          FAILED: '{"type":"result","subtype":"error_default_branch_unchecked","is_error":true,"num_turns":0,"total_cost_usd":0,"duration_ms":0,"result":"The pipeline scripts were changed during the run, so nobody checked whether it pushed to the default branch. A human has to look."}'
+          WHY: The pre-agent snapshot changed or vanished while the agent ran, so nothing can vouch that this run left the default branch alone. Check it by hand.
+        run: |
+          PATH=/usr/bin:/bin; printf '::error title=Default branch not checked::%s\n' "$WHY"
+          printf '> [!CAUTION]\n> %s\n' "$WHY" >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+          kept="$(jq -sce --argjson b "$FAILED" '(.[0] // {}) | {num_turns, total_cost_usd, duration_ms, session_id, usage} | $b + with_entries(select(.value != null))' <<<"$RESULT_JSON" 2>/dev/null)" || kept="$FAILED"
+          printf 'result-json=%s\n' "$kept" >> "$GITHUB_OUTPUT"
+          exit 1
+
       - name: Verify or recover PR
         id: verify_pr
         # #1026: the snapshot's copy of the script, as for the push step above;
@@ -1432,6 +1527,28 @@ jobs:
         run: |
           printf '::warning title=Post-agent hardening off::Verify or recover PR runs the pre-#1026 way: the checkout script, the first App token, no fresh token.\n'
           PIPELINE_TRUSTED_PATH="$PATH" bash .claude-pipeline/scripts/verify-or-recover-pr.sh
+
+      - name: Remove the default-branch pre-push hook
+        # #743: a self-hosted runner keeps .git/hooks between jobs, and another
+        # workflow on this checkout may push the default branch on purpose.
+        # Only our hook goes, also where a hook manager renamed it; a consumer
+        # hook set aside takes its place, unless the manager put that same hook
+        # back already: it would call itself without end.
+        id: remove_pre_push_hook
+        if: ${{ always() && !inputs.stub-claude }}
+        shell: /bin/bash -p -e {0}
+        env:
+          BASH_ENV: ''
+          LD_PRELOAD: ''
+          LD_AUDIT: ''
+          LD_LIBRARY_PATH: ''
+          HOOK: .git/hooks/pre-push
+        run: |
+          PATH=/usr/bin:/bin
+          for f in "$HOOK"*; do
+            grep -qsxF '# agent-workflow: default-branch guard' "$f" || continue
+            if [[ -e "$HOOK.consumer" || -L "$HOOK.consumer" ]] && ! cmp -s "$HOOK.consumer" "$HOOK"; then mv -f "$HOOK.consumer" "$f"; else rm -f "$f" "$HOOK.consumer"; fi
+          done
 
       - name: Remove the restored post-agent scripts
         # #1026: the restore's /tmp dir outlives the job on a self-hosted runner.

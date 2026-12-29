@@ -13,6 +13,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** implement runs no longer push to the consumer's default branch.
+  The agent starts on the open pipeline PR's branch or on a fresh
+  `ai/issue-<N>-<run-id>` branch, a pre-push hook refuses the default branch, and
+  a run that moved it anyway fails instead of reporting success. A pull request
+  someone else merges during the run does not count, even when the agent fetched
+  it. An open PR's branch is not continued when it comes from a fork, tracks
+  `.claude-pipeline` or changes agent startup configuration; the run then starts
+  on a fresh branch, with a warning. A run that tampers with the post-agent
+  snapshot now fails, because its pushes cannot be checked (#743).
 - **agent.yml:** this repo's own caller accepts the retry dispatch (`workflow_dispatch` with `issue-number` and `attempt`), so a failed run is retried instead of dying on HTTP 422 (#351)
 - **human-merge lane:** a PR opened by the pipeline App is now really promoted to
   ready. The gate uses the App token when one is configured, claims the promotion

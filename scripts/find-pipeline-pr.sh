@@ -25,6 +25,9 @@
 #                      PR (e.g. opened by a third party to hijack the
 #                      review target) is filtered out before we
 #                      ever spend an agent turn on it.
+#   SKIP_FORK_PRS      1: issue mode passes over PRs whose head is not known to
+#                      be in $REPO (#743), for a caller that checks the head
+#                      branch out by name. Default: selection unchanged.
 #   PIPELINE_PR_JSON   PR mode: one PR object, replaces `gh pr view` (tests).
 #   PIPELINE_PRS_JSON  Skip the `gh pr list` call and parse this JSON
 #                      blob instead. Used by Layer-1 tests.
@@ -41,6 +44,9 @@
 #   found      true | false
 #   issue-number  Issue the PR closes (derived in PR mode, $ISSUE_NUMBER otherwise)
 #   reason     Why the PR was refused (PR mode only; empty when found)
+#   lookup-failed  `true`, in $GITHUB_OUTPUT only and only when the last attempt
+#              to list the PRs failed, so found=false does not mean "no PR"
+#              (#743). Absent otherwise.
 #
 # Exit codes:
 #   0  success — `found` may be true or false
@@ -71,19 +77,18 @@ FIND_PR_RETRY_BASE_SLEEP="${FIND_PR_RETRY_BASE_SLEEP:-2}"
 [[ "$FIND_PR_RETRY_BASE_SLEEP" =~ ^[0-9]+$ ]] || FIND_PR_RETRY_BASE_SLEEP=2
 FIND_PR_RETRY_SLEEP_CMD="${FIND_PR_RETRY_SLEEP_CMD:-sleep}"
 
+# fetch_prs — the open PRs; fails when they could not be listed.
 fetch_prs() {
   if [[ -n "${PIPELINE_PRS_JSON_SEQUENCE_CMD:-}" ]]; then
-    local output
-    output="$("$PIPELINE_PRS_JSON_SEQUENCE_CMD")" || output='[]'
-    printf '%s' "$output"
+    "$PIPELINE_PRS_JSON_SEQUENCE_CMD"
     return
   fi
   gh pr list \
     --repo "$REPO" \
     --state open \
     --search "closes #${ISSUE_NUMBER} in:body" \
-    --json number,isDraft,headRefOid,headRefName,author,body,closingIssuesReferences \
-    --limit 10 2>/dev/null || printf '[]'
+    --json number,isDraft,headRefOid,headRefName,isCrossRepository,author,body,closingIssuesReferences \
+    --limit 10 2>/dev/null
 }
 
 # Pick the highest-numbered draft PR that closes the issue AND whose
@@ -116,7 +121,8 @@ fetch_prs() {
 # PR object (or {}).
 select_from_json() {
   printf '%s' "$1" \
-    | jq -c --argjson allow "$2" --arg issue "$3" --arg repo "$4" '
+    | jq -c --argjson allow "$2" --arg issue "$3" --arg repo "$4" \
+        --arg skip_forks "${SKIP_FORK_PRS:-}" '
       def norm: (. // "") | sub("^app/"; "") | sub("\\[bot\\]$"; "");
       def closes_issue($n; $r):
         ((.closingIssuesReferences // [])
@@ -126,6 +132,7 @@ select_from_json() {
               | test("(?i)\\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\\s+#" + $n + "\\b"));
       ($allow | map(norm)) as $a
       | [ .[]
+          | select($skip_forks != "1" or .isCrossRepository == false)
           | select(.isDraft == true
                    and ((.author.login | norm) as $au | ($a | index($au)) != null)
                    and closes_issue($issue; $repo)) ]
@@ -193,6 +200,7 @@ select_by_pr() {
 }
 
 REASON=''
+LOOKUP_FAILED=''
 if [[ -n "$PR_NUMBER" ]]; then
   select_by_pr
 elif [[ -n "${PIPELINE_PRS_JSON:-}" ]]; then
@@ -203,7 +211,8 @@ else
   attempt=1
   SELECTED='{}'
   while :; do
-    PRS_JSON="$(fetch_prs)"
+    LOOKUP_FAILED=''
+    PRS_JSON="$(fetch_prs)" || { PRS_JSON='[]'; LOOKUP_FAILED=true; }
     SELECTED="$(select_from_json "$PRS_JSON" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
     [[ "$(printf '%s' "$SELECTED" | jq -r '.number // ""')" ]] && break
     (( attempt >= FIND_PR_RETRY_MAX )) && break
@@ -233,5 +242,6 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
     printf 'head-ref=%s\n'  "$head_ref"
     printf 'issue-number=%s\n' "$ISSUE_NUMBER"
     printf 'reason=%s\n'       "$REASON"
+    if [[ -n "$LOOKUP_FAILED" ]]; then printf 'lookup-failed=true\n'; fi
   } >> "$GITHUB_OUTPUT"
 fi
