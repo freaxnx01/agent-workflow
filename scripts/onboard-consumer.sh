@@ -369,6 +369,10 @@ build_agent_yml() {
   with_block+=$'\n      agent: '"$AGENT"
   [[ "$AI_MERGE" == true ]] && with_block+=$'\n      ai-review-ai-merge: true'
   [[ "$HUMAN_MERGE" == true ]] && with_block+=$'\n      ai-review-human-merge: true'
+  # NOTE: when ai-review-ai-merge is enabled, the repo must also set up
+  # PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY secrets and add a
+  # pipeline-author-allowlist to this workflow; see docs/PIPELINE-APP-SETUP.md.
+  # This stub does not auto-emit those fields; they must be added by hand.
 
   cat <<YAML
 name: Claude

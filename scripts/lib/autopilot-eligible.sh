@@ -9,28 +9,23 @@
 #
 # Three conditions, all required:
 #   1. The consumer's .github/workflows/agent.yml declares
-#      `ai-review-ai-merge: true`.
+#      `ai-review-ai-merge: true` (ADR-002 gate 3: per-repo opt-in).
 #   2. The <gate> workflow (passed in — named by the host's autopilot.conf,
 #      not read from the consumer repo) exists, has at least one COMPLETED run
 #      on the default branch, has at least one COMPLETED run for a
 #      `pull_request`, and the default branch requires at least one status
 #      check — through classic branch protection or, when there is no classic
-#      rule at all, through an active ruleset (#512).
+#      rule at all, through an active ruleset (#512). This maps to gate 5:
+#      all required status checks green.
 #   3. The agent.yml forwards the pipeline App secrets (either via `secrets:
 #      inherit` or explicit PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY), and
 #      a `pipeline-author-allowlist` exists naming an App bot (not just the
 #      default `github-actions[bot]` or `app/github-actions`). Without this,
 #      the PR is authored by github-actions[bot], and its required checks sit at
-#      `action_required`, making gate 5 unreachable unattended (#508).
-#
-# Note: The agent.yml checks (conditions 1 and 3) are gate 1. Condition 2 and
-# the driver-enforced repo allowlist (from autopilot.conf) are gates 2 and 4.
-# This script checks conditions 1–3; the driver enforces the allowlist in
-# scripts/autopilot.sh (condition 4, an outer gate that cannot be flipped from
-# inside a consumer repo). The gate is named by the operator in autopilot.conf
-# via the allowlist — see scripts/lib/autopilot-config.sh. The gate input
-# cannot live in the consumer's agent.yml: the reusable workflow does not
-# declare that input, and workflow_call hard-fails on an undeclared one.
+#      `action_required`, making gate 5 unreachable unattended (#508). This
+#      enforces gate 1: the PR must be pipeline-authored using an App identity
+#      with its own allowlist (the driver's allowlist from autopilot.conf
+#      augments but does not replace this gate).
 #
 # Condition 2 is #263: no auto-merge on a gate that has never run. The gate is
 # named by the operator rather than this script guessing which workflow is

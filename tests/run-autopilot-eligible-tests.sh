@@ -438,9 +438,22 @@ write_map "$FIX/agent-yml-no-app.yml" "$FIX/runs-one.json" "$TMPDIR_T/no-app-cal
 GH_MOCK_STDOUT_MAP="$TMPDIR_T/no-app-call-check.map" repo_eligible o/r ci.yml >/dev/null 2>&1 || true
 protection_calls="$(grep -c 'protection' "$GH_MOCK_LOG" || true)"
 if (( protection_calls == 0 )); then
-  pass "pipeline-app check makes no extra protection call"
+  pass "pipeline-app check makes no extra protection call on refusal"
 else
-  fail "pipeline-app check makes no extra protection call" "found $protection_calls protection calls"
+  fail "pipeline-app check makes no extra protection call on refusal" "found $protection_calls protection calls"
+fi
+
+# Verify the eligible path makes no extra API call: when pipeline-app check passes,
+# the same set of protection/ruleset queries should follow
+: > "$GH_MOCK_LOG"
+write_map "$FIX/agent-yml-app-explicit.yml" "$FIX/runs-one.json" "$TMPDIR_T/app-eligible-call-check.map"
+GH_MOCK_STDOUT_MAP="$TMPDIR_T/app-eligible-call-check.map" repo_eligible o/r ci.yml >/dev/null 2>&1 || true
+all_calls="$(wc -l < "$GH_MOCK_LOG")"
+agent_yml_calls="$(grep -c 'contents/.github/workflows/agent.yml' "$GH_MOCK_LOG" || true)"
+if (( agent_yml_calls == 1 )); then
+  pass "pipeline-app check makes no extra API call on eligible path (total calls: $all_calls)"
+else
+  fail "pipeline-app check makes no extra API call on eligible path" "agent.yml reads: $agent_yml_calls (expected 1); total calls: $all_calls"
 fi
 
 printf '\n%s──────────%s\n' "$C_DIM" "$C_OFF"
