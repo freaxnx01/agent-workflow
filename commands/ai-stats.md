@@ -200,4 +200,9 @@ Say plainly when a row is thin: most history predates the `dispatched-by` and
 tables. Lane works on history immediately — the review labels were always there — so
 that split is the one worth reading first.
 
+Name which of the two lead-time segments is slower — dispatch → PR or PR → merge —
+rather than reading both medians aloud; that's the number worth acting on. Never quote
+the change failure rate without its sample size and the unmarked-bug-issue count next
+to it: a rate with a thin sample or a high unmarked count is not yet a signal.
+
 If you run into blockers, find a solution and update this command for the future.

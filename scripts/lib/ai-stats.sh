@@ -475,8 +475,8 @@ EOF
 # --- rendering --------------------------------------------------------------
 
 render_report() {
-  local records="$1"
-  jq -r --arg since "$SINCE" --arg limit "$ROW_LIMIT" '
+  local records="$1" bugs_file="$2"
+  jq -r --arg since "$SINCE" --arg limit "$ROW_LIMIT" --argjson bugs "$(cat "$bugs_file")" '
     def pct(n; d): if d == 0 then "n/a" else "\((n / d * 100) | round)%" end;
     def sum(f): [.[] | f] | add // 0;
     def money(v): (v * 100 | round) as $c
@@ -488,6 +488,30 @@ render_report() {
       | ($set | map(select(f == $k))) as $g
       | if ($g | length) == 0 then empty else
           "| \($k) | \($g | length) | \($g | map(select(.shipped)) | length) | \(pct(($g | map(select(.shipped)) | length); ($g | length))) | \((($g | map(.attempts) | add) / ($g | length) * 10 | round / 10)) | \(money($g | map(.cost) | add)) |"
+        end;
+    # Nearest-rank percentile, and a human duration for the lead-time table (#1099).
+    def pctl($p): sort | if length == 0 then null else .[((length * $p) | ceil) - 1] end;
+    def dur: if . == null then "-"
+      elif . < 5400   then "\(. / 60 | round)m"
+      elif . < 172800 then "\(. / 360 | round / 10)h"
+      else "\(. / 8640 | round / 10)d" end;
+    def lead_row($recs; $label; f):
+      ($recs | map(f)) as $vals
+      | ($vals | map(select(. != null))) as $known
+      | "| \($label) | \($known | pctl(0.5) | dur) | \($known | pctl(0.9) | dur) | \($known | length) | \(($vals | length) - ($known | length)) |";
+    # One row per lane, over shipped issues whose failure state is known.
+    # "Shipped, window closed" and Failed only count closed windows, so a
+    # fresh dispatch cannot drag the rate down before it could possibly fail.
+    def cfr_rows($set; $keys):
+      $keys[] as $k
+      | ($set | map(select(.lane == $k))) as $g
+      | if ($g | length) == 0 then empty else
+          ($g | map(select(.failure_window == "closed"))) as $closed
+          | ($g | map(select(.failure_window == "open")))  as $openw
+          | ($closed | map(select(.failure == "failed")) | length) as $failed
+          | ($openw  | map(select(.failure == "failed")) | length) as $failed_open
+          | ($g | map(select(.failure == "unknown")) | length) as $unk
+          | "| \($k) | \($failed) | \($closed | length) | \(pct($failed; $closed | length)) | \($openw | length) (\($failed_open)) | \($unk) |"
         end;
 
     .kept as $all
@@ -501,6 +525,7 @@ render_report() {
     | (sum(.cost))                                    as $cost
     | (map(.dispatches[]) | sort)                     as $dates
     | (if ($limit == "all") then 10000 else ($limit | tonumber) end) as $rows
+    | (map(select(.shipped)))                         as $shipped_all
     |
       "# ai-implement stats"
     , ""
@@ -526,6 +551,27 @@ render_report() {
           F:"never shipped"} as $meaning
        | $g[] as $k
        | "| \($k) | \(map(select(.grade == $k)) | length) | \($meaning[$k]) |")
+    , ""
+    , "## Lead time"
+    , ""
+    , "| Segment | Median | p90 | Issues | Unknown |"
+    , "|---|---|---|---|---|"
+    , lead_row($shipped_all; "Dispatch → PR opened"; .dispatch_to_pr_s)
+    , lead_row($shipped_all; "PR opened → merged";   .pr_to_merge_s)
+    , ""
+    , "## Change failure rate"
+    , ""
+    , "| Lane | Failed | Shipped, window closed | Rate | Window open (failed so far) | Unknown |"
+    , "|---|---|---|---|---|---|"
+    , cfr_rows($shipped_all; ["ai-merge","human-merge","none","unknown"])
+    , ""
+    , (if $bugs == null then
+         "Unmarked bug issues: not recorded in this dump."
+       else
+         ($bugs | length) as $bug_total
+         | ($bugs | map(select(.causes | length == 0)) | length) as $bug_unmarked
+         | "Unmarked bug issues: \($bug_unmarked) of \($bug_total). The rate is a lower bound: a failure nobody marked is not in it."
+       end)
     , ""
     , "## By agent"
     , ""
@@ -611,7 +657,7 @@ main() {
   require_tools
 
   RECORDS="$(mktemp)"
-  trap 'rm -f "${RECORDS:-}" "${RECORDS:-}.graded" "${RECORDS:-}.bugs"' EXIT
+  trap 'rm -f "${RECORDS:-}" "${RECORDS:-}.graded" "${RECORDS:-}.bugs" "${RECORDS:-}.bugs.kept"' EXIT
 
   if [[ -n "$FROM_FILE" ]]; then
     cp "$FROM_FILE" "$RECORDS"
@@ -635,10 +681,20 @@ main() {
     | jq --argjson excludes "$excludes_json" --argjson named "$named_json" "$(partition_program)" \
     > "$RECORDS.graded"
 
+  # Bug issues get the same --since and repo-exclusion treatment as records,
+  # so the "Unmarked bug issues" count matches what the tables above cover.
+  if [[ "$(cat "$RECORDS.bugs")" == "null" ]]; then
+    printf 'null' > "$RECORDS.bugs.kept"
+  else
+    jq --arg since "$SINCE" 'if $since == "" then . else map(select(.at >= $since)) end' "$RECORDS.bugs" \
+      | jq --argjson excludes "$excludes_json" --argjson named "$named_json" "$(partition_program)" \
+      | jq '.kept' > "$RECORDS.bugs.kept"
+  fi
+
   if (( OUTPUT_JSON )); then
     jq '.kept' "$RECORDS.graded"
   else
-    render_report "$RECORDS.graded"
+    render_report "$RECORDS.graded" "$RECORDS.bugs.kept"
   fi
 }
 

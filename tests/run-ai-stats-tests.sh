@@ -426,6 +426,45 @@ assert_contains "$REPORT" '$0.40'               "money renders trailing cents"
 # shellcheck disable=SC2016  # literal dollar amounts, not expansions
 assert_not_contains "$REPORT" '$0.4 '           "money never renders a single decimal"
 
+# --- report rendering: lead time and failure (#1099) -------------------------
+
+section "report rendering — lead time and failure (#1099)"
+
+DORA_FILE="$(mktemp)"
+jq -n '
+  def rec($n; $lane; $merged; $refs): {repo:"acme/alpha", issue:$n, title:"t", state:"CLOSED",
+    dispatches:["2026-11-01T10:00:00Z"], shipped_prs:[$n], runs:[],
+    prs:[{repo:"acme/alpha", number:$n, created_at:"2026-11-01T10:10:00Z", merged_at:$merged}],
+    failure_refs:[$refs[] | {ref:"acme/alpha#99", at:., merged_at:$merged}],
+    review_events:[{at:"2026-11-01T09:00:00Z", label:$lane, added:true}],
+    label_events_capped:false, dispatch_markers:[]};
+  [ rec(1; "ai-review-ai-merge";    "2026-11-01T11:10:00Z"; []),
+    rec(2; "ai-review-ai-merge";    "2026-11-01T12:10:00Z"; ["2026-11-02T00:00:00Z"]),
+    rec(3; "ai-review-ai-merge";    "2026-11-25T10:10:00Z"; ["2026-11-26T00:00:00Z"]),
+    rec(4; "ai-review-human-merge"; "2026-11-04T10:10:00Z"; []),
+    rec(5; "ai-review-human-merge"; null;                   []) ]' > "$DORA_FILE"
+DORA_REPORT="$(AI_STATS_NOW=2026-12-01T00:00:00Z bash "$SCRIPT" --from "$DORA_FILE")"
+rm -f "$DORA_FILE"
+
+assert_contains "$DORA_REPORT" "| Dispatch → PR opened | 10m | 10m | 4 | 1 |" "lead time: first segment, one unknown"
+assert_contains "$DORA_REPORT" "| PR opened → merged | 2h | 24d | 4 | 1 |"     "lead time: second segment"
+assert_contains "$DORA_REPORT" "| ai-merge | 1 | 2 | 50% | 1 (1) | 0 |"        "failure rate counts closed windows only"
+assert_contains "$DORA_REPORT" "| human-merge | 0 | 1 | 0% | 0 (0) | 1 |"      "unknown stays out of the rate"
+assert_contains "$DORA_REPORT" "Unmarked bug issues: not recorded in this dump" "--from has no bug count"
+
+assert_contains "$REPORT" "| Dispatch → PR opened | - | - | 0 | 5 |" "an old dump renders with unknown lead times"
+
+# shellcheck disable=SC2329  # gh is used by collect(), sourced from ai-stats.sh
+LIVE_REPORT="$(gh() { cat "$FAIL_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha)"
+assert_contains "$LIVE_REPORT" "Unmarked bug issues: 3 of 5" "a live report counts bugs without a valid marker"
+# shellcheck disable=SC2329  # gh is used by collect(), sourced from ai-stats.sh
+LIVE_SINCE="$(gh() { cat "$FAIL_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha --since 2026-11-06)"
+assert_contains "$LIVE_SINCE" "Unmarked bug issues: 3 of 4" "--since applies to the bug issue's creation date"
+
+EMPTY_FILE="$(mktemp)"; echo '[]' > "$EMPTY_FILE"
+assert_contains "$(bash "$SCRIPT" --from "$EMPTY_FILE")" "| PR opened → merged | - | - | 0 | 0 |" "no records, no division error"
+rm -f "$EMPTY_FILE"
+
 # --- enrichment correlation -------------------------------------------------
 
 section "enrichment correlation"
