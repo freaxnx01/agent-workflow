@@ -467,6 +467,7 @@ BIG_FIXTURE="$(mktemp)"
 jq -c '.data.repository.issues.nodes |= [range(0; 400) as $k | .[]
          | .number += $k * 1000 | if $k > 0 then .body = null else . end]' \
   "$FAIL_FIXTURE" > "$BIG_FIXTURE"
+# shellcheck disable=SC2317,SC2329  # gh is a mock, called inside main
 BIG_REPORT="$(gh() { cat "$BIG_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha 2>&1)" || true
 rm -f "$BIG_FIXTURE"
 assert_contains "$BIG_REPORT" "**Issues:** 1200" "collection survives more data than one argument can hold"
