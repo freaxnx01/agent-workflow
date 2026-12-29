@@ -28,6 +28,12 @@ Create a GitHub issue in the current repo with `gh issue create`.
   signal, see the linked convention.
 - **Body**: my notes, lightly cleaned up — keep my meaning, don't invent scope or
   pad. Add a short context line only if it's obvious from the repo.
+- **Caused-by**: when this is a bug issue and my notes establish the PR or issue
+  that caused it, add `<!-- caused-by: owner/repo#N -->` on its own line at the
+  end of the body, one line per cause, with the full `owner/repo`. `/ai-stats`
+  reads it for the change failure rate (#1099). Established means my notes name
+  the PR or issue. **Never guess the cause**: without evidence leave the marker
+  out, and don't ask for it.
 - **Label**: `needs-enrichment` (always). If that label doesn't exist yet, create
   it first (`gh label create needs-enrichment` with a sensible color), then retry.
 - **Milestone**: see [Milestone selection (GitHub)](#milestone-selection-github)
