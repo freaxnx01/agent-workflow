@@ -46,6 +46,9 @@ Introduce an **agent abstraction layer** with five elements:
   which has no workflow-input tier today.
 + A new script `scripts/classify-agent.sh` performs the decision and
   emits `agent=...` and `reason=...` to `$GITHUB_OUTPUT`.
+  Since #516 it also exports `AGENT_ESCALATED=true|false` to `$GITHUB_ENV`: `true`
+  after a retry escalation or the credential guard, and `classify-task.sh` then uses
+  `ESCALATE_MODEL` without its keyword heuristic.
 
 #### 2. Result-shape contract
 
