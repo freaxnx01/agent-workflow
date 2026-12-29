@@ -361,7 +361,7 @@ integration and the Project stays current; nothing is uploaded by hand.
 | [`ai-instructions`](https://github.com/freaxnx01/ai-instructions) | Agent instruction content: `base-instructions.md` + per-stack overlays |
 | [`config`](https://github.com/freaxnx01/config) | Machine setup: shell, oh-my-posh prompt, Windows tooling. No Claude content |
 
-# FILE: agent-workflow/docs/FACTORY-MAP.md (@7d11839)
+# FILE: agent-workflow/docs/FACTORY-MAP.md (@2ad12f1)
 
 # Software Factory — Repo Map
 
@@ -525,11 +525,17 @@ Two traps when setting this on a consumer:
   credential guard falls back to Claude when the key is absent, so a repo can
   run Claude by accident and flip to the fleet default the moment that secret is
   added for any reason. Declare `agent: claude` explicitly rather than relying on
-  a missing credential.
+  a missing credential. The guard also counts as an escalation (#516), and
+  unlike the retry escalation it is a standing condition rather than a
+  per-attempt one: every dispatch on that repo runs `escalate-model` and
+  `classify-task.sh`'s keyword triage never runs, so neither the Opus
+  escalation for architecture work nor the Haiku saving for trivial edits is
+  available there.
 
-Selecting `claude` also re-enables `classify-task.sh`'s keyword escalation, which
-is Claude-only — under `opencode` every run is pinned to the default model with no
-per-task triage.
+Selecting `claude` **explicitly** — the `agent: claude` input or an
+`agent:claude` label — also re-enables `classify-task.sh`'s keyword escalation,
+which is Claude-only. Under `opencode`, and on the credential-guard fallback
+above, every run is pinned to one model with no per-task triage.
 
 > **Note on the `bridge` row.** An earlier revision of this map described
 > `bridge` as "a Go MCP server". That was wrong, and it was wrong for a
@@ -741,7 +747,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@f862535)
+# FILE: agent-workflow/docs/DECISIONS.md (@eb30218)
 
 # Architecture Decisions
 
@@ -791,6 +797,9 @@ Introduce an **agent abstraction layer** with five elements:
   which has no workflow-input tier today.
 + A new script `scripts/classify-agent.sh` performs the decision and
   emits `agent=...` and `reason=...` to `$GITHUB_OUTPUT`.
+  Since #516 it also exports `AGENT_ESCALATED=true|false` to `$GITHUB_ENV`: `true`
+  after a retry escalation or the credential guard, and `classify-task.sh` then uses
+  `ESCALATE_MODEL` without its keyword heuristic.
 
 #### 2. Result-shape contract
 
@@ -2850,6 +2859,22 @@ rendered Markdown.
    out of the field, so there is nothing to prefix-match). A consumer offering
    Merge requires both `verdict == "approve"` and that match, and treats
    everything else — including `block` and `review_failed` — as not approved.
+
+   > **Amended 2026-12-19 (#507):** "a head carries at most one review comment"
+   > no longer holds. `post_or_skip` now dedupes on head **and** verdict: a
+   > re-run at the same head that reaches a *different* verdict posts a second
+   > comment instead of stranding findings nobody has seen, and only a re-run
+   > reproducing that head's current verdict still posts nothing. So a head may
+   > carry several review comments, each with its own marker — one marker per
+   > comment, and a posted marker is still never edited.
+   >
+   > The rest of the item is unchanged and is now load-bearing: **the verdict
+   > for a head is the *latest* marker whose `head_sha` equals that head**, not
+   > the first and not "the only one". A consumer that reads the first matching
+   > marker — which the superseded uniqueness claim made look safe — will serve
+   > a superseded verdict; it must take the last match. Comment bodies arrive
+   > from the forge in chronological order, so "latest" is the last matching
+   > marker in that order.
 
 6. **`exhausted` describes the final review on a head, not "the PR is held."**
    The "Review held: self-fix exhausted after N/M iteration(s)" comment is posted
