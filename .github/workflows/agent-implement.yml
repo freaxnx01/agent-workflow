@@ -2898,6 +2898,8 @@ jobs:
     if: ${{ !cancelled() && needs.ai_review_human_merge.result == 'success' }}
     runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
     timeout-minutes: 15
+    env:
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
     permissions:
       contents: read
       pull-requests: write
@@ -2906,6 +2908,18 @@ jobs:
       merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
       ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
     steps:
+      - name: Mint pipeline App token (optional)
+        # #788: github.token is refused markPullRequestReadyForReview on an
+        # App-authored PR, so the promote step needs the App token. Nothing else
+        # here uses it, and the gate never pushes or merges. Each job mints its
+        # own: a job output is not secret-masked.
+        id: app_token
+        if: ${{ env.PIPELINE_APP_ID != '' }}
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ secrets.PIPELINE_APP_ID }}
+          private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+
       - name: Checkout consumer repo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
@@ -2948,6 +2962,9 @@ jobs:
         run: |
           log="$RUNNER_TEMP_DIR/gh-mock.log"
           : > "$log"
+          # The promote script reads isDraft before and after gh pr ready (#788).
+          printf 'true\n' > "$RUNNER_TEMP_DIR/draft.txt"; printf 'false\n' > "$RUNNER_TEMP_DIR/ready.txt"
+          printf -- '--json isDraft\t%s|%s\n' "$RUNNER_TEMP_DIR/draft.txt" "$RUNNER_TEMP_DIR/ready.txt" > "$RUNNER_TEMP_DIR/gh-stdout.map"
           # The stub PR must satisfy find-pipeline-pr.sh's verification (#343):
           # a candidate is only accepted when it actually closes the issue. So
           # the canned JSON carries the closingIssuesReferences a real
@@ -2958,6 +2975,7 @@ jobs:
           {
             printf 'PATH=%s/.claude-pipeline/tests/mocks:%s\n' "$WORKSPACE" "$PATH"
             printf 'GH_MOCK_LOG=%s\n' "$log"
+            printf 'GH_MOCK_STDOUT_MAP=%s\n' "$RUNNER_TEMP_DIR/gh-stdout.map"
             printf 'PIPELINE_PRS_JSON=[{"number":9999,"isDraft":true,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"closingIssuesReferences":[{"number":%s,"repository":{"name":"%s","owner":{"login":"%s"}}}]}]\n' \
               "$STUB_ISSUE" "$name" "$owner"
           } >> "$GITHUB_ENV"
@@ -3016,7 +3034,10 @@ jobs:
       - name: Promote draft to ready (human-merge — no auto-merge)
         if: steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage != 'partial')
         env:
-          GH_TOKEN: ${{ github.token }}
+          # #788: the App token promotes; the comment and label stay on
+          # github.token, so their author stays github-actions[bot].
+          GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
+          COMMENT_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
           # #263: agent text reaches the script through env only, never through

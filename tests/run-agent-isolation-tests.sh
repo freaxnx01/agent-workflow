@@ -40,7 +40,8 @@ AGENT = ("anthropics/claude-code-base-action", "opencode run", "review-pr.sh", "
 DECIDE = ("classify-failure.sh", "pipeline-pause.sh", "notify-ntfy.sh", "retry-dispatch.sh",
           "post-run-report.sh", "plan-coverage-step.sh", "check-pr-checks-runnable.sh",
           "ensure-issue-labels.sh", "check-merge-envelope.sh", "post-auto-review-block.sh",
-          "check-verdict-binding.sh", "gh pr merge", "gh pr ready", "outcome=")
+          "check-verdict-binding.sh", "gh pr merge", "gh pr ready",
+          "promote-human-merge.sh", "outcome=")
 def text(step): return f'{step.get("uses","")}\n{step.get("run","")}'
 problems = []
 for name, job in jobs.items():
@@ -407,6 +408,11 @@ mutate_agent_gets_private_key() {
 mutate_unlisted_mint() {
   yaml_edit "$1" 'm = copy.deepcopy(step("post_agent_token")); m["id"] = "extra_token"; steps.insert(steps.index(step("verify_pr")), m)'
 }
+# #788: the human-merge promotion moved into a script (#1006), out of reach of
+# the "gh pr ready" marker.
+mutate_promote_after_agent() {
+  yaml_edit "$1" 'steps.append({"name": "Promote", "run": "bash .claude-pipeline/scripts/promote-human-merge.sh"})'
+}
 mutate_drop_post_mint() { yaml_edit "$1" 'steps.remove(step("post_agent_token"))'; }
 # move_after <path> <step id> <anchor id> — moves the step to just after the anchor.
 move_after() {
@@ -449,6 +455,7 @@ POST_MINT_MUTATORS=(
   "mutate_job_env_post_token|job-level env mentions post_agent_token"
   "mutate_agent_gets_private_key|'Run Claude Agent SDK' exposes PIPELINE_APP_PRIVATE_KEY"
   "mutate_unlisted_mint|unlisted mint 'extra_token'"
+  "mutate_promote_after_agent|'Promote' runs promote-human-merge.sh after an agent step"
   "mutate_drop_post_mint|implement/post_agent_token: no create-github-app-token step"
   "mutate_drop_snapshot|no post_agent_snapshot step"
   "mutate_snapshot_after_agent|post_agent_snapshot runs after the agent step"
