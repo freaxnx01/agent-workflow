@@ -51,7 +51,11 @@ below):
    - the gate workflow has completed a run on the default branch;
    - it has completed a run for a **pull request** — proof it runs on PRs at
      all, not merely that a trigger is declared somewhere in its YAML;
-   - the default branch has protection requiring **at least one** status check.
+   - the default branch requires **at least one** status check — through
+     classic branch protection or, when there is no classic rule at all,
+     through an **active** ruleset (#512). Rulesets in `evaluate` or
+     `disabled` enforcement mode do not count: the rules endpoint does not
+     return them.
 
    No auto-merge on an unrun gate (#263), and none behind a gate that gates
    nothing (#381).
@@ -297,7 +301,7 @@ script:
 |---|---|
 | `disabled: <path> present` | The kill switch is on; nothing was read |
 | `already running — exiting` | Another run (timer or shell) holds the lock |
-| `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection — which this endpoint also reports when the token cannot read protection, so the reason names both — or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)` and `(protection)`) — reason names which |
+| `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection or ruleset requiring status checks — the classic endpoint 404s both when the branch is bare and when the token cannot read protection, and the ruleset fallback found nothing either, so the reason names both — or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)`, `(protection)` and `(rulesets)`) — reason names which |
 | `no candidates` | The repo is eligible and the candidate query succeeded; genuinely nothing was enrichable |
 | `skipped (candidate query failed)` | The repo passed `repo_eligible`, but the candidate query (`gh issue list`) itself failed — distinct from `no candidates` (query succeeded, returned nothing) and distinct from the `skipped (<reason>)` row above (that one is `repo_eligible` failing to read `agent.yml`/its metadata, not `gh issue list` failing to list issues) |
 | `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` did not leave every label in place before the first dispatch of this run — either the call broke outright (#380) or a single label is still missing after its create, e.g. a token without `issues: write` (#383; the lane runs the script with `ENSURE_LABELS_STRICT=1`, so a per-label failure exits 64 instead of being reported as `present:`). The repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent. A repo whose token cannot create labels keeps hitting this on every run, and no issue is touched — so no `needs-human` is raised either; the log line is the only signal |
