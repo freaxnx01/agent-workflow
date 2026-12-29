@@ -461,6 +461,17 @@ assert_contains "$LIVE_REPORT" "Unmarked bug issues: 3 of 5" "a live report coun
 LIVE_SINCE="$(gh() { cat "$FAIL_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha --since 2026-11-06)"
 assert_contains "$LIVE_SINCE" "Unmarked bug issues: 3 of 4" "--since applies to the bug issue's creation date"
 
+# Linux caps a single argument at 128 KiB. Two real repos already exceed that,
+# so records and bugs must reach jq through files, never through --argjson.
+BIG_FIXTURE="$(mktemp)"
+jq -c '.data.repository.issues.nodes |= [range(0; 400) as $k | .[]
+         | .number += $k * 1000 | if $k > 0 then .body = null else . end]' \
+  "$FAIL_FIXTURE" > "$BIG_FIXTURE"
+BIG_REPORT="$(gh() { cat "$BIG_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha 2>&1)" || true
+rm -f "$BIG_FIXTURE"
+assert_contains "$BIG_REPORT" "**Issues:** 1200" "collection survives more data than one argument can hold"
+assert_contains "$BIG_REPORT" "Unmarked bug issues: 1998 of 2000" "the bug list survives it too"
+
 EMPTY_FILE="$(mktemp)"; echo '[]' > "$EMPTY_FILE"
 assert_contains "$(bash "$SCRIPT" --from "$EMPTY_FILE")" "| PR opened → merged | - | - | 0 | 0 |" "no records, no division error"
 rm -f "$EMPTY_FILE"

@@ -300,26 +300,23 @@ EOF
 attach_program() {
   cat <<'EOF'
 def norm($repo; $n): ($repo + "#" + ($n | tostring) | ascii_downcase);
-.records as $recs | .bugs as $bugs
-| $recs
+# Bugs indexed by the ref they name, so the join is not records x bugs.
+(reduce (.bugs[] | . as $b | .causes[] | {key: ., bug: $b}) as $e ({}; .[$e.key] += [$e.bug])) as $by_cause
+| .records
 | map(
     . as $r
     | ($r.prs // []) as $prs
-    | (norm($r.repo; $r.issue)) as $self
+    | ([ $prs[].merged_at | select(. != null) ] | max) as $latest_merge
+    # A named PR comes before the issue itself: group_by is stable, so `first`
+    # keeps that PR's own merge time when a bug names both.
+    | ( [ $prs[] | {key: norm(.repo; .number), merged_at} ]
+      + [ {key: norm($r.repo; $r.issue), merged_at: $latest_merge} ] ) as $targets
     | $r + { failure_refs: (
-        [ $bugs[]
+        [ $targets[] as $t
+          | ($by_cause[$t.key] // [])[]
           | select((.repo == $r.repo and .issue == $r.issue) | not)
-          | . as $b
-          | ( [ $prs[] | select(norm(.repo; .number) as $pn | $b.causes | index($pn) != null) ]
-              | first ) as $direct
-          | select( ($direct != null) or (($b.causes | index($self)) != null) )
-          | { ref: "\($b.repo)#\($b.issue)",
-              at: $b.at,
-              merged_at: ( if $direct != null then $direct.merged_at
-                           else ( [$prs[].merged_at] | map(select(. != null))
-                                  | if length == 0 then null else max end )
-                           end ) }
-        ] | sort_by(.ref) )
+          | {ref: "\(.repo)#\(.issue)", at, merged_at: $t.merged_at} ]
+        | group_by(.ref) | map(first) )
       }
   )
 EOF
@@ -336,9 +333,11 @@ collect() {
     records_all+="$(jq -rs --arg repo "$repo" "$(shape_program)" <<< "$pages" | jq -s '.')"$'\n'
     bugs_all+="$(jq -rs --arg repo "$repo" "$(bugs_program)" <<< "$pages" | jq -s '.')"$'\n'
   done
-  jq -n --argjson records "$(jq -s 'add // []' <<< "$records_all")" \
-        --argjson bugs "$(jq -s 'add // []' <<< "$bugs_all")" \
-        '{records: $records, bugs: $bugs}'
+  # Files, not --argjson: Linux caps one argument at 128 KiB, which two repos
+  # already exceed.
+  jq -n --slurpfile records <(printf '%s' "$records_all") \
+        --slurpfile bugs <(printf '%s' "$bugs_all") \
+        '{records: ($records | add // []), bugs: ($bugs | add // [])}'
 }
 
 # --- grading ----------------------------------------------------------------
@@ -476,7 +475,7 @@ EOF
 
 render_report() {
   local records="$1" bugs_file="$2"
-  jq -r --arg since "$SINCE" --arg limit "$ROW_LIMIT" --argjson bugs "$(cat "$bugs_file")" '
+  jq -r --arg since "$SINCE" --arg limit "$ROW_LIMIT" --slurpfile bugs_doc "$bugs_file" '
     def pct(n; d): if d == 0 then "n/a" else "\((n / d * 100) | round)%" end;
     def sum(f): [.[] | f] | add // 0;
     def money(v): (v * 100 | round) as $c
@@ -514,7 +513,8 @@ render_report() {
           | "| \($k) | \($failed) | \($closed | length) | \(pct($failed; $closed | length)) | \($openw | length) (\($failed_open)) | \($unk) |"
         end;
 
-    .kept as $all
+    $bugs_doc[0] as $bugs
+    | .kept as $all
     | .excluded as $excluded
     | $all
     | (map(.runs[]))                                  as $runs
