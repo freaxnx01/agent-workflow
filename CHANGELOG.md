@@ -21,9 +21,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/enrich-<n>`, never a direct push at `main`; a new Step 2.6 resumes a
   cut-off run from its pushed draft branch, never a finished run's old plan, and
   hands an interactive user's checkout back on its starting branch; ad-hoc
-  files go in a per-issue scratchpad subfolder, with no stdlib-named helper scripts; and a refused
-  compound snippet may be split once into plain commands (#455). GitHub only —
-  the Forgejo and Azure DevOps sections are unchanged.
+  files go in a per-issue scratchpad subfolder, with no stdlib-named helper
+  scripts; and a refused compound snippet may be split once into plain commands
+  (#455). GitHub only — the Forgejo and Azure DevOps sections are unchanged.
+- **human-merge lane:** a PR opened by the pipeline App is now really promoted to
+  ready. The gate uses the App token when one is configured, claims the promotion
+  only after reading the draft state back, and otherwise fails with a comment
+  asking a human to mark the PR ready (#788).
+- **model triage:** `classify-task.sh` no longer reads the inlined implementation
+  plan. Keywords are graded on the description above `## Implementation Plan`
+  only, a plan of 3 or more tasks vetoes the trivial-edit (Haiku) branch, and an
+  agent that `classify-agent.sh` escalated — by retry or by the credential guard
+  — runs `escalate-model` with the heuristic skipped. An explicit `model:*` label
+  still wins. Fixes a Haiku run that shipped 3 of 8 planned tasks, and two retries
+  that landed on Opus off `migrate()` in a plan (#516).
+  Note the credential guard is permanent, not per-attempt: a repo left on the
+  workflow's default `agent: opencode` with no `OPENROUTER_API_KEY` is escalated
+  on every dispatch, so it now runs `escalate-model` for every issue and gets no
+  keyword triage at all. Declare `agent: claude` to keep per-issue triage there.
 - **enrich-batch:** a batch session can enrich a repo it is not checked out in.
   `--repo <owner/name>` names the target, a new Step 0 resolves a clone of it
   and the credentials that can write its labels, dispatch creates each

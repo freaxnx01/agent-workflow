@@ -19,6 +19,7 @@
 # Functions:
 #   plan_workflow_paths                stdin text -> unique workflow paths, one per line. Query.
 #   plan_section                       stdin issue body -> its "## Implementation Plan" section (to the next /enrich-owned heading). Query.
+#   body_before_plan                   stdin issue body -> the text above its "## Implementation Plan" heading. Query.
 #   agent_yml_sets_workflows_write     stdin agent.yml -> exit 0 when the implement job sets the input. Query.
 #   workflow_warning_enrich <path>...  the /enrich warning text. Query.
 #   workflow_stop_implement <path>...  the /gh:implement stop text. Query.
@@ -97,6 +98,26 @@ plan_section() {
       else if (h in end_heading) on = 0
     }
     on { print }
+  '
+}
+
+# stdin issue body -> the text above its `## Implementation Plan` heading: the
+# human description, without the plan /enrich inlined below it. The near-inverse
+# of `plan_section`, for readers that must grade the description alone —
+# classify-task.sh's keyword heuristic, which otherwise reads an inlined plan's
+# code and test names as a signal about the work (#516).
+#
+# The cut runs to the end of the input, not to the plan's closing heading: an
+# inlined plan carries its own `##` headings (`## Global Constraints`,
+# `## Review Focus`, `## Spec`), so there is no heading after the plan that
+# reliably belongs to the description again.
+#
+# Same heading contract as `plan_section`: a case-insensitive prefix match,
+# outside fences. A body with no such heading passes through whole.
+body_before_plan() {
+  awk "$_FENCE_AWK"'
+    !skip && tolower($0) ~ /^## implementation plan/ { exit }
+    { print }
   '
 }
 
