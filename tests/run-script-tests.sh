@@ -5992,24 +5992,24 @@ fi
 assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'ref: ..{ inputs.pipeline-ref' || true)" "7" \
   "the seven pipeline-ref checkouts are still present and untouched"
 
-# Both review jobs and the implement gate must mint their own token. Passing one
+# Both review jobs and every gate must mint their own token. Passing one
 # between jobs via a job output is not an option: job outputs are not
 # secret-masked.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "5" \
-  "all five jobs that call the App mint their own token"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'id: app_token' || true)" "6" \
+  "all six jobs that call the App mint their own token"
 
 # The mint's if: tests env.PIPELINE_APP_ID because the secrets context is not
 # available in if:. Without the job-level env line the condition evaluates
 # empty and the step silently never runs.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "5" \
-  "all five jobs declare PIPELINE_APP_ID at job level"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -c 'PIPELINE_APP_ID: ..{ secrets' || true)" "6" \
+  "all six jobs declare PIPELINE_APP_ID at job level"
 
 # self-fix pushes; it must not be handed the ambient token.
 # #1026: verify_pr's GH_TOKEN now starts with the post-agent mint and falls
 # back to app_token, so it is counted by either first token. Its pre-#1026
 # fallback (verify_pr_fallback) is one more implement reader.
-assert_equals "$(printf '%s' "$wf430_exec" | grep -cE 'GH_TOKEN: ..\{ steps\.(app_token|post_agent_token)' || true)" "18" \
-  "8 implement (incl. the Agent SDK run, #752, and the #1026 fallback verify) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge (#482, #535, #752, #1554)"
+assert_equals "$(printf '%s' "$wf430_exec" | grep -cE 'GH_TOKEN: ..\{ steps\.(app_token|post_agent_token)' || true)" "19" \
+  "8 implement (incl. the Agent SDK run, #752, and the #1026 fallback verify) + 4 implement gate + 2 self-fix + 4 AI-merge gate: checks readers + coverage + the auto-merge + 1 human-merge gate: the promotion (#482, #535, #752, #1554, #788)"
 
 section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
 aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"

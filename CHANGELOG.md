@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **human-merge lane:** a PR opened by the pipeline App is now really promoted to
+  ready. The gate uses the App token when one is configured, claims the promotion
+  only after reading the draft state back, and otherwise fails with a comment
+  asking a human to mark the PR ready (#788).
 - **model triage:** `classify-task.sh` no longer reads the inlined implementation
   plan. Keywords are graded on the description above `## Implementation Plan`
   only, a plan of 3 or more tasks vetoes the trivial-edit (Haiku) branch, and an
