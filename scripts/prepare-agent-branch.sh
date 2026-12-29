@@ -256,15 +256,16 @@ HOOK
 
 # remove_old_hook <path> — undoes an earlier run's install that was not cleaned
 # up, also where a hook manager renamed our hook: the consumer's hook goes back
-# to where ours is. The workflow's removal step does the same.
+# to where ours is, unless it is the manager's own hook, already back in place:
+# that one would then call itself without end. The workflow's removal step does the same.
 remove_old_hook() {
   local hook="$1" file
   for file in "$hook"*; do
     grep -qsxF -- "$HOOK_MARKER" "$file" || continue
-    if [[ -e "$hook.consumer" || -L "$hook.consumer" ]]; then
+    if [[ -e "$hook.consumer" || -L "$hook.consumer" ]] && ! cmp -s "$hook.consumer" "$hook"; then
       mv -f "$hook.consumer" "$file" || return 1
     else
-      rm -f "$file" || return 1
+      rm -f "$file" "$hook.consumer" || return 1
     fi
   done
 }

@@ -995,7 +995,17 @@ wf_step remove_pre_push_hook || true
 assert_eq "hook_renamed: the manager's hook stays" "# manager" "$(sed -n 2p "$hooks/pre-push")"
 assert_eq "hook_renamed: the consumer hook takes ours' place" "# lfs" "$(sed -n 2p "$hooks/pre-push.legacy")"
 assert_eq "hook_renamed: no hook of ours is left" "" "$(grep -lF 'agent-workflow: default-branch guard' "$hooks"/* || true)"
-rm -f "$hooks/pre-push.legacy"; printf '#!/bin/sh\n# lfs\n' > "$hooks/pre-push"
+# The manager was there before us and was installed again during the run: putting
+# its set-aside copy in ours' place would make it call itself without end.
+mv "$hooks/pre-push.legacy" "$T/lfs-hook"
+( cd "$WORK" || exit 99
+  ISSUE_NUMBER=7 DEFAULT_BRANCH=main RUN_ID=1 REPO=o/r PIPELINE_PRS_JSON='[]' \
+    bash "$ROOT/scripts/prepare-agent-branch.sh" ) >/dev/null 2>&1
+mv "$hooks/pre-push" "$hooks/pre-push.legacy"; cp "$hooks/pre-push.consumer" "$hooks/pre-push"
+wf_step remove_pre_push_hook || true
+assert_eq "hook_bothsides: only the manager's hook is left" "pre-push" \
+  "$(cd "$hooks" && printf '%s\n' pre-push* | grep -v sample)"
+printf '#!/bin/sh\n# lfs\n' > "$hooks/pre-push"
 wf_step remove_pre_push_hook || true
 assert_eq "hook_removed: a hook that is not ours is left alone" "# lfs" "$(sed -n 2p "$hooks/pre-push")"
 

@@ -470,6 +470,10 @@ manager_takes_over
 commit_work agent-work
 assert_eq "bothsides: the push ends" "0" "$(timeout 20 bash -c "$(declare -f push_work); $(declare -p WORK T | tr '\n' ';') push_work HEAD:feature")"
 assert_eq "bothsides: refused" "1" "$(push_work HEAD:main)"
+git -C "$WORK" checkout -q main
+run_prepare
+assert_eq "bothsides, next run: no hook is left under the manager's name" "pre-push pre-push.consumer" \
+  "$(cd "$WORK/.git/hooks" && printf '%s\n' pre-push* | grep -v sample | paste -sd' ')"
 
 section "push-agent-commits.sh works from a prepared fresh branch"
 fresh_case pushfresh

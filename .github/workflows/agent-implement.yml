@@ -1532,7 +1532,8 @@ jobs:
         # #743: a self-hosted runner keeps .git/hooks between jobs, and another
         # workflow on this checkout may push the default branch on purpose.
         # Only our hook goes, also where a hook manager renamed it; a consumer
-        # hook set aside takes its place.
+        # hook set aside takes its place, unless the manager put that same hook
+        # back already: it would call itself without end.
         id: remove_pre_push_hook
         if: ${{ always() && !inputs.stub-claude }}
         shell: /bin/bash -p -e {0}
@@ -1546,7 +1547,7 @@ jobs:
           PATH=/usr/bin:/bin
           for f in "$HOOK"*; do
             grep -qsxF '# agent-workflow: default-branch guard' "$f" || continue
-            if [[ -e "$HOOK.consumer" || -L "$HOOK.consumer" ]]; then mv -f "$HOOK.consumer" "$f"; else rm -f "$f"; fi
+            if [[ -e "$HOOK.consumer" || -L "$HOOK.consumer" ]] && ! cmp -s "$HOOK.consumer" "$HOOK"; then mv -f "$HOOK.consumer" "$f"; else rm -f "$f" "$HOOK.consumer"; fi
           done
 
       - name: Remove the restored post-agent scripts
