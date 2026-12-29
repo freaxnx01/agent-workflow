@@ -255,6 +255,49 @@ assert_eq "$(jq -c '.[] | select(.issue == 1) | [.lane,.source,.enrichment_sourc
   "a dump from before #843 grades with every new field unknown"
 assert_eq "$(grade_of "$OLD" 1)" "A" "old dumps still grade as before"
 
+# --- derivation: lead time and failure (#1099) -------------------------------
+
+section "derivation — lead time and failure (#1099)"
+
+derive() { # <record overrides as JSON> [extra ai-stats args...] -> the five fields
+  local file overrides="$1"; shift; file="$(mktemp)"
+  jq -n --argjson o "$overrides" '[{repo:"acme/alpha", issue:1, title:"t", state:"CLOSED",
+    dispatches:["2026-11-01T10:00:00Z"], shipped_prs:[901], runs:[],
+    prs:[{repo:"acme/alpha",number:901,created_at:"2026-11-01T10:30:00Z",merged_at:"2026-11-01T12:00:00Z"}],
+    failure_refs:[]} + $o]' > "$file"
+  AI_STATS_NOW="${NOW:-2026-12-01T00:00:00Z}" bash "$SCRIPT" --from "$file" --json "$@" \
+    | jq -c '.[0] | [.dispatch_to_pr_s, .pr_to_merge_s, .failure, .failure_window, .failed_by]'
+  rm -f "$file"
+}
+ref_at() { printf '{"failure_refs":[{"ref":"acme/alpha#9","at":"%s","merged_at":"2026-11-01T12:00:00Z"}]}' "$1"; }
+
+assert_eq "$(derive '{}')" '[1800,5400,"none","closed",[]]' "shipped, window closed, no known failure"
+assert_eq "$(derive "$(ref_at 2026-11-05T10:00:00Z)")" '[1800,5400,"failed","closed",["acme/alpha#9"]]' \
+  "a bug opened inside the window is a failure"
+assert_eq "$(derive "$(ref_at 2026-11-15T12:00:00Z)")" '[1800,5400,"failed","closed",["acme/alpha#9"]]' \
+  "exactly 14 days still counts"
+assert_eq "$(derive "$(ref_at 2026-11-15T12:00:01Z)")" '[1800,5400,"none","closed",[]]' \
+  "one second later does not"
+assert_eq "$(derive "$(ref_at 2026-11-01T11:00:00Z)")" '[1800,5400,"none","closed",[]]' \
+  "a bug opened before the merge does not count"
+assert_eq "$(NOW=2026-11-05T00:00:00Z derive '{}')" '[1800,5400,"none","open",[]]' \
+  "a recent merge has an open window"
+assert_eq "$(derive '{"prs":[
+    {"repo":"acme/alpha","number":901,"created_at":"2026-11-01T10:30:00Z","merged_at":"2026-11-01T12:00:00Z"},
+    {"repo":"acme/alpha","number":902,"created_at":"2026-11-01T11:00:00Z","merged_at":"2026-11-01T13:30:00Z"}]}')" \
+  '[1800,10800,"none","closed",[]]' "several PRs: earliest creation, latest merge"
+assert_eq "$(derive '{"dispatches":["2026-11-01T10:00:00Z","2026-11-01T10:20:00Z"]}' --since 2026-11-01T10:10:00Z)" \
+  '[1800,5400,"none","closed",[]]' "--since does not move the start of the lead time"
+assert_eq "$(derive '{"prs":[{"repo":"acme/alpha","number":901,"created_at":null,"merged_at":null}]}')" \
+  '[null,null,"unknown","unknown",[]]' "missing timestamps read unknown"
+assert_eq "$(derive '{"dispatches":["2026-11-01T11:00:00Z"]}')" '[null,5400,"none","closed",[]]' \
+  "a PR older than the first dispatch has no dispatch-to-PR time"
+assert_eq "$(derive '{"shipped_prs":[],"prs":[]}')" '[null,null,"unknown","unknown",[]]' \
+  "an unshipped issue has no lead time and no failure state"
+assert_eq "$(jq -c '.[] | select(.issue == 1 and .repo == "acme/alpha")
+    | [.dispatch_to_pr_s,.pr_to_merge_s,.failure,.failure_window,.failed_by]' <<< "$OLD")" \
+  '[null,null,"unknown","unknown",[]]' "a dump from before #1099 reads unknown throughout"
+
 # --- report rendering: the provenance tables (#843) --------------------------
 #
 # The main report fixture predates #843, so every provenance field reads unknown

@@ -80,6 +80,10 @@
 #                        repos are still listed at the foot of the report.
 #   --no-exclude         Keep every repo, including the defaults above.
 #
+# Env:
+#   AI_STATS_NOW  ISO time to use as "now" when deriving the change failure
+#                 rate's 14-day window. Test seam; defaults to the real time.
+#
 # Requires: gh (authenticated), jq.
 #
 # Exit codes:
@@ -349,7 +353,9 @@ grade_program() {
   cat <<'EOF'
 def cheap: 2;      # USD — an A must also have been cheap
 def costly: 10;    # USD — enough money to cap the grade at D
+def day14: 1209600; # seconds — the change failure rate's follow-up window
 def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+def notneg: if . < 0 then null else . end;
 
 # The review labels present at $until, replayed from the add/remove history.
 # Human-merge wins when both are set, as the pipeline itself decides it. The
@@ -404,6 +410,26 @@ map(
   | ($d | length) as $attempts
   | ([$r[].cost] | add // 0) as $cost
   | ((.shipped_prs | length) > 0) as $shipped
+  | (.dispatches | sort | first | epoch) as $first_dispatch
+  | (.prs // []) as $prs
+  | ( ($prs | length) > 0 and all($prs[]; .created_at != null and .merged_at != null) ) as $pr_ts_known
+  | (if $pr_ts_known then ($prs | map(.created_at | epoch) | min) else null end) as $earliest_created
+  | (if $pr_ts_known then ($prs | map(.merged_at   | epoch) | max) else null end) as $latest_merged
+  | (if $pr_ts_known then (($earliest_created - $first_dispatch) | notneg) else null end) as $dispatch_to_pr_s
+  | (if $pr_ts_known then (($latest_merged - $earliest_created)   | notneg) else null end) as $pr_to_merge_s
+  | (has("failure_refs")) as $has_refs
+  | (if $pr_ts_known then (if (($now | epoch) - $latest_merged) < day14 then "open" else "closed" end)
+     else "unknown" end) as $failure_window
+  | (if $pr_ts_known and $has_refs
+     then [ .failure_refs[]
+            | select(.merged_at != null)
+            | select((((.at | epoch) - (.merged_at | epoch)) as $diff | $diff >= 0 and $diff <= day14))
+            | .ref ]
+     else [] end) as $failed_by
+  | (if   ($pr_ts_known | not) then "unknown"
+     elif ($has_refs | not)    then "unknown"
+     elif ($failed_by | length) > 0 then "failed"
+     else "none" end) as $failure
   | $i + {
       dispatches: $d, runs: $r, attempts: $attempts,
       dispatch_events: $ev,
@@ -416,6 +442,11 @@ map(
       cost: ($cost * 100 | round / 100),
       shipped: $shipped,
       plan: ([$r[].plan // "unknown"] | (map(select(. != "unknown")) | first) // "unknown"),
+      dispatch_to_pr_s: $dispatch_to_pr_s,
+      pr_to_merge_s: $pr_to_merge_s,
+      failure: $failure,
+      failure_window: $failure_window,
+      failed_by: $failed_by,
       grade: (if   $shipped | not      then "F"
               elif $attempts > 3
                 or $cost >= costly     then "D"
@@ -593,11 +624,14 @@ main() {
     jq '.bugs' <<< "$collected" > "$RECORDS.bugs"
   fi
 
-  local excludes_json named_json
+  local excludes_json named_json now
   excludes_json="$(printf '%s\n' "${EXCLUDES[@]+"${EXCLUDES[@]}"}" | jq -Rs 'split("\n") | map(select(. != ""))')"
   named_json="$(printf '%s\n' "${REPOS[@]+"${REPOS[@]}"}" | jq -Rs 'split("\n") | map(select(. != ""))')"
+  # Test seam: AI_STATS_NOW pins "now" for the change failure rate so a test
+  # does not drift as real time passes (#1099).
+  now="${AI_STATS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
-  jq --arg since "$SINCE" "$(grade_program)" "$RECORDS" \
+  jq --arg since "$SINCE" --arg now "$now" "$(grade_program)" "$RECORDS" \
     | jq --argjson excludes "$excludes_json" --argjson named "$named_json" "$(partition_program)" \
     > "$RECORDS.graded"
 
