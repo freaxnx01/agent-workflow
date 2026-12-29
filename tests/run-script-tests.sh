@@ -3345,6 +3345,27 @@ assert_contains "$out" 'found=false'   "an all-false-positive result set exhaust
 assert_equals "$(cat "$ctr_fp")" "3"   "  → retried FIND_PR_RETRY_MAX times, then gave up"
 
 # Error paths
+# A lookup that failed is reported apart from "no PR" (#743), in $GITHUB_OUTPUT
+# only and only then, so every other result stays what it was.
+fp_fail="$(mktemp)"; printf 'pr list\tHTTP 502\n' > "$fp_fail"
+fp_none="$(mktemp)"; printf '[]' > "$fp_none"; fp_map="$(mktemp)"; printf 'pr list\t%s\n' "$fp_none" > "$fp_map"
+fp_gh() { find_pr_run env PATH="$ROOT/tests/mocks:$PATH" GH_MOCK_LOG=/dev/null FIND_PR_RETRY_SLEEP_CMD=: \
+  ISSUE_NUMBER=42 REPO=o/r "$@"; }
+out="$(fp_gh GH_MOCK_FAIL_MAP="$fp_fail")"
+assert_contains "$out" 'found=false'        "a failed gh call still reads as found=false"
+assert_contains "$out" 'lookup-failed=true' "a failed gh call is reported as a failed lookup (#743)"
+out="$(fp_gh GH_MOCK_STDOUT_MAP="$fp_map")"
+assert_equals "$(grep -c 'lookup-failed' <<<"$out" || true)" "0" "an empty list is not a failed lookup (#743)"
+rm -f "$fp_fail" "$fp_none" "$fp_map"
+
+# SKIP_FORK_PRS (#743): prepare-agent-branch.sh checks the head branch out from
+# this repo, where a fork's branch name can name another branch.
+fp_forks='[{"number":50,"isDraft":true,"isCrossRepository":false,"headRefOid":"own","author":{"login":"github-actions[bot]"},"body":"Closes #42"},{"number":51,"isDraft":true,"isCrossRepository":true,"headRefOid":"fork","author":{"login":"github-actions[bot]"},"body":"Closes #42"}]'
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r SKIP_FORK_PRS=1 PIPELINE_PRS_JSON="$fp_forks")"
+assert_contains "$out" 'pr-number=50' "SKIP_FORK_PRS=1 passes over a fork's PR"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PIPELINE_PRS_JSON="$fp_forks")"
+assert_contains "$out" 'pr-number=51' "without SKIP_FORK_PRS the selection is unchanged"
+
 ec="$(run_capture_ec env REPO=o/r bash "$FIND_PR")"
 assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
 

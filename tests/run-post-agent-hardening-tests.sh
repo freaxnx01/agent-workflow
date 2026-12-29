@@ -970,6 +970,16 @@ wf_step remove_pre_push_hook || true
 assert_eq "hook_removed: the consumer hook is back" "# lfs" "$(sed -n 2p "$hooks/pre-push")"
 if [[ ! -e "$hooks/pre-push.consumer" ]]; then pass "hook_removed: nothing left aside"; else
   fail "hook_removed: nothing left aside"; fi
+# A hook manager moved ours to pre-push.legacy and put its own in place.
+( cd "$WORK" || exit 99
+  ISSUE_NUMBER=7 DEFAULT_BRANCH=main RUN_ID=1 REPO=o/r PIPELINE_PRS_JSON='[]' \
+    bash "$ROOT/scripts/prepare-agent-branch.sh" ) >/dev/null 2>&1
+mv "$hooks/pre-push" "$hooks/pre-push.legacy"; printf '#!/bin/sh\n# manager\n' > "$hooks/pre-push"
+wf_step remove_pre_push_hook || true
+assert_eq "hook_renamed: the manager's hook stays" "# manager" "$(sed -n 2p "$hooks/pre-push")"
+assert_eq "hook_renamed: the consumer hook takes ours' place" "# lfs" "$(sed -n 2p "$hooks/pre-push.legacy")"
+assert_eq "hook_renamed: no hook of ours is left" "" "$(grep -lF 'agent-workflow: default-branch guard' "$hooks"/* || true)"
+rm -f "$hooks/pre-push.legacy"; printf '#!/bin/sh\n# lfs\n' > "$hooks/pre-push"
 wf_step remove_pre_push_hook || true
 assert_eq "hook_removed: a hook that is not ours is left alone" "# lfs" "$(sed -n 2p "$hooks/pre-push")"
 
