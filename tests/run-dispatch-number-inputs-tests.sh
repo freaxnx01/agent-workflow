@@ -87,7 +87,7 @@ assert_clean "a different input whose name extends a number input is not reporte
 check < <(printf '%s      pr-number: ${{ inputs.pr-number }}\n' "${DISPATCH/#on:/\"on\":}")
 assert_gap "forwards number input 'pr-number'" "a quoted \"on\": key is read like the bare one"
 
-check < "$ROOT/.github/workflows/agent.yml"
+check < <(printf 'on:\n  issues:\n    types: [labeled]\n\njobs:\n  claude:\n    uses: ./a.yml\n    with:\n      issue-number: ${{ github.event.issue.number }}\n')
 assert_clean "a caller without workflow_dispatch is clean"
 
 RC=0; bash "$CHECK" >/dev/null 2>&1 || RC=$?
