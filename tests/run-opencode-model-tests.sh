@@ -171,6 +171,13 @@ if [[ -r "$DEFAULTS_FIXTURE" ]]; then
     "defaults alone → doom_loop resolves to ask (the #525 failure)"
   assert_equals "$(resolve "$DEFAULTS" external_directory /tmp/x)" "ask" \
     "defaults alone → external_directory /tmp resolves to ask (game-rhyflitzer#226)"
+  # The run-42604007109 path (#566). The agent ran `cat /proc/version` while
+  # checking the toolchain; opencode logged
+  # `permission requested: external_directory (/proc/*); auto-rejecting` and the
+  # session went idle — 17 turns, $0.07, no branch, no PR. Pinning the default
+  # as `ask` is what makes the `allow` below mean something.
+  assert_equals "$(resolve "$DEFAULTS" external_directory /proc/version)" "ask" \
+    "defaults alone → external_directory /proc resolves to ask (the #566 failure)"
 
   # The injected block merges last, exactly as opencode merges userConfig last.
   EFFECTIVE="$(printf '%s' "$DEFAULTS" | jq -c --argjson p "$WANT_PERMISSIONS" '. + [$p]')"
@@ -187,6 +194,8 @@ if [[ -r "$DEFAULTS_FIXTURE" ]]; then
 doom_loop read
 external_directory /tmp/x
 external_directory /home/runner/work/_temp/x
+external_directory /proc/version
+external_directory /home/runner/work/game-rhyflifter/index.html
 read repo/.env
 read repo/.env.local
 read repo/.env.example
@@ -211,6 +220,17 @@ PROBES
     "injected block → a repeated read is allowed"
   assert_equals "$(resolve "$EFFECTIVE" external_directory /tmp/x)" "allow" \
     "injected block → reading back a /tmp helper is allowed"
+  # #566, the two paths that actually ended runs. A pseudo-filesystem read
+  # (`cat /proc/version`, run 42604007109) and a sibling of the checkout — the
+  # #353 agent mistyped `game-rhyflitzer` as `game-rhyflifter` (run 39326381307)
+  # and the read outside the workspace ended the session after one step.
+  # `external_directory: "allow"` is a bare string, so it becomes ONE rule with
+  # pattern `*`; these assert that the `*` really does cover paths with no
+  # `/tmp` or `_temp` prefix.
+  assert_equals "$(resolve "$EFFECTIVE" external_directory /proc/version)" "allow" \
+    "injected block → a /proc read is allowed (run 42604007109)"
+  assert_equals "$(resolve "$EFFECTIVE" external_directory /home/runner/work/game-rhyflifter/index.html)" "allow" \
+    "injected block → a sibling-checkout path is allowed (run 39326381307)"
 fi
 
 perm_out="$(bash "$PERM_CONFIG")"

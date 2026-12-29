@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.claude-pipeline` or changes agent startup configuration; the run then starts
   on a fresh branch, with a warning. A run that tampers with the post-agent
   snapshot now fails, because its pushes cannot be checked (#743).
+- **agent.yml:** this repo's own caller accepts the retry dispatch (`workflow_dispatch` with `issue-number` and `attempt`), so a failed run is retried instead of dying on HTTP 422 (#351)
 - **human-merge lane:** a PR opened by the pipeline App is now really promoted to
   ready. The gate uses the App token when one is configured, claims the promotion
   only after reading the draft state back, and otherwise fails with a comment
