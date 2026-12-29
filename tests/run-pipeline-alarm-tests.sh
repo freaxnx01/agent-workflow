@@ -22,10 +22,12 @@ MOCKS="$ROOT/tests/mocks"
 # scripts under test fall back to it, so a "missing REPO -> exit 2" assertion
 # passes locally and fails in CI (#354). Same list as run-script-tests.sh.
 # GITHUB_STEP_SUMMARY too: paused-issues.sh writes to it, and on a runner it
-# would otherwise land in the real job summary.
-unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_TOKEN GITHUB_STEP_SUMMARY \
+# would otherwise land in the real job summary. GITHUB_ENV for the same reason:
+# classify-agent.sh appends AGENT_ESCALATED to it (#516), which on a runner
+# would export the test's value to every later step of the real job.
+unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ENV GITHUB_ACTIONS GITHUB_TOKEN GITHUB_STEP_SUMMARY \
       REPO ISSUE_BODY ISSUE_LABELS ISSUE_JSON ISSUE_COMMENTS_JSON \
-      PR_NUMBER FIX_AGENT FIX_MODEL MODEL OPENROUTER_API_KEY
+      PR_NUMBER FIX_AGENT FIX_MODEL MODEL OPENROUTER_API_KEY AGENT_ESCALATED
 
 PASS=0
 FAIL=0

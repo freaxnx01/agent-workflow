@@ -36,6 +36,12 @@
 # Output:
 #   Writes `agent=<chosen>` and `reason=<text>` to $GITHUB_OUTPUT when set,
 #   and prints a one-line `chosen: <agent> (<reason>)` summary to stdout.
+#   Writes `AGENT_ESCALATED=true|false` to $GITHUB_ENV when set — true only for
+#   stages 2 and 4, the two that override what anyone asked for. classify-task.sh
+#   reads it and keeps ESCALATE_MODEL instead of running its body heuristic
+#   (#516). Job-wide env rather than a step output because the consumer's
+#   agent-implement.yml cannot be edited from here (#646); same route
+#   export-issue-context.sh uses for the issue context.
 #
 # Exit codes:
 #   0  success
@@ -79,6 +85,7 @@ fi
 
 chosen=''
 reason=''
+escalated=false
 while IFS= read -r label; do
   case "$label" in
     agent:claude)   chosen=claude;   reason='label agent:claude' ;;
@@ -97,6 +104,7 @@ ESCALATE_AGENT="${ESCALATE_AGENT:-claude}"
 if [[ -z "$chosen" && "$ESCALATE_ON_RETRY" != "false" ]] && (( ATTEMPT > 1 )); then
   chosen="$ESCALATE_AGENT"
   reason="retry escalation (attempt $ATTEMPT)"
+  escalated=true
 fi
 
 # --- 3) workflow input default ---------------------------------------------
@@ -119,6 +127,7 @@ has_openrouter_key() {
 if [[ "$chosen" == "opencode" ]] && ! has_openrouter_key; then
   chosen=claude
   reason="OPENROUTER_API_KEY unavailable — opencode not runnable, using claude"
+  escalated=true
 fi
 
 printf 'chosen: %s (%s)\n' "$chosen" "$reason"
@@ -126,4 +135,8 @@ printf 'chosen: %s (%s)\n' "$chosen" "$reason"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'agent=%s\n'  "$chosen" >> "$GITHUB_OUTPUT"
   printf 'reason=%s\n' "$reason" >> "$GITHUB_OUTPUT"
+fi
+
+if [[ -n "${GITHUB_ENV:-}" ]]; then
+  printf 'AGENT_ESCALATED=%s\n' "$escalated" >> "$GITHUB_ENV"
 fi
