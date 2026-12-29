@@ -9,7 +9,12 @@
 # review. So the pipeline picks the branch, not the agent:
 #
 #   * an open pipeline draft PR for the issue: its head branch, at the remote
-#     tip, so a re-dispatch continues the work instead of redoing it;
+#     tip, so a re-dispatch continues the work instead of redoing it. Not when
+#     the branch is a fork's, is not at the PR's head commit, tracks
+#     .claude-pipeline/ (it would replace the pipeline's scripts) or changes
+#     agent startup configuration (the CLI would run it with the model
+#     credential): an earlier agent wrote that branch and nobody reviewed it.
+#     Not covered: a script that unchanged settings already run as a hook;
 #   * otherwise a fresh ai/issue-<N>-<run-id> branch. The run id keeps it clear
 #     of a branch an earlier, closed attempt left on the remote, where a push
 #     would not fast-forward. "Re-run jobs" keeps the run id, so from the second
@@ -23,6 +28,7 @@
 # written. The hook only stops accidents: --no-verify, a tool that sets
 # core.hooksPath during the run (husky) or replaces the hook gets past it. The
 # check after the agent (check-default-branch-untouched.sh) still applies.
+# A hook left behind refuses nothing in another run (it compares GITHUB_RUN_ID).
 # The hook writes nothing and reads no git config: in the Claude sandbox
 # .git/config and .git/hooks are read-only.
 #
@@ -35,14 +41,16 @@
 #   RUN_ID            default $GITHUB_RUN_ID, else `local`.
 #   GITHUB_RUN_ATTEMPT  read when set (see above).
 #   REPO, AUTHOR_ALLOWLIST, GH_TOKEN, PIPELINE_PRS_JSON  passed through to
-#                     find-pipeline-pr.sh.
+#                     find-pipeline-pr.sh. REPO and GH_TOKEN also read the
+#                     merge base of the PR and the default branch.
 # Output, on stdout and in $GITHUB_OUTPUT:
 #   branch=<name>       the branch HEAD is on now
 #   pr-number=<n>       the PR being continued; empty for a fresh branch
 #   default-sha=<sha>   the remote default branch before the agent ran, for
 #                       check-default-branch-untouched.sh
 # Exit codes: 0 HEAD is on a work branch; 1 it could not leave the default
-# branch (the job must not reach the agent); 2 required env missing.
+# branch, or not restore the work tree after a failed checkout (the job must not
+# reach the agent); 2 required env missing.
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -55,7 +63,9 @@ fi
 RUN_ID="${RUN_ID:-${GITHUB_RUN_ID:-local}}"
 
 finder_out="$(mktemp)"
-trap 'rm -f "$finder_out"' EXIT
+tree_list="$(mktemp)"
+trap 'rm -f "$finder_out" "$tree_list"' EXIT
+start_sha="$(git rev-parse --verify 'HEAD^{commit}')"
 
 warn() { printf '::warning title=Work branch::%s\n' "$1"; }
 
@@ -69,18 +79,123 @@ finder_field() { sed -n "s/^$1=//p" "$finder_out" | tail -1; }
 # find_open_pr — fills $finder_out. PR_NUMBER is dropped: it would switch the
 # finder to its named-PR mode.
 find_open_pr() {
-  env -u PR_NUMBER GITHUB_OUTPUT="$finder_out" bash "$HERE/find-pipeline-pr.sh" >&2 && return 0
+  if env -u PR_NUMBER SKIP_FORK_PRS=1 GITHUB_OUTPUT="$finder_out" bash "$HERE/find-pipeline-pr.sh" >&2 \
+    && [[ "$(finder_field lookup-failed)" != true ]]; then
+    return 0
+  fi
   warn "the lookup of an open pipeline PR for issue ${ISSUE_NUMBER} failed; starting on a fresh branch."
   : > "$finder_out"
 }
 
-# checkout_pr_branch <ref> — HEAD on <ref> at its remote tip. --no-track: an
-# upstream would be written to .git/config, and nothing reads it (#835).
-checkout_pr_branch() {
-  local ref="$1"
-  git check-ref-format --branch "$ref" >/dev/null 2>&1 \
-    && git fetch -q --no-tags origin "+refs/heads/${ref}:refs/remotes/origin/${ref}" \
-    && git checkout -q --no-track -B "$ref" "refs/remotes/origin/${ref}"
+# --- May this PR branch be checked out? --------------------------------------
+# These run in conditions, where set -e is off: every step returns its failure
+# explicitly, and a failure means "do not continue the PR".
+
+# plain_path <path> — sets $plain: lower case, without non-ASCII bytes. A
+# case-insensitive or Unicode-folding filesystem opens such names as one file.
+plain_path() {
+  local LC_ALL=C
+  plain="${1//[^ -~]/}"
+  plain="${plain,,}"
+}
+
+is_pipeline_path() { [[ "$1" == .claude-pipeline || "$1" == .claude-pipeline/* ]]; }
+
+# is_startup_config <plain path> — files an agent CLI (Claude Code, OpenCode and
+# its Bun runtime) reads or runs before its first turn.
+is_startup_config() {
+  case "$1" in
+    .env.example) return 1 ;;
+    .claude | .claude/settings*.json | .claude/hooks | .claude/hooks/*) return 0 ;;
+    .mcp.json | opencode.json | opencode.jsonc | .opencode | .opencode/*) return 0 ;;
+    bunfig.toml | .env | .env.*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# tree_entries <commit> <predicate> — the tree's entries (mode, type, sha, path;
+# one shell-quoted line each) whose plain path satisfies the predicate.
+tree_entries() {
+  local entry plain
+  git ls-tree -r -z --full-tree "$1" > "$tree_list" || return 1
+  while IFS= read -r -d '' entry; do
+    plain_path "${entry#*$'\t'}"
+    if "$2" "$plain"; then printf '%q\n' "$entry"; fi
+  done < "$tree_list"
+}
+
+# merge_base <a> <b> — asked of GitHub: the checkout is shallow.
+merge_base() {
+  local sha
+  sha="$(gh api "repos/${REPO:-${GITHUB_REPOSITORY:-}}/compare/$1...$2?per_page=1" 2>/dev/null \
+    | jq -r '.merge_base_commit.sha // ""' 2>/dev/null)" || return 1
+  [[ "$sha" =~ ^[0-9a-f]{40,64}$ ]] || return 1
+  printf '%s' "$sha"
+}
+
+# startup_config_unchanged <pr sha> — the PR brings no startup configuration of
+# its own: it has what the default branch has, or, when that moved on, what it
+# branched off from. A symlink is refused: its target can change unseen.
+startup_config_unchanged() {
+  local theirs ours base
+  theirs="$(tree_entries "$1" is_startup_config)" || return 1
+  # %q writes an entry as $'<mode> ...', because of the tab in it.
+  [[ "$theirs" != *"\$'120000 "* ]] || return 1
+  ours="$(tree_entries "$start_sha" is_startup_config)" || return 1
+  [[ "$theirs" != "$ours" ]] || return 0
+  base="$(merge_base "$start_sha" "$1")" || return 1
+  ours="$(tree_entries "$base" is_startup_config 2>/dev/null)" || return 1
+  [[ "$theirs" == "$ours" ]]
+}
+
+# pr_refusal <pr sha> — why the fetched commit must not be checked out, or "".
+# .claude-pipeline/ holds the scripts later steps run with a token. It is
+# ignored, and git overwrites ignored files, so a branch that tracks it would
+# replace them; so would leaving a default branch that tracks it.
+pr_refusal() {
+  local in_pr in_start
+  if ! in_pr="$(tree_entries "$1" is_pipeline_path)" \
+    || ! in_start="$(tree_entries "$start_sha" is_pipeline_path)"; then
+    printf 'its files could not be listed'
+  elif [[ -n "$in_pr$in_start" ]]; then
+    printf 'it or the default branch tracks .claude-pipeline, where the pipeline keeps its own scripts'
+  elif ! startup_config_unchanged "$1"; then
+    printf 'it changes agent startup configuration (.claude/settings*.json, .claude/hooks, .mcp.json, opencode.json, .opencode, bunfig.toml, .env*), or that could not be ruled out'
+  fi
+}
+
+# restore_start — undoes a checkout that failed halfway. Clean comes first, so
+# that the PR's .gitattributes and .gitignore are gone when reset runs.
+restore_start() {
+  git clean -ffdxq -e /.claude-pipeline \
+    && GIT_LFS_SKIP_SMUDGE=1 git reset -q --hard "$start_sha" \
+    && [[ -z "$(git status --porcelain || printf 'unknown')" ]]
+}
+
+# continue_pr <number> <ref> <sha> — HEAD on <ref> at its remote tip, which must
+# be <sha>, the head the PR lookup returned. Otherwise warns and fails, with the
+# work tree as it was. --no-track: an upstream would be written to .git/config,
+# and nothing reads it (#835).
+continue_pr() {
+  local number="$1" ref="$2" sha="$3" reason='' tip="refs/remotes/origin/$2"
+  if ! git check-ref-format --branch "$ref" >/dev/null 2>&1 \
+    || ! git fetch -q --no-tags origin "+refs/heads/${ref}:${tip}"; then
+    reason='it could not be fetched'
+  elif [[ -z "$sha" || "$(git rev-parse -q --verify "${tip}^{commit}")" != "$sha" ]]; then
+    reason='its tip is not the head commit of the PR'
+  else
+    reason="$(pr_refusal "$sha")" || reason='it could not be checked'
+  fi
+  if [[ -z "$reason" ]]; then
+    GIT_LFS_SKIP_SMUDGE=1 git checkout -q --no-track -B "$ref" "$sha" && return 0
+    reason='the checkout failed'
+    if ! restore_start; then
+      printf '::error title=Work branch::checking out the branch of PR %s failed and the work tree could not be restored; the agent is not started.\n' "$number"
+      exit 1
+    fi
+  fi
+  warn "branch ${ref} of PR ${number} is not continued: ${reason}. Starting on a fresh branch."
+  return 1
 }
 
 checkout_fresh_branch() {
@@ -105,30 +220,53 @@ remote_default_sha() {
 # default-branch pre-push hook" step greps for it too.
 HOOK_MARKER='# agent-workflow: default-branch guard'
 
-# hook_text — the pre-push hook, with the default branch baked in.
+# hook_text — the pre-push hook, with the default branch and run id baked in.
 hook_text() {
   printf '#!/usr/bin/env bash\n%s\n' "$HOOK_MARKER"
-  printf 'default_branch=%q\n' "$DEFAULT_BRANCH"
+  printf 'default_branch=%q\nrun_id=%q\n' "$DEFAULT_BRANCH" "$RUN_ID"
   cat <<'HOOK'
 # Written by prepare-agent-branch.sh for this run; refuses pushes to the default
 # branch, then hands over to the consumer's own hook, if there is one.
 set -euo pipefail
 IFS=$'\n\t'
 refs="$(cat)"
+# Another run on a kept checkout may push the default branch on purpose. An
+# unknown run id still refuses.
+other_run=''
+if [[ -n "${GITHUB_RUN_ID:-}" && "$GITHUB_RUN_ID" != "$run_id" ]]; then other_run=true; fi
 while IFS= read -r line; do
   # <local-ref> <local-sha> <remote-ref> <remote-sha>, read from the right: the
   # local ref is what the user typed and may hold spaces.
   line="${line% *}"
-  if [[ "${line##* }" == "refs/heads/${default_branch}" ]]; then
+  if [[ -z "$other_run" && "${line##* }" == "refs/heads/${default_branch}" ]]; then
     printf "pre-push: refusing to push to the default branch '%s' from an ai-implement run -- push your work branch instead\n" \
       "$default_branch" >&2
     exit 1
   fi
 done < <(printf '%s\n' "$refs")
-consumer_hook="${BASH_SOURCE[0]}.consumer"
-[[ -x "$consumer_hook" ]] || exit 0
+# By fixed name: a hook manager may have renamed this file (pre-push.legacy) and
+# call it from its own hook. When the consumer hook is such a manager too, it
+# would call this one again without end; the variable stops that.
+consumer_hook="$(dirname "${BASH_SOURCE[0]}")/pre-push.consumer"
+[[ -x "$consumer_hook" && -z "${AGENT_WORKFLOW_PRE_PUSH_CHAINED:-}" ]] || exit 0
+export AGENT_WORKFLOW_PRE_PUSH_CHAINED=1
 exec "$consumer_hook" "$@" < <([[ -z "$refs" ]] || printf '%s\n' "$refs")
 HOOK
+}
+
+# remove_old_hook <path> — undoes an earlier run's install that was not cleaned
+# up, also where a hook manager renamed our hook: the consumer's hook goes back
+# to where ours is. The workflow's removal step does the same.
+remove_old_hook() {
+  local hook="$1" file
+  for file in "$hook"*; do
+    grep -qsxF -- "$HOOK_MARKER" "$file" || continue
+    if [[ -e "$hook.consumer" || -L "$hook.consumer" ]]; then
+      mv -f "$hook.consumer" "$file" || return 1
+    else
+      rm -f "$file" || return 1
+    fi
+  done
 }
 
 # write_hook <path> — keeps a hook that is not ours, then puts ours in place by
@@ -136,7 +274,8 @@ HOOK
 write_hook() {
   local hook="$1"
   mkdir -p "$(dirname "$hook")" || return 1
-  if [[ -e "$hook" || -L "$hook" ]] && ! grep -qsxF -- "$HOOK_MARKER" "$hook"; then
+  remove_old_hook "$hook" || return 1
+  if [[ -e "$hook" || -L "$hook" ]]; then
     mv -f "$hook" "$hook.consumer" || return 1
   fi
   hook_text > "$hook.new" && chmod 755 "$hook.new" && mv -f "$hook.new" "$hook"
@@ -159,8 +298,7 @@ if [[ -z "$pr_number" || -z "$pr_ref" ]]; then
 elif [[ "$pr_ref" == "$DEFAULT_BRANCH" ]]; then
   warn "the head of PR ${pr_number} is the default branch; starting on a fresh branch."
   pr_number=''
-elif ! checkout_pr_branch "$pr_ref"; then
-  warn "branch ${pr_ref} of PR ${pr_number} could not be checked out; starting on a fresh branch."
+elif ! continue_pr "$pr_number" "$pr_ref" "$(finder_field head-sha)"; then
   pr_number=''
 fi
 [[ -n "$pr_number" ]] || checkout_fresh_branch || true

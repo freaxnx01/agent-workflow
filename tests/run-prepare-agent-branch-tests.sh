@@ -176,7 +176,7 @@ assert_refused() {
   assert_eq "$1: the pipeline's scripts are intact" "trusted" "$(cat "$WORK/.claude-pipeline/scripts/x.sh" 2>/dev/null || true)"
   assert_eq "$1: clean tree" "" "$(git -C "$WORK" status --porcelain)"
 }
-continue_pr() { run_prepare PIPELINE_PRS_JSON="$(prs_json fix/1284-x)" "$@"; }
+continue_pr() { run_prepare PIPELINE_PRS_JSON="$(prs_json fix/1284-x)"; }
 
 section "a PR branch that tracks .claude-pipeline is not checked out"
 # git overwrites ignored files: the branch would replace the pipeline's scripts,
@@ -233,7 +233,7 @@ merge_base() {
 CONFIG=.claude/settings.json
 put_v1() { CONTENT=v1 put; }
 put_v2() { CONTENT=v2 put; }
-put_pr() { CONTENT=pr put; }
+put_pr() { CONTENT='pr' put; }
 fresh_case moved
 seed_main put_v1
 pr_branch fix/1284-x true put_v2
@@ -259,6 +259,18 @@ pr_branch fix/1284-x
 continue_pr
 assert_continued "nobody changed them"
 assert_eq "nobody changed them: the API is not asked" "" "$(cat "$T/gh.log")"
+
+fresh_work; merge_base 2222222222222222222222222222222222222222
+seed_main put_v2
+continue_pr
+assert_refused "the merge base is not in the checkout"
+link_settings() { mkdir -p .claude; printf 'v1\n' > shared.json; ln -s ../shared.json .claude/settings.json; }
+retarget() { printf 'planted\n' > shared.json; }
+fresh_case linked
+seed_main link_settings
+pr_branch fix/1284-x retarget
+continue_pr
+assert_refused "settings behind an unchanged symlink"
 
 section "a failed lookup is not 'no PR'"
 fresh_case ghdown
@@ -446,6 +458,18 @@ commit_work more; PUSH_RUN_ID=43
 assert_eq "legacy, next run without a cleanup: no endless chain" "0" "$(timeout 20 bash -c "$(declare -f push_work); $(declare -p WORK T PUSH_RUN_ID | tr '\n' ';') push_work HEAD:feature2")"
 assert_eq "legacy, next run: refused" "1" "$(push_work HEAD:main)"
 unset PUSH_RUN_ID
+
+section "a hook manager on both sides of our hook"
+# Kept checkout: the manager's hook was set aside, then the agent ran the
+# manager's install again. Each would call the other without end.
+fresh_case bothsides
+printf '#!/bin/sh\nexit 0\n' > "$WORK/.git/hooks/pre-push"; chmod +x "$WORK/.git/hooks/pre-push"
+manager_takes_over
+run_prepare
+manager_takes_over
+commit_work agent-work
+assert_eq "bothsides: the push ends" "0" "$(timeout 20 bash -c "$(declare -f push_work); $(declare -p WORK T | tr '\n' ';') push_work HEAD:feature")"
+assert_eq "bothsides: refused" "1" "$(push_work HEAD:main)"
 
 section "push-agent-commits.sh works from a prepared fresh branch"
 fresh_case pushfresh
