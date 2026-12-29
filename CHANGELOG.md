@@ -19,8 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   headless failure path — and the lock is read back after it is
   taken and released; Step 5 always lands the spec and plan through a PR on
   `docs/enrich-<n>`, never a direct push at `main`; a new Step 2.6 resumes a
-  cut-off run from its pushed draft branch, never a finished run's old plan, and
-  hands an interactive user's checkout back on its starting branch; ad-hoc
+  cut-off run from its pushed draft branch, only while the issue still reads as it
+  did when that draft was written (`scripts/lib/enrich-resume.sh`), and hands an
+  interactive user's checkout back on its starting branch; ad-hoc
   files go in a per-issue scratchpad subfolder, with no stdlib-named helper
   scripts; and a refused compound snippet may be split once into plain commands
   (#455). GitHub only — the Forgejo and Azure DevOps sections are unchanged.

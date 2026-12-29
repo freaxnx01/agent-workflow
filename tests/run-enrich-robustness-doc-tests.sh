@@ -143,19 +143,26 @@ assert_has "Step 3 checkpoints the spec" "$(step 3)" "$checkpoint"
 assert_has "Step 4 checkpoints the plan" "$(step 4)" "$checkpoint"
 assert_has "quick-mode specs carry their assumptions" "$(step 3)" '## Assumptions'
 
-# A merged PR alone does not mean "cut off": a completed run leaves one too, and
-# re-enriching an amended issue must not reuse its plan. Step 6 always edits the
-# body after the merge, so an unedited body is what proves the run never finished.
-section "only a cut-off run resumes from a merged PR (D5)"
+# An earlier draft is reused only if the issue still reads as it did when the
+# draft's run read it. The decision itself is run below, against real clones.
+section "Step 2.6 leaves the decision to enrich_resume_route (D5)"
 
+s1="$(step 1)"
+s3="$(step 3)"
+s5="$(step 5)"
 # shellcheck disable=SC2016  # literal doc text
-assert_has "Step 2.6 reads the merge time and the merged head" "$s26" '--json number,state,mergedAt,headRefOid'
-assert_has "Step 2.6 reads when the body was last edited" "$s26" 'lastEditedAt // "never"'
-# shellcheck disable=SC2016  # literal doc text
-assert_has "an edited body means the run finished or was amended" "$s26" 'later than `mergedAt`'
-# shellcheck disable=SC2016  # literal doc text
-assert_has "a merged PR's leftover branch is not a draft" "$s26" 'equals the `headRefOid`'
-assert_has "no usable signal does not count as cut off" "$s26" 'No output'
+{
+  assert_has "Step 1 takes the fingerprint" "$s1" 'enrich_basis $ISSUE'
+  assert_has "Step 3 records it in the spec" "$s3" '<!-- enrich-basis: <basis> -->'
+  assert_has "Step 2.6 calls the route" "$s26" 'enrich_resume_route $ISSUE'
+  assert_has "a resumed spec still needs Step 3's approval" "$s26" "get Step 3's approval"
+  assert_has "a resumed spec still escalates" "$s26" 'as if this run had written them'
+  assert_has "answers in the prompt outrank the draft" "$s26" '`[confirmed]`'
+  assert_has "a branch held by a worktree has a way out" "$s26" 'git worktree list'
+  assert_lacks "the landing check does not depend on today's date" "$s5" 'grep <today>'
+  assert_has "the landing check names both files" "$s5" 'origin/main -- <spec-file> <plan-file>'
+  assert_has "an open PR of an earlier draft is reused" "$s5" 'already has an open PR'
+}
 
 # fence_with — every bash fence of <text> that contains <fixed-string>, without the ``` lines.
 fence_with() { # <text> <fixed-string>
@@ -165,6 +172,13 @@ fence_with() { # <text> <fixed-string>
     f { buf = buf $0 "\n" }
   ' <<< "$1"
 }
+
+merge_fence="$(fence_with "$s5" 'gh pr merge')"
+if [[ -n "$merge_fence" && "$merge_fence" != *'gh pr diff'* ]]; then
+  pass "the merge does not share a fence with the file check"
+else
+  fail "the merge does not share a fence with the file check"
+fi
 
 section "Step 2.6's git commands work in a real clone (D5)"
 
@@ -228,6 +242,24 @@ if run_doc "$checkpoint" >/dev/null 2>&1; then
   pass "a re-enrichment can push after the old branch was deleted"
 else
   fail "a re-enrichment can push after the old branch was deleted" "stale origin/docs/enrich-7: fetch must prune"
+fi
+
+# A leftover worktree holds the local branch; another local name still pushes.
+user push -q origin --delete docs/enrich-7
+user switch -q main
+git -C "$SANDBOX/user" worktree add -q "$SANDBOX/held" docs/enrich-7
+if run_doc "$fresh" >/dev/null 2>&1; then
+  fail "a branch held by a worktree refuses the switch"
+else
+  pass "a branch held by a worktree refuses the switch"
+fi
+# shellcheck disable=SC2016  # expanded by run_doc's shell
+run_doc 'git switch -q -C docs/enrich-$ISSUE-120000 origin/main' >/dev/null 2>&1
+user commit -q --allow-empty -m "other name"
+if run_doc "$checkpoint" >/dev/null 2>&1; then
+  pass "the checkpoint push works from another local name"
+else
+  fail "the checkpoint push works from another local name"
 fi
 
 section "the user's checkout is handed back"

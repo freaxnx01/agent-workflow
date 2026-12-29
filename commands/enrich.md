@@ -258,6 +258,15 @@ with `python3 -I`.
 
 ### Step 1 — Read the issue
 
+First take a fingerprint of what the issue asks for. Note it as `<basis>`; Step 3
+records it in the spec. Take it before the read, so that an edit in between can only
+make a later run start over:
+
+```bash
+source "$HOME/.claude/scripts/lib/enrich-resume.sh"
+enrich_basis $ISSUE
+```
+
 ```bash
 gh issue view $ISSUE --json title,state,labels,body
 gh issue view $ISSUE --json comments --jq '.comments[] | .createdAt + " " + .body'
@@ -422,51 +431,47 @@ from a merged and deleted branch makes Step 3's `--force-with-lease` push fail w
 "stale info".
 
 ```bash
+source "$HOME/.claude/scripts/lib/enrich-resume.sh"
 git fetch --prune origin
-git ls-remote --heads origin docs/enrich-$ISSUE
-gh pr list --head docs/enrich-$ISSUE --state all --json number,state,mergedAt,headRefOid
-gh api graphql -F owner='{owner}' -F repo='{repo}' -F number=$ISSUE \
-  -f query='query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){issue(number:$number){lastEditedAt}}}' \
-  --jq '.data.repository.issue.lastEditedAt // "never"'
+branch_sha="$(git ls-remote --heads origin docs/enrich-$ISSUE | cut -f1)"
+gh pr list --head docs/enrich-$ISSUE --state all --json number,state,mergedAt,headRefOid \
+  | enrich_resume_route $ISSUE "$branch_sha"
 ```
 
-Of several merged PRs, use the one with the latest `mergedAt`. A merged PR alone does
-not mean the run was cut off, because a completed run leaves one too. The body edit
-time tells them apart: Step 6 always edits the body after the merge. The labels do not:
-re-enriching puts `needs-enrichment` back, and Step 2.5 has just set
-`enrichment-ongoing`.
+**The rule:** a draft is resumed only if the issue still reads exactly as it did when
+the draft's run read it, which the `<basis>` recorded in its spec proves. The
+fingerprint covers the title, the body, every comment but the lock comments, and every
+time `needs-human` was set. So an amendment, an escalated run and a completed run
+(Step 6 rewrites the body) all start over. Follow the printed route:
 
-Take the first case that applies:
+- **`route=plan`:** `git switch -C docs/enrich-$ISSUE origin/docs/enrich-$ISSUE`, then
+  go to Step 5.
+- **`route=spec`:** the same switch, then go to Step 4.
+- **`route=merged`:** a merged PR whose run was cut off before Step 6. Run
+  `git switch -C docs/enrich-$ISSUE origin/main` so that Steps 5.5 and 5.6 find the
+  plan file, then go to Step 5.5. The paths come from `gh pr diff <number> --name-only`,
+  not from the log: Step 5 merges with `--rebase`, which appends no `(#N)`.
+- **`route=fresh`, an error or no output:**
+  `git switch -C docs/enrich-$ISSUE origin/main`, then continue with Step 3. Do not
+  reuse the old draft. When in doubt, take this route: redoing work is safe, shipping
+  a stale or unapproved plan is not.
 
-- **The branch exists**, with or without an open PR, and its commit is not the merged
-  PR's `headRefOid`:
-  `git switch -C docs/enrich-$ISSUE origin/docs/enrich-$ISSUE`. Then list its drafts
-  with `git diff --name-only origin/main...HEAD -- docs`.
-  - **Spec and plan:** go to Step 5.
-  - **Spec only:** go to Step 4.
-  In quick mode, take the Assumptions and Consequences from the spec's own sections.
-  Do not re-derive them.
-  A branch whose commit equals the `headRefOid` is a leftover of that PR, not a draft.
-- **A merged PR, and the run was cut off before Step 6:** the body's last edit is
-  `never` or earlier than `mergedAt`, and no comment since the merge (lock comments
-  aside) changes what the issue asks for. The spec and plan are already on `main`.
-  Run `git switch -C docs/enrich-$ISSUE origin/main` so that Steps 5.5 and 5.6 find
-  the plan file. Name the files with
-  `gh pr diff <number> --name-only`, taking `<number>` from the `gh pr list` above.
-  Do not search the log for the issue number: Step 5 merges with `--rebase`, which
-  replays the branch's own checkpoint messages onto `main` unchanged and appends no
-  `(#N)`, and nothing requires those messages to cite the issue. Then go to Step 5.5.
-- **Anything else:** `git switch -C docs/enrich-$ISSUE origin/main`, then continue with
-  Step 3. That covers a first run with no draft, and a merged PR whose issue body was
-  edited later than `mergedAt`: that run finished or the issue was amended since, so
-  its plan must not be reused. No output from the edit-time query is an error, not
-  `never`: repeat it once, and if it stays empty, plan afresh here.
+Before following any route but `fresh`:
 
-The branch name already namespaces the draft by issue, so a `docs/enrich-$ISSUE`
-branch is this issue's draft by definition. Do not add a second ownership check on
-the spec's contents — nothing requires the spec to name the issue, so such a check
-would refuse a run's own legitimate draft and leave it unable to resume or start
-over.
+- **Answers given to this run** (the `[confirmed]` answers `/enrich-batch` puts in the
+  prompt) must all be in the spec as `[confirmed]`. If one is missing, take
+  `route=fresh`.
+- **Without `--quick`:** show the user the spec with its Assumptions, say that an
+  earlier run wrote it, and get Step 3's approval. If they want changes, take
+  `route=fresh`.
+- **With `--quick` or `--headless`:** take the Assumptions and Consequences from the
+  spec's own sections, and apply this mode's stops to them (one-way door, ⛔, `[low]`)
+  as if this run had written them.
+
+If the switch fails because another worktree holds the branch (`git worktree list`
+shows it), leave that worktree alone and use a local name of your own, for example
+`docs/enrich-$ISSUE-<HHMMSS>`. Every push names the remote branch, so the local name
+does not matter.
 
 ### Step 3 — Brainstorm spec
 
@@ -485,6 +490,15 @@ Follow [Cost rules](#cost-rules): no dry runs where the issue already pins the p
 **In quick mode the spec carries its own `## Assumptions` and `## Consequences`
 sections**, in the format above. A resumed run (Step 2.6) reads them back from the
 spec.
+
+**In every mode the spec carries the fingerprint from Step 1**, on a line of its own
+under the title, replacing any older one. Without `--quick`, add it only once the user
+has approved the spec. If Step 1 printed none, leave the line out; a later run then
+starts over:
+
+```markdown
+<!-- enrich-basis: <basis> -->
+```
 
 Commit the spec on `docs/enrich-$ISSUE` and push it as a checkpoint, so a cut-off
 run leaves a draft Step 2.6 can resume:
@@ -554,7 +568,7 @@ exception."* A direct push at an unprotected `main` breaks that rule. The auto-m
 permission classifier also refuses it as "Merge Without Review" (#455), so a headless
 run could not take that path anyway.
 
-Push the run's branch and open the PR. If Step 2.6 resumed an existing PR, skip the
+Push the run's branch and open the PR. If the branch already has an open PR, skip the
 `gh pr create`:
 
 ```bash
@@ -580,16 +594,28 @@ gh api "repos/{owner}/{repo}/branches/main/protection" >/dev/null 2>&1 \
 
 ```bash
 gh pr diff docs/enrich-$ISSUE --name-only
-gh pr merge docs/enrich-$ISSUE --rebase --delete-branch
 ```
 
 If the file list shows anything else, do not merge. Say so, and stop as below.
-
-Prove the files landed before proceeding:
+Otherwise:
 
 ```bash
-git fetch origin && git ls-tree -r --name-only origin/main -- docs | grep <today>
+gh pr merge docs/enrich-$ISSUE --rebase --delete-branch
 ```
+
+Deleting the local branch can fail when another worktree holds it. The merge itself
+still stands, so let the next check decide.
+
+Prove the files landed before proceeding. The first command must print both paths, the
+second nothing:
+
+```bash
+git fetch origin
+git ls-tree -r --name-only origin/main -- <spec-file> <plan-file>
+git diff --stat <head> origin/main -- <spec-file> <plan-file>
+```
+
+`<head>` is the commit pushed above (`git rev-parse HEAD` before the merge).
 
 If a PR is required and you cannot merge it yet, say so and stop before Step 6 —
 an issue body pointing at paths that are not on `main` is worse than no issue body,
