@@ -2109,6 +2109,22 @@ rendered Markdown.
    Merge requires both `verdict == "approve"` and that match, and treats
    everything else — including `block` and `review_failed` — as not approved.
 
+   > **Amended 2026-12-19 (#507):** "a head carries at most one review comment"
+   > no longer holds. `post_or_skip` now dedupes on head **and** verdict: a
+   > re-run at the same head that reaches a *different* verdict posts a second
+   > comment instead of stranding findings nobody has seen, and only a re-run
+   > reproducing that head's current verdict still posts nothing. So a head may
+   > carry several review comments, each with its own marker — one marker per
+   > comment, and a posted marker is still never edited.
+   >
+   > The rest of the item is unchanged and is now load-bearing: **the verdict
+   > for a head is the *latest* marker whose `head_sha` equals that head**, not
+   > the first and not "the only one". A consumer that reads the first matching
+   > marker — which the superseded uniqueness claim made look safe — will serve
+   > a superseded verdict; it must take the last match. Comment bodies arrive
+   > from the forge in chronological order, so "latest" is the last matching
+   > marker in that order.
+
 6. **`exhausted` describes the final review on a head, not "the PR is held."**
    The "Review held: self-fix exhausted after N/M iteration(s)" comment is posted
    later, by `post-auto-review-block.sh`, and stays human-readable only: it bears

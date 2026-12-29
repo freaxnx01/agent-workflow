@@ -1699,13 +1699,15 @@ out="$(review_run review-approve.json env AGENT_FAIL=1)"
 assert_contains "$out" 'verdict=review_failed' "agent failure → review_failed (#263 precondition)"
 assert_contains "$out" 'unverifiable=[]' "review_failed → unverifiable=[] (#263)"
 
-# Idempotency: existing comment with the head-SHA marker → skip post
+# Idempotency: existing comment with the head-SHA marker and the same verdict
+# → skip post. The marker leads the comment, as render_comment writes it — #507
+# reads the verdict out of the block that marker opens.
 GO="$(mktemp)"
 GITHUB_OUTPUT="$GO" \
 PR_NUMBER=42 REPO=o/r AGENT=claude HEAD_SHA=abc123 \
 DIFF_FILE="$TINY_DIFF" \
-EXISTING_COMMENTS='## Automated review — verdict: `approve`
-<!-- review-pr:abc123 -->
+EXISTING_COMMENTS='<!-- review-pr:abc123 -->
+## Automated review — verdict: `approve`
 prior body' \
 AGENT_CMD="$AGENT_MOCK" AGENT_FIXTURE="$FIXTURES/review-approve.json" \
   bash "$REVIEW" >/dev/null
@@ -1764,6 +1766,27 @@ if printf '' | head_has_usable_review "$SHA_A"; then fail "no comments → not u
 if printf '<!-- review-pr:%s -->\nlegacy body\n' "$SHA_A" | head_has_usable_review "$SHA_A"; then pass "legacy comment without ai-review marker → usable"; else fail "legacy comment without ai-review marker → usable"; fi
 if { usable_comment "$SHA_A" review_failed; usable_comment "$SHA_A" approve; } | head_has_usable_review "$SHA_A"; then pass "failed then approve at head → usable"; else fail "failed then approve at head → usable"; fi
 
+section "review-marker — match a head's review by verdict (#507)"
+
+# Legacy and azdo comments carry no `ai-review:` line, so the verdict has to
+# come from the heading render_comment always writes.
+heading_only_comment() {
+  # shellcheck disable=SC2016  # literal Markdown code span, not shell
+  printf '<!-- review-pr:%s -->\n\n## Automated review — verdict: `%s`\n\n_Agent: claude · head: `%s`_\n' "$1" "$2" "$1"
+}
+if usable_comment "$SHA_A" request_changes | head_has_review_with_verdict "$SHA_A" request_changes; then pass "same verdict at head → match"; else fail "same verdict at head → match"; fi
+if usable_comment "$SHA_A" block | head_has_review_with_verdict "$SHA_A" request_changes; then fail "different verdict at head → no match"; else pass "different verdict at head → no match"; fi
+if usable_comment "$SHA_B" request_changes | head_has_review_with_verdict "$SHA_A" request_changes; then fail "same verdict at another head → no match"; else pass "same verdict at another head → no match"; fi
+if heading_only_comment "$SHA_A" approve | head_has_review_with_verdict "$SHA_A" approve; then pass "heading-only (legacy/azdo) same verdict → match"; else fail "heading-only (legacy/azdo) same verdict → match"; fi
+if heading_only_comment "$SHA_A" block | head_has_review_with_verdict "$SHA_A" request_changes; then fail "heading-only different verdict → no match"; else pass "heading-only different verdict → no match"; fi
+if printf '<!-- review-pr:%s -->\nlegacy body\n' "$SHA_A" | head_has_review_with_verdict "$SHA_A" approve; then fail "block with no verdict → no match"; else pass "block with no verdict → no match"; fi
+if { usable_comment "$SHA_A" block; usable_comment "$SHA_A" request_changes; } | head_has_review_with_verdict "$SHA_A" request_changes; then pass "second block at head matches"; else fail "second block at head matches"; fi
+# Only the latest block at the head counts: a run reproducing a superseded
+# verdict must post, or the newer marker stays the PR's answer.
+if { usable_comment "$SHA_A" request_changes; usable_comment "$SHA_A" approve; } | head_has_review_with_verdict "$SHA_A" request_changes; then fail "superseded verdict at head → no match"; else pass "superseded verdict at head → no match"; fi
+if { usable_comment "$SHA_A" request_changes; usable_comment "$SHA_B" approve; } | head_has_review_with_verdict "$SHA_A" request_changes; then pass "a later review of another head does not supersede"; else fail "a later review of another head does not supersede"; fi
+if printf '' | head_has_review_with_verdict "$SHA_A" approve; then fail "no comments → no match"; else pass "no comments → no match"; fi
+
 section "check-review-exists — pre-check before any agent call (#739)"
 
 EXISTS="$ROOT/scripts/check-review-exists.sh"
@@ -1789,6 +1812,33 @@ out="$(PR_NUMBER=42 REPO=o/r AGENT=claude HEAD_SHA="$SHA_A" DIFF_FILE="$TINY_DIF
   bash "$REVIEW" 2>/dev/null)"
 assert_contains "$out" 'dry-run: would post comment' "review_failed at head does not block the new post"
 assert_not_contains "$out" 'skip-post:' "no skip-post over a review_failed comment"
+
+section "review-pr — a differing verdict at the same head is posted (#507)"
+
+rerun() {  # <existing-comments> <fixture>
+  PR_NUMBER=42 REPO=o/r AGENT=claude HEAD_SHA="$SHA_A" DIFF_FILE="$TINY_DIFF" \
+    EXISTING_COMMENTS="$1" DRY_RUN=1 \
+    AGENT_CMD="$AGENT_MOCK" AGENT_FIXTURE="$FIXTURES/$2" \
+    bash "$REVIEW" 2>/dev/null
+}
+out="$(rerun "$(usable_comment "$SHA_A" block)" review-request-changes.json)"
+assert_contains "$out" 'dry-run: would post comment' "block then request_changes at head → posts"
+out="$(rerun "$(heading_only_comment "$SHA_A" block)" review-request-changes.json)"
+assert_contains "$out" 'dry-run: would post comment' "legacy block stub then request_changes → posts"
+out="$(rerun "$(usable_comment "$SHA_A" request_changes)" review-request-changes.json)"
+assert_contains "$out" "skip-post: existing comment already marks head $SHA_A with verdict request_changes" "same verdict at head → skip"
+out="$(rerun "$(heading_only_comment "$SHA_A" approve)" review-approve.json)"
+assert_contains "$out" 'skip-post:' "heading-only same verdict → skip (no azdo duplicate)"
+out="$(rerun "$(usable_comment "$SHA_A" approve)" review-malformed.json)"
+assert_contains "$out" 'skip-post:' "review_failed after a usable approve at head → skip"
+assert_contains "$out" 'verdict=review_failed' "review_failed verdict still reported"
+# A second failure at the head adds nothing the first stub does not already
+# say, so the verdict match skips it — #739 only guarantees that a *usable*
+# verdict gets past a review_failed stub, not that stubs stack.
+out="$(rerun "$(usable_comment "$SHA_A" review_failed)" review-malformed.json)"
+assert_contains "$out" "skip-post: existing comment already marks head $SHA_A with verdict review_failed" "review_failed over a review_failed stub → skip"
+out="$(rerun "$(usable_comment "$SHA_A" approve; usable_comment "$SHA_A" review_failed)" review-approve.json)"
+assert_contains "$out" 'dry-run: would post comment' "approve after its own verdict was superseded by a stub → posts"
 
 section "parse-chain — extract Blocks: / Blocked by: markers (ADR-003)"
 
