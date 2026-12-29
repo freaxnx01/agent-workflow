@@ -27,12 +27,13 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # $GITHUB_ENV for the whole implement job (#253), and the self-fix step in
 # agent-implement.yml sets REPO/PR_NUMBER/MODEL/FIX_AGENT/FIX_MODEL as step
 # env for the fix agent it spawns — which is exactly the process that would
-# run this suite (#264). Unsetting the whole set here, instead of an `env -u`
-# guard per call site, covers every "missing X -> exit N" assertion that
-# depends on one of these being absent, present and future.
-unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ACTIONS GITHUB_TOKEN \
+# run this suite (#264), and classify-agent.sh exports AGENT_ESCALATED job-wide
+# for the model triage to read (#516). Unsetting the whole set here, instead of
+# an `env -u` guard per call site, covers every "missing X -> exit N" assertion
+# that depends on one of these being absent, present and future.
+unset GITHUB_REPOSITORY GITHUB_OUTPUT GITHUB_ENV GITHUB_ACTIONS GITHUB_TOKEN \
       REPO ISSUE_BODY ISSUE_LABELS ISSUE_JSON ISSUE_COMMENTS_JSON \
-      PR_NUMBER FIX_AGENT FIX_MODEL MODEL OPENROUTER_API_KEY
+      PR_NUMBER FIX_AGENT FIX_MODEL MODEL OPENROUTER_API_KEY AGENT_ESCALATED
 SCRIPT="$ROOT/scripts/post-run-report.sh"
 FIXTURES="$ROOT/tests/fixtures"
 MOCKS="$ROOT/tests/mocks"
@@ -503,6 +504,79 @@ out="$(ISSUE_NUMBER=1 REPO=o/r \
        ISSUE_BODY='Refactor the auth middleware' bash "$CLASSIFY")"
 assert_contains "$out" 'claude-haiku-4-5 (label model:haiku)' "override label beats heuristic"
 
+# --- escalated agent keeps ESCALATE_MODEL (#516) ---------------------------
+#
+# game-rhyflitzer #170: the first attempt died on a missing OpenRouter model,
+# the retry escalated the agent to claude, and the heuristic then read
+# `Store._migrate()` out of the inlined plan and spent $5.67 on Opus — where
+# the repo had configured `escalate-model: claude-sonnet-5` as the fallback.
+# An escalation already decided the model; the heuristic does not get a vote.
+
+body170=$'fix the store\n\n## Implementation Plan\n\n### Task 1: x\nCall Store._migrate() on load.\n'
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=true DEFAULT_MODEL=z-ai/glm-5.2 \
+       ISSUE_BODY="$body170" ISSUE_LABELS='ai-implement' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-sonnet-5 (agent escalated' "escalated agent runs ESCALATE_MODEL, not the heuristic"
+assert_not_contains "$out" 'claude-opus-5' "escalated agent never reaches the opus keywords"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=true ESCALATE_MODEL=claude-opus-5 \
+       ISSUE_BODY='typo fix' ISSUE_LABELS='' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5 (agent escalated' "the escalated model follows ESCALATE_MODEL"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=true \
+       ISSUE_BODY='x' ISSUE_LABELS='model:opus' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5 (label model:opus)' "a model label still wins over escalation"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude AGENT_ESCALATED=false \
+       ISSUE_BODY='fix a typo' ISSUE_LABELS='agent:claude' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-haiku-4-5 (heuristic: trivial-edit keywords)' "no escalation keeps the heuristic"
+
+# ESCALATE_AGENT is configurable, so an escalation can land on opencode — and
+# ESCALATE_MODEL is a Claude id by default, which OpenRouter cannot resolve.
+# The escalation skip is claude-only; opencode keeps the substituted default.
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=opencode AGENT_ESCALATED=true DEFAULT_MODEL=z-ai/glm-5.2 \
+       ISSUE_BODY='fix a typo' ISSUE_LABELS='' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: z-ai/glm-5.2 (heuristic: default (AGENT=opencode' \
+  "an escalation onto a non-claude agent keeps DEFAULT_MODEL"
+assert_not_contains "$out" 'claude-sonnet-5' "ESCALATE_MODEL is never handed to opencode"
+
+# --- the heuristic reads the description, not the inlined plan (#516) -------
+#
+# game-rhyflitzer #167: an 8-task plan whose description says "rename" ran on
+# Haiku and finished 3 of 8 tasks. The same run's turn heuristic already knew
+# the plan was big ("8 plan tasks"); plan size now dominates the keywords.
+
+plan8=$'\n## Implementation Plan\n'
+for n in 1 2 3 4 5 6 7 8; do plan8+=$'\n### Task '"$n"$': step\n\n**Files:** `a.js`\n'; done
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' \
+       ISSUE_BODY=$'editor phase 2: rename the tool buttons\n'"$plan8" bash "$CLASSIFY" 2>&1)"
+assert_not_contains "$out" 'claude-haiku-4-5' "#167: an 8-task plan never resolves to haiku via keywords"
+assert_contains "$out" 'chosen: claude-sonnet-5 (heuristic: default (8 plan tasks, trivial-edit keywords ignored))' \
+  "#167: plan size dominates the trivial-edit keywords"
+
+plan2=$'\n## Implementation Plan\n\n### Task 1: a\n\n### Task 2: b\n'
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' ISSUE_BODY=$'fix a typo\n'"$plan2" bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-haiku-4-5 (heuristic: trivial-edit keywords)' "a 2-task plan may still use haiku"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' \
+       ISSUE_BODY=$'add a button\n\n## Implementation Plan\n\n### Task 1: x\nrefactor the migrate() helper\n' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-sonnet-5 (heuristic: default)' "keywords inside the plan are ignored"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' \
+       ISSUE_BODY=$'cross-cutting refactor of the store\n\n## Implementation Plan\n\n### Task 1: x\n' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5 (heuristic: refactor/architecture keywords)' "keywords in the description still escalate"
+
+out="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' ISSUE_BODY='please refactor the parser' bash "$CLASSIFY" 2>&1)"
+assert_contains "$out" 'chosen: claude-opus-5' "a planless body is grepped whole, as before"
+
+# SIGPIPE: a keyword before a large plan must match every time (#280 shape).
+big=$'architecture overhaul\n'"$(cat "$ROOT/tests/fixtures/issue-body-large-plan.md")"
+misses=0
+for _ in $(seq 20); do
+  o="$(ISSUE_NUMBER=1 REPO=o/r AGENT=claude ISSUE_LABELS='' ISSUE_BODY="$big" bash "$CLASSIFY" 2>/dev/null)"
+  [[ "$o" == *'refactor/architecture keywords'* ]] || misses=$((misses + 1))
+done
+assert_equals "$misses" '0' "a pre-plan keyword on a large body matches 20 of 20 runs"
+
 # --- cost-guarded models (#350) -------------------------------------------
 #
 # The guard is about who chose the model, not which model it is. An explicit
@@ -929,6 +1003,27 @@ assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
 # Missing REPO → exit 2
 ec="$(run_capture_ec env ISSUE_NUMBER=1 bash "$CLASSIFY_AGENT")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
+
+# --- AGENT_ESCALATED --------------------------------------------------------
+#
+# The escalation signal reaches classify-task.sh through $GITHUB_ENV (#516):
+# an escalated agent runs ESCALATE_MODEL, not whatever the body heuristic
+# reads out of an inlined plan. Only the two stages that override what anyone
+# asked for count — a label and the workflow default are not escalations.
+
+genv="$(mktemp)"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='' ATTEMPT=2 GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=true' "retry escalation exports AGENT_ESCALATED=true"
+: > "$genv"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='' DEFAULT_AGENT=opencode HAS_OPENROUTER_KEY=false GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=true' "credential guard exports AGENT_ESCALATED=true"
+: > "$genv"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='agent:claude' ATTEMPT=2 GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=false' "an agent:claude label on retry is not an escalation"
+: > "$genv"
+ISSUE_NUMBER=1 REPO=o/r ISSUE_LABELS='' GITHUB_ENV="$genv" bash "$CLASSIFY_AGENT" >/dev/null
+assert_equals "$(cat "$genv")" 'AGENT_ESCALATED=false' "the workflow default is not an escalation"
+rm -f "$genv"
 
 section "check-opencode-auth — OpenRouter key preflight (#164)"
 
