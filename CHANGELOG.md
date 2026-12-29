@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   files go in a per-issue scratchpad subfolder, with no stdlib-named helper
   scripts; and a refused compound snippet may be split once into plain commands
   (#455). GitHub only — the Forgejo and Azure DevOps sections are unchanged.
+- **agent.yml:** this repo's own caller accepts the retry dispatch (`workflow_dispatch` with `issue-number` and `attempt`), so a failed run is retried instead of dying on HTTP 422 (#351)
 - **human-merge lane:** a PR opened by the pipeline App is now really promoted to
   ready. The gate uses the App token when one is configured, claims the promotion
   only after reading the draft state back, and otherwise fails with a comment
