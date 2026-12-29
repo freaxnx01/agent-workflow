@@ -212,6 +212,22 @@ owned="$(awk '/^OWNED = re.compile\(/{on=1; next} on && /^\)/{on=0} on' "$ROOT/s
 assert_eq "the end set matches enrich-body.sh's owned headings" \
   "$owned" "$(printf '%s\n' "$PLAN_SECTION_END_HEADINGS" | sort)"
 
+section "body_before_plan"
+
+# The complement of plan_section, for readers that want the human description
+# only — classify-task.sh's keyword heuristic (#516).
+printf 'Title\nrename a thing\n\n## Implementation Plan\n\n### Task 1: x\nrefactor\n## Spec\n' > "$WORK/bbp.md"
+assert_eq "cuts at the plan heading and drops everything after it" \
+  $'Title\nrename a thing' "$(body_before_plan < "$WORK/bbp.md")"
+
+printf 'desc\n```\n## Implementation Plan\n```\nmore\n## Implementation plan (revised)\nplan\n' > "$WORK/bbp-fence.md"
+assert_eq "a fenced heading does not cut; a suffixed lower-case heading does" \
+  $'desc\n```\n## Implementation Plan\n```\nmore' "$(body_before_plan < "$WORK/bbp-fence.md")"
+
+planless=$'just a description\n## Notes\nrefactor'
+assert_eq "a planless body passes through unchanged" \
+  "$planless" "$(body_before_plan <<< "$planless")"
+
 section "agent_yml_sets_workflows_write"
 
 # No `uses:` names an implement workflow here, so the opt-in cannot be attributed

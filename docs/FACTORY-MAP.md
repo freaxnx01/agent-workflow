@@ -160,11 +160,17 @@ Two traps when setting this on a consumer:
   credential guard falls back to Claude when the key is absent, so a repo can
   run Claude by accident and flip to the fleet default the moment that secret is
   added for any reason. Declare `agent: claude` explicitly rather than relying on
-  a missing credential.
+  a missing credential. The guard also counts as an escalation (#516), and
+  unlike the retry escalation it is a standing condition rather than a
+  per-attempt one: every dispatch on that repo runs `escalate-model` and
+  `classify-task.sh`'s keyword triage never runs, so neither the Opus
+  escalation for architecture work nor the Haiku saving for trivial edits is
+  available there.
 
-Selecting `claude` also re-enables `classify-task.sh`'s keyword escalation, which
-is Claude-only — under `opencode` every run is pinned to the default model with no
-per-task triage.
+Selecting `claude` **explicitly** — the `agent: claude` input or an
+`agent:claude` label — also re-enables `classify-task.sh`'s keyword escalation,
+which is Claude-only. Under `opencode`, and on the credential-guard fallback
+above, every run is pinned to one model with no per-task triage.
 
 > **Note on the `bridge` row.** An earlier revision of this map described
 > `bridge` as "a Go MCP server". That was wrong, and it was wrong for a
