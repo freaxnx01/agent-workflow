@@ -7,4 +7,5 @@ jobs:
     uses: freaxnx01/agent-workflow/.github/workflows/agent.yml@v3
     with:
       ai-review-ai-merge: true
+      pipeline-author-allowlist: freaxnx01-pipeline[bot]
     secrets: inherit

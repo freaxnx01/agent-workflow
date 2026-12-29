@@ -401,6 +401,48 @@ case "$reason" in
   *) pass "a rules outage is not reported as unprotected" ;;
 esac
 
+section "pipeline App forwarded (#508)"
+
+# eligible cases
+for f in agent-yml-app-explicit agent-yml-app-inherit-block; do
+  write_map "$FIX/$f.yml" "$FIX/runs-one.json" "$TMPDIR_T/$f.map"
+  rc=0
+  reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/$f.map" repo_eligible o/r ci.yml)" || rc=$?
+  assert_eq "$f is eligible" "0" "$rc"
+done
+
+# refused: secrets
+for f in agent-yml-no-app agent-yml-app-id-only agent-yml-app-commented; do
+  write_map "$FIX/$f.yml" "$FIX/runs-one.json" "$TMPDIR_T/$f.map"
+  rc=0
+  reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/$f.map" repo_eligible o/r ci.yml)" || rc=$?
+  assert_eq "$f returns 1" "1" "$rc"
+  assert_eq "$f names the unforwarded secrets" \
+    "no pipeline App — checks cannot run unattended (agent.yml does not forward PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY)" "$reason"
+done
+
+# refused: allowlist
+for f in agent-yml-no-allowlist agent-yml-allowlist-default; do
+  write_map "$FIX/$f.yml" "$FIX/runs-one.json" "$TMPDIR_T/$f.map"
+  rc=0
+  reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/$f.map" repo_eligible o/r ci.yml)" || rc=$?
+  assert_eq "$f returns 1" "1" "$rc"
+  assert_eq "$f names the missing allowlist" \
+    "no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)" "$reason"
+done
+
+# Verify the refusal makes no further API call: check that the protection call count
+# does not increase after the agent-yml-no-app case
+: > "$GH_MOCK_LOG"
+write_map "$FIX/agent-yml-no-app.yml" "$FIX/runs-one.json" "$TMPDIR_T/no-app-call-check.map"
+GH_MOCK_STDOUT_MAP="$TMPDIR_T/no-app-call-check.map" repo_eligible o/r ci.yml >/dev/null 2>&1 || true
+protection_calls="$(grep -c 'protection' "$GH_MOCK_LOG" || true)"
+if (( protection_calls == 0 )); then
+  pass "pipeline-app check makes no extra protection call"
+else
+  fail "pipeline-app check makes no extra protection call" "found $protection_calls protection calls"
+fi
+
 printf '\n%s──────────%s\n' "$C_DIM" "$C_OFF"
 printf 'passed: %d   failed: %d\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then

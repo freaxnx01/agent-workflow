@@ -7,7 +7,7 @@
 # reason to stdout either way — the driver logs it verbatim, so the reason is
 # the whole diagnostic.
 #
-# Two conditions, both required:
+# Three conditions, all required:
 #   1. The consumer's .github/workflows/agent.yml declares
 #      `ai-review-ai-merge: true`.
 #   2. The <gate> workflow (passed in — named by the host's autopilot.conf,
@@ -16,6 +16,12 @@
 #      `pull_request`, and the default branch requires at least one status
 #      check — through classic branch protection or, when there is no classic
 #      rule at all, through an active ruleset (#512).
+#   3. The agent.yml forwards the pipeline App secrets (either via `secrets:
+#      inherit` or explicit PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY), and
+#      a `pipeline-author-allowlist` exists naming an App bot (not just the
+#      default `github-actions[bot]` or `app/github-actions`). Without this,
+#      the PR is authored by github-actions[bot], and its required checks sit at
+#      `action_required`, making gate 5 unreachable unattended (#508).
 #
 # (The allowlist is the third condition, enforced by the driver before this is
 # called — an outer gate that cannot be flipped from inside a consumer repo.
@@ -61,6 +67,85 @@ ruleset_required_check_count() {
           | .parameters.required_status_checks[]?.context] | unique | length'
 }
 
+# Check if the agent.yml forwards the pipeline App secrets.
+# Returns 0 if `secrets: inherit` is present, or both PIPELINE_APP_ID and
+# PIPELINE_APP_PRIVATE_KEY are explicitly forwarded. Returns 1 otherwise.
+# Prints nothing either way.
+agent_yml_forwards_app_secrets() {
+  local yaml="$1"
+  if grep -E '^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#|$)' <<< "$yaml" >/dev/null; then
+    return 0
+  fi
+  local has_id has_key
+  # shellcheck disable=SC2016  # $ is literal in the grep pattern
+  has_id="$(grep -c '^[[:space:]]*PIPELINE_APP_ID:[[:space:]]*\${{' <<< "$yaml" || true)"
+  # shellcheck disable=SC2016  # $ is literal in the grep pattern
+  has_key="$(grep -c '^[[:space:]]*PIPELINE_APP_PRIVATE_KEY:[[:space:]]*\${{' <<< "$yaml" || true)"
+  if (( has_id > 0 && has_key > 0 )); then
+    return 0
+  fi
+  return 1
+}
+
+# Check if the agent.yml has a pipeline-author-allowlist naming an App bot.
+# Returns 0 if the allowlist exists and contains at least one entry that is
+# neither `github-actions[bot]` nor `app/github-actions`. Returns 1 otherwise.
+# Prints nothing either way.
+agent_yml_allowlists_app_bot() {
+  local yaml="$1"
+  local line
+  local in_block=0 key_indent
+
+  while IFS= read -r line; do
+    if [[ "$line" =~ ^[[:space:]]*pipeline-author-allowlist: ]]; then
+      key_indent="${#line}" # rough estimate of indentation
+      key_indent=$(echo "$line" | sed -n 's/^\( *\).*/\1/p' | wc -c)
+      key_indent=$((key_indent - 1))
+
+      # Check if there's an inline value
+      local value="${line#*pipeline-author-allowlist:}"
+      value="${value//[[:space:]]/}"
+
+      # If value is empty, | or >, it's a block scalar
+      if [[ -z "$value" ]] || [[ "$value" =~ ^[\|\>] ]]; then
+        in_block=1
+      else
+        # Inline value: strip quotes and check
+        value="${value//\'/}"
+        value="${value//\"/}"
+        value="${value%%#*}"  # Remove comments
+
+        if [[ -n "$value" ]] && [[ "$value" != "github-actions[bot]" ]] && [[ "$value" != "app/github-actions" ]]; then
+          return 0
+        fi
+        return 1
+      fi
+    elif (( in_block )); then
+      # Check if this line is indented more than the key
+      local line_indent
+      line_indent=$(echo "$line" | sed -n 's/^\( *\).*/\1/p' | wc -c)
+      line_indent=$((line_indent - 1))
+
+      # If we hit a non-indented line, stop
+      if (( line_indent <= key_indent )) && [[ -n "${line//[[:space:]]/}" ]]; then
+        return 1
+      fi
+
+      # Process indented lines
+      if (( line_indent > key_indent )); then
+        local entry="${line//[[:space:]]/}"
+        entry="${entry%%#*}"  # Remove comments
+
+        if [[ -n "$entry" ]] && [[ "$entry" != "github-actions[bot]" ]] && [[ "$entry" != "app/github-actions" ]]; then
+          return 0
+        fi
+      fi
+    fi
+  done <<< "$yaml"
+
+  return 1
+}
+
 repo_eligible() {
   local repo="$1" gate="$2" yaml default_branch runs runs_json
   local pr_runs pr_runs_json prot_json contexts
@@ -91,6 +176,16 @@ repo_eligible() {
 
   if ! grep -Eq '^[[:space:]]*ai-review-ai-merge:[[:space:]]*true[[:space:]]*$' <<< "$yaml"; then
     printf 'agent.yml does not set ai-review-ai-merge: true\n'
+    return 1
+  fi
+
+  if ! agent_yml_forwards_app_secrets "$yaml"; then
+    printf 'no pipeline App — checks cannot run unattended (agent.yml does not forward PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY)\n'
+    return 1
+  fi
+
+  if ! agent_yml_allowlists_app_bot "$yaml"; then
+    printf 'no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)\n'
     return 1
   fi
 
