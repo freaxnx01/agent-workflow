@@ -2716,10 +2716,17 @@ can influence, so a prompt injection can use whatever token the agent can reach
   #638), which bounds the damage but does not remove the write token.
   `scripts/self-fix-pr.sh` writes it into the remote URL of the clone the fix
   agent works in.
+  (#638 landed after this ADR's design spec was drafted; the spec's "what is
+  true today" section still describes these two mints as carrying no
+  `permission-*` input, which #638 has since scoped.)
 
 **Scope: the GitHub lanes.** The Azure DevOps lane keeps the agent holding and
 pushing with a write credential (`scripts/implement-azdo.sh`,
 `AZURE_DEVOPS_EXT_PAT` / `SYSTEM_ACCESSTOKEN`); item 4 below defers it.
+The review-only rerun lane (`agent-review.yml`'s `review` job) keeps the same
+shape: its App token mint takes no `permission-*` input, and the "Run agent
+review" step receives that unscoped token as `GH_TOKEN`; item 5 below defers
+it too.
 
 **Decision.** In the GitHub lanes, no step that runs an agent gets a write
 token: not in its environment, not in `.git/config`, not in a remote URL.
@@ -2731,6 +2738,10 @@ token: not in its environment, not in `.git/config`, not in a remote URL.
    bundle, pushes it and opens the PR.
 4. This covers the implement agent and the self-fix agents. The Azure DevOps path
    is deferred until the GitHub shape has settled.
+5. The review-only rerun lane (`agent-review.yml`) is deferred the same way: it
+   runs no commit-producing agent today, so it is out of scope for the bundle
+   shape above, but its `review` job still mints an unscoped App token for its
+   agent step.
 
 **Rejected: keeping the scoped write token.** It can still write code, PRs and
 issues in the repo, enable auto-merge on the agent's own PR, and be leaked while
