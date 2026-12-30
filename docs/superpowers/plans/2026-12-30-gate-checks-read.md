@@ -220,7 +220,7 @@ it. The job runs no agent, and read access cannot cancel a run.
   `ai:checks-blocked` label (#1128).
 ```
 
-- [ ] **Step 4: Check for leftovers.** `grep -nE "only .?ai_review_ai_merge_gate|Neither asks for|review\*\* jobs only" docs/PIPELINE-APP-SETUP.md`
+- [ ] **Step 4: Check for leftovers.** `grep -niE "only .?ai_review_ai_merge_gate|Neither asks for|review\*\* jobs only" docs/PIPELINE-APP-SETUP.md`
 Expected: no output.
 
 - [ ] **Step 5: Run everything.** `bash tests/run-all.sh`, plus `actionlint` and the repo's shellcheck command from `.github/workflows/lint.yml`.
