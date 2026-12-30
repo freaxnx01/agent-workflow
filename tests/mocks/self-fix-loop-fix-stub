@@ -4,6 +4,15 @@
 # tests. Contract: FIX_CMD <pr-number> <concerns-json-file>, with
 # ITERATION/REPO/HEAD_REF/AGENT/MODEL in env. Logs each call to $FIX_LOG.
 # Exits 1 if FIX_FAIL=1, simulating a fix-invocation crash.
+#
+# #1109 time-budget seams, all optional:
+#   FIX_TAKES         comma-separated seconds, one per iteration. This
+#                      iteration's entry is added to the number in
+#                      $CLOCK_FILE before anything else runs (paired with
+#                      tests/mocks/clock/date on PATH).
+#   FIX_DEADLINE_LOG   gets one line per call: "iteration=<n> deadline=<FIX_AGENT_DEADLINE>".
+#   FIX_EXIT           exit with this code after logging, without writing a SHA
+#                      (simulates self-fix-pr.sh's own exit 124).
 set -euo pipefail
 IFS=$'\n\t'
 : "${FIX_LOG:?FIX_LOG must be set}"
@@ -11,7 +20,24 @@ if [[ "${FIX_FAIL:-0}" == "1" ]]; then
   printf 'self-fix-loop-fix-stub: simulated failure\n' >&2
   exit 1
 fi
+
+if [[ -n "${FIX_TAKES:-}" && -n "${CLOCK_FILE:-}" ]]; then
+  IFS=',' read -ra _fix_takes <<< "$FIX_TAKES"
+  _idx=$(( ${ITERATION:-1} - 1 ))
+  _take="${_fix_takes[$_idx]:-0}"
+  printf '%s\n' "$(( $(cat "$CLOCK_FILE") + _take ))" > "$CLOCK_FILE"
+fi
+
+if [[ -n "${FIX_DEADLINE_LOG:-}" ]]; then
+  printf 'iteration=%s deadline=%s\n' "${ITERATION:-}" "${FIX_AGENT_DEADLINE:-}" >> "$FIX_DEADLINE_LOG"
+fi
+
 printf 'pr=%s iteration=%s agent=%s model=%s\n' "$1" "${ITERATION:-}" "${AGENT:-}" "${MODEL:-}" >> "$FIX_LOG"
+
+if [[ -n "${FIX_EXIT:-}" ]]; then
+  exit "$FIX_EXIT"
+fi
+
 # $FIX_PUSHED_SHA, when set, is reported as the commit this fix pushed (#738).
 # A per-iteration $FIX_PUSHED_SHA_<n> wins, so a test can give each iteration
 # its own commit. Unset → nothing written, mimicking a fix that reports no SHA.

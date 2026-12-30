@@ -46,6 +46,42 @@ Judge the issue on:
 - **Locality needs** — does it need things only a local maintainer has: real secrets /
   a live DB, manual/visual verification, hardware, or back-and-forth design iteration?
 
+### Step 3b — Check weekly Claude usage
+
+Every Claude route draws on the weekly subscription limit. Use the figure I
+already gave in this session. Otherwise ask me **once** for the weekly line from
+`/usage` (percent used and reset time). No answer or "skip" is `unknown`. Never
+read a credential or call an endpoint to find it.
+
+Turn the reset time into an ISO timestamp with its UTC offset (it is the next
+such date from now), then run this with both placeholders replaced. If I gave no
+reset time, pass `""` as the second argument instead:
+
+```bash
+source "$HOME/.claude/scripts/lib/usage-pressure.sh"
+hours=$(( ($(date -d '<reset ISO timestamp>' +%s) - $(date +%s)) / 3600 ))
+usage_pressure_for '<percent used>' "$hours"
+```
+
+On `ok` or `unknown`, change nothing in the steps below. On `high`:
+
+- Small or mechanical work: recommend `/gh:implement <N>` with an OpenCode model
+  (Step 4b) instead of `/gh:assign <N> claude`.
+- Never escalate to Opus: recommend `model:sonnet` where Step 4b says
+  `model:opus`.
+- The Step 4b caveat moves work to Claude only when it is ambiguous, high-stakes
+  or a large refactor.
+
+These hold on `high` too:
+
+- Ambiguous, high-stakes and large-refactor work stays on Claude.
+- A repo that cannot run OpenCode still falls back to `agent:claude` +
+  `model:sonnet`.
+- Work that needs my machine or my eyes stays on `/work`.
+- An `agent:*` or `model:*` label already on the issue wins.
+
+Do not suggest postponing the issue. Throttling dispatch is bridge's job.
+
 ### Step 4 — Map to a route
 
 | Situation | Route | Why |
@@ -110,6 +146,9 @@ Print:
 
 - A one-line verdict: the recommended route + the **exact command** to run. If the route
   is the agent-workflow, include the chosen **agent + model** and the label set to apply.
+- `Weekly Claude usage: <percent>, resets <time> (<ok|high>)`, or
+  `Weekly Claude usage: unknown`. On `high`, say what it changed in the
+  recommendation, or that it changed nothing.
 - 1–2 sentences of reasoning tied to what you saw in the issue (workflow choice **and**,
   for the pipeline route, the model choice + rough cost).
 - The runner-up route and when it'd be better.

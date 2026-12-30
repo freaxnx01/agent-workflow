@@ -37,8 +37,10 @@
 #                     instead of "Auto-merge held" / "Auto-review held".
 #   SELF_FIX_ITERATIONS  Iterations the self-fix loop actually used (#81).
 #                        "0" or unset → unchanged wording.
-#   SELF_FIX_MAX         The self-fix iteration cap, for the "exhausted"
-#                        wording. Only read when SELF_FIX_ITERATIONS != "0".
+#   SELF_FIX_MAX         The self-fix iteration cap. Fewer iterations than the
+#                        cap read "self-fix stopped after 1/2" (#1109), a used-up
+#                        cap reads "exhausted". Only read when
+#                        SELF_FIX_ITERATIONS != "0".
 #   REVIEW_REASON     review-pr.sh's reason output; used for the comment when
 #                     VERDICT=review_failed and no self-fix ran (#490).
 #   SELF_FIX_OUTCOME     The self-fix step's outcome (#474). "failure" means it
@@ -95,7 +97,12 @@ elif [[ "$FOUND" != 'true' ]]; then
   reason='the review job could not find a pipeline-opened draft PR for this issue (expected "Closes #N" in PR body from an allowlisted author)'
 elif [[ "$VERDICT" != 'approve' ]]; then
   if [[ "$SELF_FIX_ITERATIONS" != '0' ]]; then
-    reason="self-fix exhausted after ${SELF_FIX_ITERATIONS}/${SELF_FIX_MAX} iteration(s) — last verdict: ${VERDICT:-<none>}"
+    self_fix_end='exhausted'
+    if [[ "$SELF_FIX_ITERATIONS" =~ ^[0-9]+$ && "$SELF_FIX_MAX" =~ ^[0-9]+$ ]] \
+         && (( SELF_FIX_ITERATIONS < SELF_FIX_MAX )); then
+      self_fix_end='stopped'
+    fi
+    reason="self-fix ${self_fix_end} after ${SELF_FIX_ITERATIONS}/${SELF_FIX_MAX} iteration(s) — last verdict: ${VERDICT:-<none>}"
   elif [[ "$VERDICT" == 'review_failed' ]]; then
     reason="review could not complete — ${REVIEW_REASON:-no usable verdict from the reviewer}"
   else

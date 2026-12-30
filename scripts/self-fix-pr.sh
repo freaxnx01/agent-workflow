@@ -24,6 +24,12 @@
 #                       $FIX_AGENT_CMD <prompt-file>
 #                     Agent edits files directly in the CWD. Takes
 #                     precedence over AGENT-based resolution.
+#   FIX_AGENT_DEADLINE  Epoch second by which the agent must finish (#1109).
+#                     Empty (default) means no deadline. Only the agent call
+#                     is bounded -- clone, commit and push run outside it, so
+#                     a push is never cut off before its SHA is reported. When
+#                     time runs out nothing is committed or pushed and the
+#                     script exits 124.
 #   FIX_LIB_DIR       Directory the AGENT-based default resolves wrapper
 #                     scripts from. Default: <script-dir>/lib. Test seam —
 #                     lets Layer-1 tests point AGENT resolution at mock
@@ -66,10 +72,11 @@
 #                     PLAN_SCOPE_FILE (#1064).
 #
 # Exit codes:
-#   0  fix committed (and pushed, unless SKIP_PUSH=1)
-#   1  checkout / agent / commit / push failure, or agent made no changes
-#   2  required env or args missing, or AGENT invalid
-#   3  the fix would drop plan work — nothing pushed, the PR is commented on
+#   0    fix committed (and pushed, unless SKIP_PUSH=1)
+#   1    checkout / agent / commit / push failure, or agent made no changes
+#   2    required env or args missing, or AGENT invalid
+#   3    the fix would drop plan work — nothing pushed, the PR is commented on
+#   124  FIX_AGENT_DEADLINE passed before the agent finished — nothing pushed
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -115,6 +122,12 @@ if [[ ! -r "$CONCERNS_FILE" ]]; then
   exit 2
 fi
 
+FIX_AGENT_DEADLINE="${FIX_AGENT_DEADLINE:-}"
+if [[ -n "$FIX_AGENT_DEADLINE" && ! "$FIX_AGENT_DEADLINE" =~ ^[0-9]+$ ]]; then
+  printf 'error: FIX_AGENT_DEADLINE must be an epoch second (got %q)\n' "$FIX_AGENT_DEADLINE" >&2
+  exit 2
+fi
+
 PROMPT_TEMPLATE="${PROMPT_TEMPLATE:-$SCRIPT_DIR/lib/self-fix-prompt.md}"
 if [[ ! -r "$PROMPT_TEMPLATE" ]]; then
   printf 'error: prompt template not readable: %s\n' "$PROMPT_TEMPLATE" >&2
@@ -131,9 +144,11 @@ fi
 # it never lands in the fix commit. A caller-supplied WORK_DIR is still never
 # deleted -- Layer-1 tests assert against it after the script returns.
 TMP_ROOT="$(mktemp -d)"
+# `|| true`: under `set -e` a failing rm would replace the exit code, and a child
+# of a stopped agent can still be writing here -- 124 must reach the loop (#1109).
 cleanup() {
-  rm -rf "$TMP_ROOT"
-  [[ "$WORK_DIR_SUPPLIED" == "0" ]] && rm -rf "$WORK_DIR"
+  rm -rf "$TMP_ROOT" || true
+  [[ "$WORK_DIR_SUPPLIED" == "0" ]] && { rm -rf "$WORK_DIR" || true; }
   return 0
 }
 trap cleanup EXIT
@@ -286,12 +301,34 @@ hold_fix() {
   exit 3
 }
 
-if ! ( cd "$WORK_DIR" && "$FIX_AGENT_CMD" "$PROMPT_FILE" ); then
+# #1109: only the agent is bounded. Commit and push run outside the timeout, so
+# a push is never cut off before its SHA is reported.
+run_fix_agent() {
+  if [[ -z "$FIX_AGENT_DEADLINE" ]]; then
+    "$FIX_AGENT_CMD" "$PROMPT_FILE"
+    return
+  fi
+  local rc=0 budget
+  budget=$(( FIX_AGENT_DEADLINE - $(date +%s) ))
+  (( budget > 0 )) || return 124
+  # -k: an agent that ignores SIGTERM is killed 30s later.
+  timeout -k 30s "${budget}s" "$FIX_AGENT_CMD" "$PROMPT_FILE" || rc=$?
+  # 137 is that SIGKILL, but only once the deadline has passed. Before it,
+  # something else killed the agent (out of memory, say): a crash.
+  if (( rc == 137 && $(date +%s) >= FIX_AGENT_DEADLINE )); then rc=124; fi
+  return "$rc"
+}
+
+fix_rc=0
+( cd "$WORK_DIR" && run_fix_agent ) || fix_rc=$?
+rm -f "$PROMPT_FILE"
+if (( fix_rc == 124 )) && [[ -n "$FIX_AGENT_DEADLINE" ]]; then
+  printf 'error: fix agent ran out of time -- nothing pushed\n' >&2
+  exit 124
+elif (( fix_rc != 0 )); then
   printf 'error: fix agent invocation failed\n' >&2
-  rm -f "$PROMPT_FILE"
   exit 1
 fi
-rm -f "$PROMPT_FILE"
 
 # SKIP_COMMIT=1: the caller owns both the no-change verdict and the commit. The
 # Azure DevOps pipeline path needs that, because the agent worked in a workspace

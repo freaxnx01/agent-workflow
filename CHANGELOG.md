@@ -9,11 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **route:** `/route` asks for the weekly Claude usage, shows it, and prefers OpenCode and Sonnet over Claude direct-assign and Opus when usage is high (#192)
 - `/ai-stats` reports lead time (dispatch → PR, PR → merge) and a change failure rate per review lane, based on `caused-by` markers in bug issues (#1099)
 - Human-merge lane: when the reviewer reports a test gate it could not run (e.g. a manual playtest), the promoted PR is labelled `needs-manual-verification` and the promotion comment names what is owed (#263)
 
 ### Fixed
 
+- **self-fix:** the self-fix loop ends itself after 28 minutes instead of being
+  killed by the 30-minute step cap. It stops a fix that would leave no time for a
+  re-review, starts no pass that cannot finish, limits the re-review to the time
+  left, and says on the PR why it stopped. The "Review held" comment says "stopped
+  after 1/2" when passes were left. Azure DevOps keeps no deadline (#1109).
 - **pipeline:** a run that did not continue the issue's open PR no longer reports,
   reviews or merges that old PR. Its own branch gets a PR, or the run fails (#1102).
 - **setup:** `link-commands.sh --link` no longer changes the mode of the checkout's own
