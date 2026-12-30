@@ -16,7 +16,9 @@
 #
 # This script only reports. It never edits the PR or the issue: there is no API to
 # create a closing reference, and closing the issue here would be wrong on the
-# human-merge path, where the PR has not been merged yet.
+# human-merge path, where the PR has not been merged yet. On the AI-merge path the
+# enforcing half is ADR-002 gate 8 in check-merge-envelope.sh, which refuses to merge
+# an unlinked PR (#385); this script stays a warning on every path.
 #
 # Required environment variables:
 #   ISSUE_NUMBER  GitHub issue number

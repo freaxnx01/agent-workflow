@@ -2076,7 +2076,7 @@ jobs:
   ai_review_ai_merge:
     # ADR-002: agent-driven review on the freshly-opened draft PR. This job
     # only produces the verdict (review + self-fix); ai_review_ai_merge_gate
-    # decides (#535): it enforces gates 1/5/6/7 in
+    # decides (#535): it enforces gates 1/5/6/7/8 in
     # scripts/check-merge-envelope.sh, and a non-approve verdict or any
     # failed gate leaves the PR draft and stamps ai:review-blocked on the
     # originating issue.
@@ -2652,6 +2652,9 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          # Gate 8 (#385): live runs query GitHub; the stub path is a linked PR.
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PR_CLOSING_REFS: ${{ inputs.stub-review-verdict != '' && format('{0}#{1}', github.repository, inputs.issue-number) || '' }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
           # Stub seams — under stub-review-verdict the script skips its
           # gh-cli calls and uses these values directly. The values

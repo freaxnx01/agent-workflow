@@ -267,6 +267,16 @@ auto-review job runs:
    honors them, but we check first so we can post a clear reason in the
    PR comment when we don't promote).
 
+**Amendment (2026-12-30, [#385](https://github.com/freaxnx01/agent-workflow/issues/385)):
+gate 8, the PR closes its issue.** `closingIssuesReferences` must contain the originating
+issue in this repository; the same number in another repository does not count. Without
+the reference a merge may leave the issue open with `ai:done`, outside every candidate
+query, so nothing picks it up again. The reference can be missing although the body says
+`Closes #N`; what was measured is in ADR-014's amendment. If the list cannot be read
+after three attempts, the gate fails with its own reason. The human-merge lane keeps its
+warning only (`check-issue-link.sh`). Where this ADR counts seven gates or lists "gates 1,
+2, 3, 5, 6, 7", gate 8 now belongs to them.
+
 If any gate fails, the auto-review job:
 
 + Posts a single PR review comment naming the failed gate(s).

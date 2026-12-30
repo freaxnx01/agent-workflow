@@ -37,7 +37,7 @@ the itemised error it implies (a wrong count in user-facing docs is usually
 The following patterns MUST produce `verdict: "block"` regardless of other
 findings. Each detected occurrence MUST also be surfaced as a `high`-
 severity concern in `concerns[]`. These rules exist because gates 1, 2,
-3, 5, 6, 7 do not catch them and gate 5 ("all required checks green")
+3, 5, 6, 7, 8 do not catch them and gate 5 ("all required checks green")
 can be satisfied by deleting the failing checks themselves.
 
 1. **Net deletion of test files.** Block if test-file lines removed
