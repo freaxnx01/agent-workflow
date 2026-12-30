@@ -373,6 +373,33 @@ for wf in agent-implement.yml agent-review.yml; do
   assert_contains "$verdict" 'merge-attempted=false' "$wf test-mode wiring → merge-attempted=false"
 done
 
+section "workflow wiring — every promotion clears the stale review-block label (#846)"
+
+# follows(of): the step right after the promote step.
+clear_query() {
+  gate_query "$1" "(lambda of: (lambda s, i: $3)(of['steps'], next(n for n, x in enumerate(of['steps']) if x['name'].startswith('Promote draft'))))($2)"
+}
+
+# shellcheck disable=SC2016  # the ${{ }} below are workflow expressions
+for wf in agent-implement.yml agent-review.yml; do
+  issue='${{ inputs.issue-number }}'
+  [[ "$wf" == agent-review.yml ]] && issue='${{ needs.review.outputs.issue-number }}'
+  for gate in job sibling; do
+    lane=human-merge; [[ "$gate" == sibling ]] && lane=ai-merge
+    assert_equals "$(clear_query "$wf" "$gate" 's[i].get("id")')" 'promote' "$wf $lane: the promote step has id promote"
+    assert_equals "$(clear_query "$wf" "$gate" 's[i+1]["name"]')" 'Clear stale review-block label' \
+      "$wf $lane: the clear step follows the promotion"
+    assert_equals "$(clear_query "$wf" "$gate" 's[i+1].get("if")')" "steps.promote.outcome == 'success'" \
+      "$wf $lane: clears only after a promotion that succeeded"
+    assert_equals "$(clear_query "$wf" "$gate" 's[i+1].get("env", {}).get("GH_TOKEN")')" '${{ github.token }}' \
+      "$wf $lane: clears with github.token"
+    assert_equals "$(clear_query "$wf" "$gate" 's[i+1].get("env", {}).get("ISSUE_NUMBER")')" "$issue" \
+      "$wf $lane: clears the PR's issue"
+    assert_equals "$(clear_query "$wf" "$gate" 's[i+1].get("run")')" \
+      'bash .claude-pipeline/scripts/clear-review-blocked.sh' "$wf $lane: runs clear-review-blocked.sh"
+  done
+done
+
 # Without the producer job's output the env above is always empty, and the
 # label could never be applied in a real run.
 assert_file_matches "$ROOT/.github/workflows/agent-implement.yml" \

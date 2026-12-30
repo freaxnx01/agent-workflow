@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
 # verify-gh-mock-merge.sh — Inspect the gh-mock invocation log and emit
-# `merge-attempted=true|false`, `ready-attempted=true|false` and
-# `outcome-label=<label>` to
+# `merge-attempted=true|false`, `ready-attempted=true|false`,
+# `outcome-label=<label>` and `cleared-labels=<label,…>` to
 # $GITHUB_OUTPUT. Called by the `ai_review_ai_merge` job's final step under
 # stub-review-verdict mode (the issue-#16 act test's assertion surface).
 # The ai_review_human_merge job uses `ready-attempted` to distinguish the
@@ -18,8 +18,8 @@
 #   GH_MOCK_LOG  Path to the mock log file.
 #
 # Exit codes:
-#   0  evaluated cleanly (merge-attempted, ready-attempted and outcome-label
-#      reflect the log)
+#   0  evaluated cleanly (merge-attempted, ready-attempted, outcome-label and
+#      cleared-labels reflect the log)
 set -euo pipefail
 IFS=$'\n\t'
 
@@ -61,6 +61,21 @@ fi
 printf 'outcome-label=%s\n' "$outcome_label"
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   printf 'outcome-label=%s\n' "$outcome_label" >> "$GITHUB_OUTPUT"
+fi
+
+# clear-review-blocked.sh takes stale outcome labels off after a promotion
+# (#846). Every label removed from an issue, in log order, comma-joined.
+cleared_labels=''
+if [[ -n "$log" && -r "$log" ]]; then
+  cleared_labels="$(awk '/^issue edit / {
+      for (i = 1; i < NF; i++)
+        if ($i == "--remove-label" && !seen[$(i + 1)]++) out = out (out ? "," : "") $(i + 1)
+    } END { print out }' "$log")"
+fi
+
+printf 'cleared-labels=%s\n' "$cleared_labels"
+if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
+  printf 'cleared-labels=%s\n' "$cleared_labels" >> "$GITHUB_OUTPUT"
 fi
 
 printf 'gh-mock log contents:\n'
