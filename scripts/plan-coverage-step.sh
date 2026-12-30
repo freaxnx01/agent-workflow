@@ -8,6 +8,11 @@
 # GitHub blip cannot wave a PR into the AI-merge job, and never `partial`, so it
 # cannot fail a good run either. This step must never fail the job.
 #
+# A `complete` grade is then checked against the PR body (#775): when the agent
+# itself lists plan tasks as remaining (check-pr-remaining-tasks.sh), the grade
+# becomes `partial` with reason=pr-body-remaining. Other grades are left alone,
+# so the PR body can only downgrade.
+#
 # Required env: REPO, ISSUE_NUMBER. PR_NUMBER empty grades unverifiable /
 # no-pr-number. Optional: GITHUB_OUTPUT (default
 # stdout), GH_TOKEN / ambient gh auth.
@@ -56,4 +61,15 @@ gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" \
 
 ISSUE_BODY_FILE="$work/body.md" CHANGED_FILES_FILE="$work/changed.txt" \
   bash "$HERE/check-plan-coverage.sh" > "$work/grade.txt" 2>"$work/err.txt" || fetch_failed
+
+if grep -qx 'coverage=complete' "$work/grade.txt"; then
+  gh pr view "$PR_NUMBER" --repo "$REPO" --json body --jq .body \
+    > "$work/pr-body.md" 2>"$work/err.txt" || fetch_failed
+  remaining="$(PR_BODY_FILE="$work/pr-body.md" bash "$HERE/check-pr-remaining-tasks.sh")"
+  if [[ -n "$remaining" ]]; then
+    printf 'coverage=partial\nmissing-tasks=%s\nunparsed-tasks=\nreason=pr-body-remaining\n' \
+      "$remaining" >> "$OUT"
+    exit 0
+  fi
+fi
 cat "$work/grade.txt" >> "$OUT"

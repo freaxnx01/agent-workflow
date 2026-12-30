@@ -70,7 +70,7 @@ retry_policy token_expired 1 >/dev/null 2>"$TMP/err"
 assert_eq "token_expired 1 is a known class" "" "$(cat "$TMP/err")"
 
 section "operator-intervention classes stop silently"
-for cls in out_of_credits claude_billing model_not_found permission_rejected api_auth bug; do
+for cls in out_of_credits claude_billing model_not_found permission_rejected api_auth agent_stopped_early bug; do
   check "$cls 1" "$cls" 1 stop 0
   retry_policy "$cls" 1 >/dev/null 2>"$TMP/err"
   assert_eq "$cls 1 stderr empty" "" "$(cat "$TMP/err")"

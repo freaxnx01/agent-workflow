@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** an implement run that ends its turn to wait for a background command is
+  no longer graded a success. The gate reports it as `agent_stopped_early`: `ai:partial`
+  with a PR, `ai:failed` without, no retry, no AI review. A PR whose description still
+  lists plan tasks as remaining grades `partial`. The prompt and the implementation
+  contract now tell the agent never to background a command (#775).
 - **pipeline:** a failed upload of the raw agent output, for example on a full artifact
   storage quota, no longer turns the implement job red (#404).
 - **self-fix:** the self-fix loop ends itself after 28 minutes instead of being

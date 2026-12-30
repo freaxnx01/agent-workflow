@@ -16,7 +16,8 @@
 # Output (stdout two lines; the same keys to GITHUB_OUTPUT when set):
 #   class=success | out_of_credits | claude_billing | model_not_found |
 #         permission_rejected | rate_limit | api_auth | transient |
-#         task_failure | agent_timeout | token_expired | bug
+#         task_failure | agent_timeout | token_expired |
+#         agent_stopped_early | bug
 #   pause=true | false   — true exactly for a pause class
 #                          (scripts/lib/pause-reasons.sh), so a caller does not
 #                          hard-code the pause list (#797)
@@ -50,6 +51,8 @@
 #   - token_expired → the pipeline App token expired mid-run and the agent
 #                    stopped at the refused push (#974) — one retry, because
 #                    the redispatch mints a fresh token
+#   - agent_stopped_early → no retry: the agent ended its turn to wait for a
+#                    command, which ends a headless session (#775)
 #   - bug          → unclassified is_error=true — no retry, ping operator
 #
 # Exit codes:
@@ -179,6 +182,11 @@ elif [[ "$subtype" == "error_token_expired" ]]; then
   # credential is the pipeline's own and a redispatch mints a fresh one, so one
   # more run is the whole fix available until #974 Part B keeps the token alive.
   class=token_expired
+elif [[ "$subtype" == "error_agent_stopped_early" ]]; then
+  # The agent ended its turn to wait for a command (#775). The subtype is
+  # detect-stopped-early.sh's work. Placed before the text branches: the message
+  # usually carries test counts, which they could read as an HTTP status.
+  class=agent_stopped_early
 elif provider_refused_payment && ! budget_confirms_refusal; then
   # The provider refused its own call, but the budget does not confirm it.
   # Matched BEFORE rate_limit and api_auth, which would otherwise claim these

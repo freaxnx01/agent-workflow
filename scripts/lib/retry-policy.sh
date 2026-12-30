@@ -71,7 +71,7 @@ retry_policy() {
         delay=10
       fi
       ;;
-    out_of_credits|claude_billing|model_not_found|permission_rejected|api_auth|agent_timeout|bug)
+    out_of_credits|claude_billing|model_not_found|permission_rejected|api_auth|agent_timeout|agent_stopped_early|bug)
       # operator intervention. out_of_credits is a pause class
       # (scripts/lib/pause-reasons.sh): retrying it cannot succeed until the key
       # is topped up, and pipeline-pause.sh re-dispatches the issue on resume.
@@ -86,6 +86,8 @@ retry_policy() {
       # agent_timeout (#567) is a run that used its whole wall clock; its work is
       # on the PR, and a retry would repeat the most expensive kind of run from
       # scratch.
+      # agent_stopped_early (#775) ended its turn to wait for a command. Same
+      # reasoning: a retry repeats a full run from the issue.
       decision=stop
       ;;
     *)

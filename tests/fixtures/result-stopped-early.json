@@ -1,0 +1,16 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "duration_ms": 1500000,
+  "num_turns": 78,
+  "total_cost_usd": 4.75,
+  "session_id": "s-775",
+  "result": "41/71 runners green so far. I'll resume when the background waiter reports the suite summary.",
+  "usage": {
+    "input_tokens": 320,
+    "output_tokens": 850,
+    "cache_creation_input_tokens": 5200,
+    "cache_read_input_tokens": 18400
+  }
+}

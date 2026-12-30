@@ -537,6 +537,24 @@ for wb_push in 1 0; do
   fi
 done
 
+section "unattended-run rule (#775)"
+
+# Run 47140222910 backgrounded its test suite, ended its turn to wait for it and
+# lost the rest of the plan. Every forge runs headless, so every forge is told.
+ur_check() {
+  local name="$1" text; shift
+  text="$(wb_prompt "ur-$name" "$@")"
+  for needle in 'run_in_background' 'nohup' 'foreground' 'never end your turn to wait' 'timeout'; do
+    assert_contains "$text" "$needle" "$name prompt says: $needle"
+  done
+}
+ur_check github
+ur_check azdo PROMPT_FORGE=azdo
+ur_check azdo-no-push PROMPT_FORGE=azdo PROMPT_PUSH=0
+# Two sections: the code and docs-only contracts.
+assert_equals "$(grep -c 'run_in_background' "$HERE/../commands/gh/implementation-contract.md" || true)" "2" \
+  "both Turn budget sections of the contract carry the rule"
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 if (( FAIL > 0 )); then
   printf 'failed:\n'; printf '  - %s\n' "${FAIL_NAMES[@]}"

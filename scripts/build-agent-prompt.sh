@@ -236,6 +236,21 @@ github_branch_text() {
   printf -- '---\n\n'
   printf 'Read CLAUDE.md and follow the house rules.\n'
 
+  # #775: run 47140222910 started its test suite in the background, ended its
+  # turn to wait for it, and lost the rest of the plan. Every forge runs the
+  # agent headless, so this is not forge-specific.
+  cat <<'RULE'
+
+You run unattended: there is no next turn. When you stop replying, the session
+ends and every unfinished task is lost. So:
+- Never background a command (`run_in_background`, a trailing `&`, `nohup`) and
+  never end your turn to wait for one.
+- Run long test suites in the foreground. Set the Bash tool's `timeout`
+  explicitly, up to its maximum, and split a suite that needs longer.
+- Finish every plan task before your final message.
+
+RULE
+
   # The closing instructions are forge-specific. On GitHub the agent opens its
   # own PR and the "Closes #N" phrase is what find-pipeline-pr.sh keys on. On
   # Azure DevOps neither applies: gh cannot reach that forge, there is no
