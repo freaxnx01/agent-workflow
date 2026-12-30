@@ -12,6 +12,7 @@
 # chain (e.g. a missing PR), so the reason chain falls through:
 #
 #   - self-modification guard fired (ADR-002 §"Self-modification")
+#   - the review job did not finish (job cap, lost runner, hard failure) (#375)
 #   - find-pipeline-pr.sh produced no allowlisted pipeline-opened PR
 #   - review verdict != approve
 #   - the verdict is not bound to the PR head the gate sees (#535, ADR-020)
@@ -50,6 +51,11 @@
 #                     bind an approve verdict to the PR head it sees (#535).
 #   PLAN_COVERAGE     plan-coverage-step.sh's grade on the gate's final head
 #                     (#535). Anything but "complete" holds the merge.
+#   REVIEW_JOB_RESULT    needs.<review job>.result (#375). Anything but
+#                        "success" (failure / cancelled) means the review job
+#                        did not finish; the gate still runs and refuses.
+#   REVIEW_FIRST_VERDICT The review job's first-verdict output, quoted in that
+#                        reason so the operator sees what the review said.
 #
 # Exit codes:
 #   0  success (refusal surfaced)
@@ -78,6 +84,8 @@ MODE="${MODE:-ai-merge}"
 REVIEW_REASON="${REVIEW_REASON:-}"
 BINDING_REASON="${BINDING_REASON:-}"
 PLAN_COVERAGE="${PLAN_COVERAGE:-}"
+REVIEW_JOB_RESULT="${REVIEW_JOB_RESULT:-}"
+REVIEW_FIRST_VERDICT="${REVIEW_FIRST_VERDICT:-}"
 
 # Comment-prefix wording differs by mode; reason text is identical.
 case "$MODE" in
@@ -93,6 +101,8 @@ esac
 
 if [[ "$SELF_MOD_BLOCKED" == 'true' ]]; then
   reason='self-modification guard (ADR-002) refused promotion on agent-workflow itself'
+elif [[ -n "$REVIEW_JOB_RESULT" && "$REVIEW_JOB_RESULT" != 'success' ]]; then
+  reason="the review job did not finish (job result: ${REVIEW_JOB_RESULT}; first review verdict: ${REVIEW_FIRST_VERDICT:-<none>}) — the PR was not promoted; see the run"
 elif [[ "$FOUND" != 'true' ]]; then
   reason='the review job could not find a pipeline-opened draft PR for this issue (expected "Closes #N" in PR body from an allowlisted author)'
 elif [[ "$VERDICT" != 'approve' ]]; then
