@@ -5063,6 +5063,28 @@ assert_contains "$(vr_exists '')" 'pr-present=false' "an existing PR of unknown 
 err="$(SALVAGE_APPLY=0 PATH="$MOCKS:$PATH" env ISSUE_NUMBER=42 REPO=o/r DEFAULT_BRANCH=main PR_NUMBER_ABOVE=20 \
   BRANCH=main WORKTREE_DIRTY=false PIPELINE_PRS_JSON="$vr_old" bash "$VERIFY" 2>&1 >/dev/null)"
 assert_contains "$err" 'PR 17 closes issue 42 but was opened before this run' "verify's log names the ignored PR (#1102)"
+# Every lookup by issue number gets the baseline, or the gate and the review
+# jobs would still pick up the refused PR. Checked per step, not by counting.
+wf1102="$ROOT/.github/workflows/agent-implement.yml"
+# steps1102 <text> — `<job> <baseline source>` of every step that contains it.
+steps1102() {
+  awk -v want="$1" '
+    function flush() { if (hit) print job, src; hit = 0; src = "none" }
+    /^  [a-z_]+:$/ { flush(); job = $1; sub(":", "", job) }
+    /^      - / { flush() }
+    index($0, want) && !/^ *#/ { hit = 1 }
+    /^          PR_NUMBER_ABOVE: / { src = $3 }
+    END { flush() }' "$wf1102"
+}
+assert_equals "$(steps1102 'run: bash .claude-pipeline/scripts/find-pipeline-pr.sh')" \
+  "$(printf '%s needs.implement.outputs.pr-baseline\n' implement_gate ai_review_ai_merge \
+      ai_review_ai_merge_gate ai_review_human_merge ai_review_human_merge_gate)" \
+  "the gate, both reviews and both merge gates get the PR baseline (#1102)"
+assert_equals "$(steps1102 '/scripts/verify-or-recover-pr.sh')" \
+  "$(printf '%s\n' 'implement steps.agent_branch.outputs.pr-baseline' 'implement steps.agent_branch.outputs.pr-baseline')" \
+  "both verify steps get the PR baseline (#1102)"
+assert_equals "$(awk '/^  [a-z_]+:$/ { job = $1 } job == "implement:" && /^      pr-baseline: / { print $3 }' "$wf1102")" \
+  "steps.agent_branch.outputs.pr-baseline" "implement exposes the PR baseline (#1102)"
 
 # Missing required env → exit 2.
 ec="$(run_capture_ec env REPO=o/r IS_ERROR=false bash "$VERIFY")"

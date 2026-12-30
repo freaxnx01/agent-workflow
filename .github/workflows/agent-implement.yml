@@ -491,6 +491,9 @@ jobs:
       attempt:             ${{ steps.attempt_cap.outputs.attempt }}
       agent-eligible:      ${{ steps.agent_reached.outputs.reached == 'true' && steps.pause_gate.outputs.paused != 'true' && steps.attempt_cap.outputs.proceed != 'false' }}
       agent-started-at:    ${{ steps.agent_reached.outputs.started-at }}
+      # #1102: the newest issue/PR number before the agent ran; empty when the
+      # run continues an open PR. Every later lookup ignores PRs up to it.
+      pr-baseline:         ${{ steps.agent_branch.outputs.pr-baseline }}
       # Evidence: produced after the agent ran, re-validated by implement_gate.
       # #743: a run that moved the default branch, or made the check for that
       # impossible, hands over a failed result instead of the agent's own.
@@ -1502,6 +1505,8 @@ jobs:
           # #478: without it find-pipeline-pr.sh only accepts github-actions[bot],
           # misses an App-authored PR, and pr-number comes back empty.
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          # #1102: a PR that predates a fresh-branch run is not its result.
+          PR_NUMBER_ABOVE: ${{ steps.agent_branch.outputs.pr-baseline }}
         run: PATH="$PIPELINE_TRUSTED_PATH" exec /bin/bash -p "$PIPELINE_TRUSTED_DIR/scripts/verify-or-recover-pr.sh"
 
       - name: Verify or recover PR (pre-#1026 fallback)
@@ -1524,6 +1529,8 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           PIPELINE_SERVER_URL: ${{ github.server_url }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          # #1102: a PR that predates a fresh-branch run is not its result.
+          PR_NUMBER_ABOVE: ${{ steps.agent_branch.outputs.pr-baseline }}
         run: |
           printf '::warning title=Post-agent hardening off::Verify or recover PR runs the pre-#1026 way: the checkout script, the first App token, no fresh token.\n'
           PIPELINE_TRUSTED_PATH="$PATH" bash .claude-pipeline/scripts/verify-or-recover-pr.sh
@@ -1963,6 +1970,7 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PR_NUMBER_ABOVE: ${{ needs.implement.outputs.pr-baseline }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check plan coverage
@@ -2233,6 +2241,7 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PR_NUMBER_ABOVE: ${{ needs.implement.outputs.pr-baseline }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check the PR will close its issue
@@ -2551,6 +2560,7 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PR_NUMBER_ABOVE: ${{ needs.implement.outputs.pr-baseline }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Resolve gated verdict
@@ -2839,6 +2849,7 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PR_NUMBER_ABOVE: ${{ needs.implement.outputs.pr-baseline }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check the PR will close its issue
@@ -3115,6 +3126,7 @@ jobs:
           REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ inputs.issue-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
+          PR_NUMBER_ABOVE: ${{ needs.implement.outputs.pr-baseline }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Resolve gated verdict

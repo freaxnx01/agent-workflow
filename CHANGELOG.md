@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** a run that did not continue the issue's open PR no longer reports,
+  reviews or merges that old PR. Its own branch gets a PR, or the run fails (#1102).
 - **enrich:** the workflow-file guard also reads a plan's `**Files:**` line and the
   list under it. A workflow file named only there used to pass both the `/enrich`
   warning and the `/gh:implement` stop, and the run ended in a rejected push (#1106).
