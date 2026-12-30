@@ -129,6 +129,7 @@ jobs:
       VERDICT: ${{ needs.call-approve.outputs.verdict }}
       READY:   ${{ needs.call-approve.outputs.ready-attempted }}
       MERGE:   ${{ needs.call-approve.outputs.merge-attempted }}
+      CLEARED: ${{ needs.call-approve.outputs.cleared-labels }}
     steps:
       - name: Assert lane, verdict, promotion
         run: |
@@ -136,6 +137,7 @@ jobs:
           [[ "$VERDICT" == "approve" ]] || { echo "::error::verdict=$VERDICT (want approve)"; exit 1; }
           [[ "$READY" == "true" ]] || { echo "::error::ready=$READY (want true)"; exit 1; }
           [[ "$MERGE" == "false" ]] || { echo "::error::merge=$MERGE (want false)"; exit 1; }
+          [[ "$CLEARED" == *ai:review-blocked* ]] || { echo "::error::cleared-labels=$CLEARED (want ai:review-blocked — #846)"; exit 1; }
 
   verify-request-changes:
     name: Assert request_changes is held, not fixed or promoted
@@ -148,12 +150,14 @@ jobs:
       VERDICT: ${{ needs.call-request-changes.outputs.verdict }}
       READY:   ${{ needs.call-request-changes.outputs.ready-attempted }}
       MERGE:   ${{ needs.call-request-changes.outputs.merge-attempted }}
+      CLEARED: ${{ needs.call-request-changes.outputs.cleared-labels }}
     steps:
       - name: Assert held
         run: |
           [[ "$VERDICT" == "request_changes" ]] || { echo "::error::verdict=$VERDICT (want request_changes)"; exit 1; }
           [[ "$READY" == "false" ]] || { echo "::error::ready=$READY (want false)"; exit 1; }
           [[ "$MERGE" == "false" ]] || { echo "::error::merge=$MERGE (want false)"; exit 1; }
+          [[ -z "$CLEARED" ]] || { echo "::error::cleared-labels=$CLEARED (want empty — a refusal must not clear, #846)"; exit 1; }
 
   verify-refused-author:
     name: Assert a non-allowlisted author is refused before any review
@@ -221,8 +225,10 @@ jobs:
     env:
       LANE:  ${{ needs.call-ai-merge-approve.outputs.lane }}
       MERGE: ${{ needs.call-ai-merge-approve.outputs.merge-attempted }}
+      CLEARED: ${{ needs.call-ai-merge-approve.outputs.cleared-labels }}
     steps:
       - name: Assert lane and merge
         run: |
           [[ "$LANE" == "ai-merge" ]] || { echo "::error::lane=$LANE (want ai-merge)"; exit 1; }
           [[ "$MERGE" == "true" ]] || { echo "::error::merge=$MERGE (want true)"; exit 1; }
+          [[ "$CLEARED" == *ai:review-blocked* ]] || { echo "::error::cleared-labels=$CLEARED (want ai:review-blocked — #846)"; exit 1; }
