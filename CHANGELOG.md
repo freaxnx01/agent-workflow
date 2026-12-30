@@ -17,6 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/ai-stats` reports lead time (dispatch → PR, PR → merge) and a change failure rate per review lane, based on `caused-by` markers in bug issues (#1099)
 - Human-merge lane: when the reviewer reports a test gate it could not run (e.g. a manual playtest), the promoted PR is labelled `needs-manual-verification` and the promotion comment names what is owed (#263)
 
+### Changed
+
+- **pipeline:** `claude-timeout-minutes` now defaults to `0` (auto): the agent
+  step's wall-clock cap follows the turn budget (50/80/120/160 turns →
+  10/20/30/40 minutes), at most 5 minutes below the job's `timeout-minutes`. With
+  the default job cap of 30, the top two tiers get 25 minutes. An explicit value is used
+  unchanged. The run log shows both budgets (#311).
+
 ### Fixed
 
 - **pipeline:** the warning about a PR without a closing-issue reference no longer
@@ -30,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-review, starts no pass that cannot finish, limits the re-review to the time
   left, and says on the PR why it stopped. The "Review held" comment says "stopped
   after 1/2" when passes were left. Azure DevOps keeps no deadline (#1109).
+- **review:** a review that promotes the PR now clears a stale `ai:review-blocked` or
+  `ai:review-failed` label from its issue, in both merge lanes and in the review-only
+  re-run (#846).
+- **pipeline:** a review job that ends failed or cancelled (job cap, lost runner) now
+  still reaches its gate, which leaves the PR draft and labels the issue
+  `ai:review-blocked` instead of leaving no signal (#375).
 - **pipeline:** a run that did not continue the issue's open PR no longer reports,
   reviews or merges that old PR. Its own branch gets a PR, or the run fails (#1102).
 - **setup:** `link-commands.sh --link` no longer changes the mode of the checkout's own

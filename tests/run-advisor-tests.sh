@@ -24,13 +24,14 @@ PROMPT="$ROOT/docs/ADVISOR-PROMPT.md"
 # both sides because the PR number usually comes first (`gh pr review 12
 # --approve`), which a `gh pr review --approve` prefix would never see; the
 # `gh api` merge endpoint is the same merge spelled another way.
-# `gh secret set` is deliberately NOT here: wiring a consumer (e.g. the
-# pipeline App secrets) is advisor work, and deleting stays denied.
+# `gh secret set` is back since 2026-12-22 (operator decision on #459, reversing
+# #477): the operator wires consumer secrets, not the advisor.
 REQUIRED_DENY=(
   'Bash(gh pr merge:*)'
   'Bash(gh pr review *--approve*)'
   'Bash(gh pr review * -a*)'
   'Bash(gh api *pulls/*/merge*)'
+  'Bash(gh secret set:*)'
   'Bash(gh secret delete:*)'
 )
 
@@ -98,12 +99,11 @@ if [[ -f "$SETTINGS" ]] && jq -e . "$SETTINGS" >/dev/null 2>&1; then
       fail "denies $rule"
     fi
   done
-  # A deny rule beats any allow, so a leftover `gh secret set` deny would
-  # silently block consumer wiring again.
-  if jq -e '[.permissions.deny[] | select(test("gh secret set"))] | length == 0' "$SETTINGS" >/dev/null; then
-    pass "allows gh secret set"
+  # One broad `gh secret` rule would also block the read-only list.
+  if jq -e '[.permissions.deny[] | select(test("gh secret( list|:|\\*| \\*)"))] | length == 0' "$SETTINGS" >/dev/null; then
+    pass "leaves gh secret list usable"
   else
-    fail "allows gh secret set"
+    fail "leaves gh secret list usable"
   fi
   if jq -e '[.permissions.deny[] | select(test("protection"))] | length > 0' "$SETTINGS" >/dev/null; then
     pass "denies branch-protection writes"
@@ -123,6 +123,14 @@ assert_contains "failure mode: write without read-back" "$PROMPT" "Write without
 assert_contains "bridge MCP limits (bridge#335)" "$PROMPT" "bridge#335"
 assert_contains "Claude Code launch with the deny-list" "$PROMPT" "setup/advisor-settings.json"
 assert_contains "names the command /factory-advisor" "$PROMPT" "/factory-advisor"
+# shellcheck disable=SC2016  # literal backticks, not a command substitution
+assert_contains "documents the gh secret set deny" "$PROMPT" '| `gh secret set` / `gh secret delete` |'
+assert_contains "the command says secrets are off limits" "$COMMAND" "sets or deletes secrets"
+if grep -qE 'secret set` is \*\*allowed|Setting one is allowed' "$PROMPT" "$COMMAND"; then
+  fail "no doc still allows gh secret set"
+else
+  pass "no doc still allows gh secret set"
+fi
 
 section "listings"
 assert_contains "commands/README.md lists /factory-advisor" "$ROOT/commands/README.md" "/factory-advisor"

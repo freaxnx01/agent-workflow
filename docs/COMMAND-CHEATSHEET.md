@@ -237,7 +237,7 @@ Each dispatch leaves a `## ai-implement run` comment. What to look at:
 |---|---|
 | **Outcome** | `success` here is the *classifier's* verdict — see the caveat below |
 | **Turns: N / cap M** | N close to M means the budget was the constraint; N far below M and a failure means something else killed it |
-| **Duration** | compare against `claude-timeout-minutes` (default **10**), which is unlinked from the turn budget |
+| **Duration** | compare against the wall-clock cap, which by default follows the turn budget (50/80/120/160 turns → 10/20/30/40 min, at most `timeout-minutes` − 5). An explicit `claude-timeout-minutes` overrides it. The run log's `Agent budget` notice shows both budgets |
 | **Plan** | `enriched` / `none` / `unknown` — `none` means the run was guessing |
 | **Cost** | the per-attempt figure `/ai-stats` sums |
 

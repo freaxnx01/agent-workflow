@@ -139,6 +139,9 @@ on:
       merge-attempted:
         description: Test-only. Whether `gh pr merge` was called (gh mock log).
         value: ${{ jobs.gate_human_merge.outputs.merge-attempted || jobs.gate_ai_merge.outputs.merge-attempted }}
+      cleared-labels:
+        description: Test-only. Labels removed from the issue (gh mock log).
+        value: ${{ jobs.gate_human_merge.outputs.cleared-labels || jobs.gate_ai_merge.outputs.cleared-labels }}
 
 permissions:
   contents: read
@@ -441,6 +444,7 @@ jobs:
     outputs:
       merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
       ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+      cleared-labels: ${{ steps.verify_mock.outputs.cleared-labels }}
     steps:
       - name: Mint pipeline App token (optional)
         # #788: github.token is refused markPullRequestReadyForReview on an
@@ -532,6 +536,7 @@ jobs:
         run: bash .claude-pipeline/scripts/plan-coverage-step.sh
 
       - name: Promote draft to ready (human-merge — no auto-merge)
+        id: promote
         if: steps.binding.outputs.bound == 'true' && steps.coverage.outputs.coverage != 'partial'
         env:
           # #788: the App token promotes; the comment and label stay on
@@ -544,6 +549,15 @@ jobs:
           # `${{ }}` inside `run:`. Empty or `[]` keeps the pre-#263 comment.
           UNVERIFIABLE: ${{ needs.review.outputs.unverifiable }}
         run: bash .claude-pipeline/scripts/promote-human-merge.sh
+
+      - name: Clear stale review-block label
+        # #846: an approve that promotes supersedes an earlier refusal's label.
+        if: steps.promote.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue-number }}
+        run: bash .claude-pipeline/scripts/clear-review-blocked.sh
 
       - name: Mark issue blocked when review refuses
         if: |
@@ -592,6 +606,7 @@ jobs:
     outputs:
       merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
       ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+      cleared-labels: ${{ steps.verify_mock.outputs.cleared-labels }}
     steps:
       - name: Mint pipeline App token (optional)
         # The gate never pushes. The App token reads the required checks
@@ -705,6 +720,7 @@ jobs:
         run: bash .claude-pipeline/scripts/check-merge-envelope.sh
 
       - name: Promote draft to ready + enable auto-merge
+        id: promote
         if: steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'
         env:
           # The App token, not github.token: a merge github.token arms runs as
@@ -717,6 +733,15 @@ jobs:
         run: |
           gh pr ready "$PR_NUMBER" --repo "$REPO"
           gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"
+
+      - name: Clear stale review-block label
+        # #846: an approve that promotes supersedes an earlier refusal's label.
+        if: steps.promote.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.review.outputs.issue-number }}
+        run: bash .claude-pipeline/scripts/clear-review-blocked.sh
 
       - name: Mark issue blocked when review or envelope refuses
         if: |

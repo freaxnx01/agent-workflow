@@ -1102,7 +1102,7 @@ personal repos.
 
 ### "Auto-merge held: …" comment on the PR
 
-The review job ran, but a gate refused promotion. The comment names the reason. The originating issue gets `ai:review-blocked`. Take over manually: review the diff, fix any blocker, then `gh pr ready` + `gh pr merge --squash` yourself.
+The review job ran, but a gate refused promotion. The comment names the reason. The originating issue gets `ai:review-blocked`; a later review that promotes the PR clears it. Take over manually: review the diff, fix any blocker, then `gh pr ready` + `gh pr merge --squash` yourself.
 
 ### Draft PR opens but no review job runs
 
