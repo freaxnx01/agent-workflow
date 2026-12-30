@@ -10,14 +10,11 @@ This document is written by the pipeline. The operator runs it.
 
 ## Before you start
 
-1. **Merging this runbook's PR closes #245** (it carries `Closes #245`), but
-   none of the scenarios below have run yet. Reopen it first:
+This PR does not carry a `Closes #245` keyword, so merging it leaves #245
+open — it stays open until the Results section below records a result for
+every GitHub scenario and closes it explicitly.
 
-   ```bash
-   gh issue reopen 245 --repo freaxnx01/agent-workflow
-   ```
-
-2. **Preflight — confirm the installed commands match this repo.** From an
+1. **Preflight — confirm the installed commands match this repo.** From an
    up-to-date `agent-workflow` checkout:
 
    ```bash
@@ -31,17 +28,17 @@ This document is written by the pipeline. The operator runs it.
    installed. Record the commit hash from the third command in the Results
    section below.
 
-3. **The sandbox is a private throwaway repo**, created fresh for this
+2. **The sandbox is a private throwaway repo**, created fresh for this
    campaign, with no `agent-workflow` consumer stub and not listed in
    `autopilot.conf`. Do **not** use `agent-action-sandbox` — it has the
    pipeline wired up and could dispatch a real implementation run against a
    scratch issue.
 
-4. **Run every command interactively** — no `--quick`, no `--headless`. Both
+3. **Run every command interactively** — no `--quick`, no `--headless`. Both
    flags skip prompts these scenarios are testing (the stale-lock takeover
    question, the spec approval gate).
 
-5. **Never apply `ai-implement`** to anything in the sandbox. Nothing here is
+4. **Never apply `ai-implement`** to anything in the sandbox. Nothing here is
    meant to be implemented.
 
 ## Setup
@@ -246,8 +243,9 @@ Step 1.5 scan nor as the one it just posted, and timestamped earlier — it
 was posted mid-pause, before A answered). A stands down: it posts
 `🔓 Enrichment lock released at … (lost race to the lock acquired at
 <competitor timestamp>)`, leaves the label on, and does not brainstorm.
-`show "$N"` reports the label still on and three 🔒/🔓 comments in total
-(the original stale one, A's re-acquired one, A's stand-down).
+`show "$N"` reports the label still on and four 🔒/🔓 comments in total
+(the original stale one, the competitor's, A's re-acquired one, A's
+stand-down).
 
 **Clean up:**
 
@@ -300,7 +298,12 @@ Observed inside two other runs, not seeded or cleaned up on its own:
   Step 1.5 and hard-stops the same way E1 did.
 
 **Expect:** both directions hard-stop before any brainstorming, with no
-state file written on the phased side. If either command instead offers a
+state file created by the command that hard-stops. (Direction one already
+confirms this above — `.claude/enrich-phased.state` is not created in
+`~/enrich-lock-b`. Direction two's hard-stop is on the `/enrich` side, which
+never writes a state file regardless; this says nothing about session A's
+own `.claude/enrich-phased.state` in **P3**, which legitimately exists
+mid-run and should still be present.) If either command instead offers a
 takeover prompt (i.e. treats a freshly-acquired lock as stale), that's a bug.
 
 ### E3 — full run, unlocked issue
@@ -477,9 +480,9 @@ mirror the GitHub ones with two differences:
   an unguarded PUT against a failed read wipes every label on the issue.
 
 Recommended subset: **E1, E2, P1, P2**, plus one full run (either `/enrich`
-or `/enrich-phased`) to confirm the lock clears at the end. The cross-command
-and resume scenarios (E3-E5, P3-P7) are lower priority here since their
-GitHub runs already exercise the shared lock logic end-to-end.
+or `/enrich-phased`) to confirm the lock clears at the end. The remaining
+cross-command and resume scenarios (E4-E5, P4-P7) are lower priority here
+since their GitHub runs already exercise the shared lock logic end-to-end.
 
 ## Results
 
@@ -491,7 +494,7 @@ Notes column. Close #245 only once every GitHub scenario (E1-E5, P1-P7) has
 a result; the Forgejo section may stay "not run".
 
 Date: \_\_\_\_\_\_\_\_\_\_. `agent-workflow` commit: \_\_\_\_\_\_\_\_\_\_ (from
-*Before you start*, step 2).
+*Before you start*, step 1).
 
 | Scenario | Result (pass / fail / not run) | Notes or bug issue |
 |---|---|---|
