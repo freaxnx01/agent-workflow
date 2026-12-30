@@ -747,7 +747,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@10eb86a)
+# FILE: agent-workflow/docs/DECISIONS.md (@8dbfed8)
 
 # Architecture Decisions
 
@@ -1568,6 +1568,41 @@ is reviewed, the last real verdict (`request_changes`) stands, and the
 loop's `head-sha` output names the pushed commit rather than a stale one.
 
 Source: `docs/superpowers/specs/2026-12-07-self-fix-stale-head-sha-design.md`.
+
+### Addendum — The self-fix loop has its own deadline (2026-12-30)
+
+**Tracking:** [#1109](https://github.com/freaxnx01/agent-workflow/issues/1109)
+
+`scripts/self-fix-loop.sh` ends itself before the self-fix step's 30-minute
+cap. Being killed by that cap had cost 9 of 16 self-fix steps since 2026-12-20
+their verdict: the loop writes its outputs at the end, so the PR stayed draft
+with nothing said about its last state.
+
+| Variable | Default | Where it comes from |
+|---|---|---|
+| `SELF_FIX_DEADLINE_SECONDS` | 1680 | the step cap minus 2 minutes, for the 30 s kill grace and for posting; a test ties it to the workflow's `timeout-minutes` |
+| `SELF_FIX_REVIEW_RESERVE_SECONDS` | 480 | the longest completed re-review measured (8:00, #1096) |
+| `SELF_FIX_MIN_FIX_SECONDS` | 480 | the shortest completed fix measured (8:00, #1094) |
+
++ The fix agent gets an absolute deadline: the loop's own, minus the reserve.
+  Only the agent call is bounded. Commit and push run outside the timeout, so a
+  push is never cut off before its SHA is reported.
++ A fix that runs out of time is dropped, not pushed half-done: there would be
+  no time left to correct a broken branch.
++ A pass starts only with reserve plus minimum fix (960 s) left. The re-review
+  gets the smaller of its inherited budget (1200 s, #707) and the time left.
++ A time stop writes the outputs first and posts the reason as a PR comment
+  afterwards, so a hanging or failing comment cannot cost the verdict.
++ `post-auto-review-block.sh` says "self-fix stopped after N/M iteration(s)" when
+  fewer passes ran than allowed. "Exhausted" is left for a used-up cap.
+
+The default lives in the script, not in the workflow's `env:`, so the pipeline
+could implement it: its token cannot push changes under `.github/workflows/`.
+
+Azure DevOps has no deadline (0). `scripts/azdo-self-fix.sh` already caps one fix
+at 20 minutes, and that job's budget covers two full passes.
+
+Source: `docs/superpowers/specs/2026-12-30-self-fix-deadline-design.md`.
 
 ## ADR-005 — Operator console lives here; user-level vs project-scoped commands (2026-07-12)
 

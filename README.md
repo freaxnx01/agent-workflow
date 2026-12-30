@@ -327,10 +327,11 @@ integration and the Project stays current; nothing is uploaded by hand.
 
 - **Change the set:** edit `docs/knowledge-bundle.txt` (one `<repo>/<path>` per
   line, `#` comments allowed). That is the only place.
-- **Regeneration:** the `knowledge-bundle` workflow runs nightly, on pushes to
-  `main` touching `README.md` or `docs/`, and on demand. It opens (or updates) a
-  `chore/knowledge-bundle` PR that auto-merges; an unchanged bundle makes no PR.
-  Do not edit the generated file.
+- **Regeneration:** the `knowledge-bundle` workflow runs nightly and on demand,
+  so a docs change can take up to a day to reach the bundle; dispatch the
+  workflow to refresh it sooner. It opens (or updates) a `chore/knowledge-bundle`
+  PR that auto-merges; an unchanged bundle makes no PR. Do not edit the generated
+  file.
 - **Headers:** each section starts `# FILE: <repo>/<path> (@<sha>)`, the last
   commit that touched that file. There is no timestamp.
 - **Locally:** `scripts/build-knowledge-bundle.sh --root ~/repos/github/freaxnx01/public --out /tmp/bundle.md`
