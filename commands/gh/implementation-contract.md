@@ -109,6 +109,11 @@ that never left it counts for exactly as much as an unsaved edit.
   you go. A truncated run then leaves a real, reviewable PR of finished
   work instead of nothing at all — and if the run is cut short, whatever
   you pushed is what survives.
+- **Never background a command and never end your turn to wait for one** — no
+  \`run_in_background\`, no trailing \`&\`, no \`nohup\`. There is no next turn:
+  when you stop replying, the session ends and the remaining tasks are lost
+  (#775). Run long suites in the foreground with an explicit \`timeout\` on the
+  Bash call, up to its maximum, and split a suite that needs longer.
 - **Trust the plan's line numbers and diffs.** The Implementation Plan
   already names exact files, line ranges, and before/after code. Only
   re-read a file if a step's actual command output contradicts what the
@@ -205,6 +210,11 @@ counts for exactly as much as an unsaved edit.
   selects only drafts (#322) — and note in its
   description which tasks are done. A truncated run then leaves reviewable work
   rather than nothing.
+- **Never background a command and never end your turn to wait for one** — no
+  \`run_in_background\`, no trailing \`&\`, no \`nohup\`. There is no next turn:
+  when you stop replying, the session ends and the remaining tasks are lost
+  (#775). Run long suites in the foreground with an explicit \`timeout\` on the
+  Bash call, up to its maximum, and split a suite that needs longer.
 - **Trust the plan's line numbers and diffs.** Only re-read a file if a step's
   actual command output contradicts what the plan expected.
 

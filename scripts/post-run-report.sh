@@ -66,9 +66,14 @@
 #                       again, its outcome opening `token_expired`; that prefix
 #                       makes the run a non-start for run_counts and
 #                       check-attempt-cap.sh, turns and cost notwithstanding.
+#                       `error_agent_stopped_early` (#775) is graded the same way:
+#                       `:warning: stopped early: ...` + ai:partial with a PR,
+#                       `failed: stopped early ...` + ai:failed without.
 #   MISSING_TASKS       Comma-separated plan task numbers; read when partial.
 #   PLAN_COVERAGE_REASON
 #                       Why coverage could not be checked; read when unverifiable.
+#                       `pr-body-remaining` on a partial grade means the PR body
+#                       named the missing tasks, not the changed files (#775).
 #   ATTEMPT             The cap's lifetime attempt number for this run
 #                       (steps.attempt_cap.outputs.attempt). Run marker only
 #                       (#585); emitted as `attempt` when this run counts as an
@@ -483,6 +488,11 @@ fi
 # on this issue at all. Heading, outcome and the absent status label all say so,
 # and check-attempt-cap.sh's `startswith("## ai-implement run")` then excludes
 # the report from both the attempt and the non-start counters by construction.
+MISSING_TEXT="plan task(s) ${MISSING_TASKS//,/, } have no file in the PR"
+if [[ "$PLAN_COVERAGE_REASON" == "pr-body-remaining" ]]; then
+  MISSING_TEXT="plan task(s) ${MISSING_TASKS//,/, } are listed as remaining in the PR body"
+fi
+
 HEADING='## ai-implement run'
 if is_pause_class "$FAILURE_CLASS"; then
   HEADING='## ai-implement paused'
@@ -522,7 +532,7 @@ elif [[ "$SUBTYPE" == "error_agent_timeout" ]]; then
     STATUS_EMOJI=':warning:'
     STATUS_LABEL='ai:partial'
     case "$PLAN_COVERAGE" in
-      partial)  STATUS_TEXT="timed out at ${cap_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      partial)  STATUS_TEXT="timed out at ${cap_text}: ${MISSING_TEXT}" ;;
       complete) STATUS_TEXT="timed out at ${cap_text}: every plan task has a file in the PR, but the run did not finish" ;;
       *)        STATUS_TEXT="timed out at ${cap_text}: work was pushed to the PR; plan coverage unverifiable" ;;
     esac
@@ -544,7 +554,7 @@ elif [[ "$SUBTYPE" == "error_provider_payment_required" ]]; then
     STATUS_EMOJI=':warning:'
     STATUS_LABEL='ai:partial'
     case "$PLAN_COVERAGE" in
-      partial)  STATUS_TEXT="stopped: ${refusal_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      partial)  STATUS_TEXT="stopped: ${refusal_text}: ${MISSING_TEXT}" ;;
       complete) STATUS_TEXT="stopped: ${refusal_text}: every plan task has a file in the PR, but the run did not finish" ;;
       *)        STATUS_TEXT="stopped: ${refusal_text}: work was pushed to the PR; plan coverage unverifiable" ;;
     esac
@@ -564,13 +574,30 @@ elif [[ "$SUBTYPE" == "error_token_expired" ]]; then
     STATUS_EMOJI=':warning:'
     STATUS_LABEL='ai:partial'
     case "$PLAN_COVERAGE" in
-      partial)  STATUS_TEXT="stopped: ${expiry_text}: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR" ;;
+      partial)  STATUS_TEXT="stopped: ${expiry_text}: ${MISSING_TEXT}" ;;
       complete) STATUS_TEXT="stopped: ${expiry_text}: every plan task has a file in the PR, but the run did not finish" ;;
       *)        STATUS_TEXT="stopped: ${expiry_text}: work was pushed to the PR; plan coverage unverifiable" ;;
     esac
   else
     STATUS_EMOJI=':x:'
     STATUS_TEXT="failed: ${expiry_text} before a PR was opened"
+    STATUS_LABEL='ai:failed'
+  fi
+elif [[ "$SUBTYPE" == "error_agent_stopped_early" ]]; then
+  # #775: the agent ended its turn to wait for a command, which ends a headless
+  # session. Same shape as the timeout above, so the same grading.
+  stop_text='the agent ended its turn to wait for a command'
+  if [[ "${PR_PRESENT:-}" == "true" ]]; then
+    STATUS_EMOJI=':warning:'
+    STATUS_LABEL='ai:partial'
+    case "$PLAN_COVERAGE" in
+      partial)  STATUS_TEXT="stopped early: ${stop_text}: ${MISSING_TEXT}" ;;
+      complete) STATUS_TEXT="stopped early: ${stop_text}: every plan task has a file in the PR, but the run did not finish" ;;
+      *)        STATUS_TEXT="stopped early: ${stop_text}: work was pushed to the PR; plan coverage unverifiable" ;;
+    esac
+  else
+    STATUS_EMOJI=':x:'
+    STATUS_TEXT="failed: stopped early before a PR was opened: ${stop_text}"
     STATUS_LABEL='ai:failed'
   fi
 elif [[ "$IS_ERROR" == "true" || "$SUBTYPE" == error_* ]]; then
@@ -588,7 +615,7 @@ elif [[ "$PLAN_COVERAGE" == "partial" ]]; then
   # PR (#430). Not a success — ai-stats counts only :white_check_mark: — and
   # the AI-merge job refuses it on plan-coverage != complete.
   STATUS_EMOJI=':warning:'
-  STATUS_TEXT="partial: plan task(s) ${MISSING_TASKS//,/, } have no file in the PR"
+  STATUS_TEXT="partial: ${MISSING_TEXT}"
   STATUS_LABEL='ai:partial'
 elif [[ "${SALVAGED:-}" == "true" ]]; then
   # The run never opened a PR itself; verify-or-recover-pr.sh committed the work

@@ -4790,6 +4790,15 @@ out="$(RESULT_FILE="$FIXTURES/result-token-expired.json"      bash "$CLASSIFY_FA
 assert_contains "$out" 'class=token_expired' "token-expired fixture → token_expired"
 assert_contains "$out" 'pause=false'         "token-expired fixture → not a pause class"
 
+# #775: the agent ended its turn to wait for a command. Keyed on the subtype
+# detect-stopped-early.sh writes; the 41/71 in the text must not decide it.
+stopped775="$(mktemp)"
+cp "$FIXTURES/result-stopped-early.json" "$stopped775"
+RESULT_FILE="$stopped775" bash "$ROOT/scripts/detect-stopped-early.sh" >/dev/null 2>&1 || true
+out="$(RESULT_FILE="$stopped775" bash "$CLASSIFY_FAIL")"
+assert_contains "$out" 'class=agent_stopped_early' "stopped-early fixture → agent_stopped_early"
+assert_contains "$out" 'pause=false'               "stopped-early fixture → not a pause class"
+
 # OpenCode-flavored result fixtures (canonical shape, post-adapter)
 out="$(RESULT_FILE="$FIXTURES/result-opencode-success.json"      bash "$CLASSIFY_FAIL")"
 assert_contains "$out" 'class=success'      "result-opencode-success.json → success"
@@ -5049,6 +5058,10 @@ assert_contains "$out" 'decision=stop'  "task_failure attempt=2 → stop"
 out="$(CLASS=agent_timeout ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
 assert_contains "$out" 'decision=stop' "agent_timeout attempt=1 → stop (#567)"
 assert_not_contains "$out" 'unknown CLASS' "agent_timeout is a known class, not the default branch"
+
+out="$(CLASS=agent_stopped_early ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY" 2>&1)"
+assert_contains "$out" 'decision=stop' "agent_stopped_early attempt=1 → stop (#775)"
+assert_not_contains "$out" 'unknown CLASS' "agent_stopped_early is a known class, not the default branch"
 
 # operator-intervention classes never auto-retry
 out="$(CLASS=api_auth ATTEMPT=1 ISSUE_NUMBER=42 REPO=o/r DRY_RUN=1 bash "$RETRY")"
@@ -5935,6 +5948,38 @@ assert_not_contains "$out" 'ai:partial' "402 without a PR is never ai:partial"
 assert_contains "$(RESULT_FILE="$log402_result" bash "$CLASSIFY_FAIL")" 'class=rate_limit' \
   "the log-402 subtype still classifies as rate_limit"
 rm -f "$log402_result"
+
+section "a run that stopped early in the run report (#775)"
+
+# report775 [VAR=value ...] — the rendered report for the rewritten #746 result
+report775() {
+  env RESULT_FILE="$stopped775" ISSUE_NUMBER=42 FAILURE_CLASS=agent_stopped_early \
+    WORKFLOW_RUN_URL=https://example.test/run/1 RENDER_ONLY=1 "$@" \
+    bash "$ROOT/scripts/post-run-report.sh"
+}
+out="$(report775 PR_PRESENT=true PLAN_COVERAGE=complete)"
+assert_contains "$out" ':warning: stopped early: the agent ended its turn to wait for a command' \
+  "stopped early with a PR names the cause"
+assert_contains "$out" 'LABELS: ai:partial' "stopped early with a PR labels ai:partial"
+assert_contains "$out" '**Turns:** 78' "stopped early keeps the real turns"
+assert_contains "$out" '"counts":true' "stopped early counts as an attempt"
+assert_not_contains "$out" 'white_check_mark' "stopped early is never a success"
+out="$(report775 PR_PRESENT=true PLAN_COVERAGE=partial MISSING_TASKS=2,3)"
+assert_contains "$out" 'wait for a command: plan task(s) 2, 3 have no file in the PR' \
+  "stopped early with a partial PR names the missing tasks"
+out="$(report775 PR_PRESENT=false)"
+assert_contains "$out" ':x: failed: stopped early' "stopped early without a PR is a failure"
+assert_contains "$out" 'LABELS: ai:failed' "stopped early without a PR labels ai:failed"
+rm -f "$stopped775"
+
+# The PR body, not the changed files, named these tasks.
+out="$(RESULT_FILE="$FIXTURES/result-success-cheap.json" ISSUE_NUMBER=42 RENDER_ONLY=1 \
+        WORKFLOW_RUN_URL=https://example.test/run/1 PR_PRESENT=true \
+        PLAN_COVERAGE=partial MISSING_TASKS=2 PLAN_COVERAGE_REASON=pr-body-remaining \
+        bash "$ROOT/scripts/post-run-report.sh")"
+assert_contains "$out" ':warning: partial: plan task(s) 2 are listed as remaining in the PR body' \
+  "a PR-body downgrade says so"
+assert_contains "$out" 'LABELS: ai:partial' "a PR-body downgrade labels ai:partial"
 
 section "a pipeline-token expiry in the run report (#974)"
 
@@ -6986,6 +7031,23 @@ assert_contains "$gate535" "steps.token_expiry.outputs.token-expired == 'true'" 
 findpr974="$(first_line "$gate535" 'id: find_pr')"
 assert_equals "$(( expiry974 > 0 && expiry974 < findpr974 ? 1 : 0 ))" "1" \
   "implement_gate: token_expiry before find_pr"
+}
+
+section "stopped-early wiring (#775)"
+
+# Same trap as the expiry above: the run ends cleanly, so the detector only
+# works between the import and the classifier. After token_expiry, because that
+# marker is the more specific cause and its class is retried.
+{
+assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-stopped-early.sh' \
+  "the gate runs the stopped-early detector"
+assert_contains "$gate535" "steps.stopped_early.outputs.stopped-early == 'true'" \
+  "the PR lookup also runs on a stopped-early run"
+stopped_line775="$(first_line "$gate535" 'id: stopped_early')"
+assert_equals "$(( stopped_line775 > expiry974 && stopped_line775 < classify567 ? 1 : 0 ))" "1" \
+  "implement_gate: token_expiry, then stopped_early, then classify_failure"
+class_desc775="$(grep -F 'Failure bucket from classify-failure.sh' "$WF535" || true)"
+assert_contains "$class_desc775" 'agent_stopped_early' "the failure-class output documents the class"
 }
 
 section "azdo enrichment write-back — the command sections match the library"

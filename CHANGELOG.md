@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** an implement run that ends its turn to wait for a background command is
+  no longer graded a success. The gate reports it as `agent_stopped_early`: `ai:partial`
+  with a PR, `ai:failed` without, no retry, no AI review. A PR whose description still
+  lists plan tasks as remaining grades `partial`. The prompt and the implementation
+  contract now tell the agent never to background a command (#775).
 - **pipeline:** the warning about a PR without a closing-issue reference no longer
   blames the PR's author or points at `PIPELINE_APP_ID`. It says what to check: the
   `Closes #N` keyword, re-saving the body, or closing the issue by hand. Comments and

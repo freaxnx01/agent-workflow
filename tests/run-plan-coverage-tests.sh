@@ -385,6 +385,88 @@ case "$err" in
   *) fail "a failed fetch logs gh's own error" "stderr was: $err" ;;
 esac
 
+section "plan-coverage-step.sh reads the PR body of a complete grade (#775)"
+
+printf 'issue view\t%s\n' "$T/body-430.md" > "$T/step-body.map"
+printf 'pulls/7/files\t%s\n' "$T/changed-all.txt" >> "$T/step-body.map"
+printf 'pr view\t%s\n' "$T/pr-body.md" >> "$T/step-body.map"
+
+# step_grade <name> [VAR=value ...] — the step's outputs for that PR body
+step_grade() {
+  local name="$1"; shift
+  env GH_MOCK_STDOUT_MAP="$T/step-body.map" GITHUB_OUTPUT="$T/out-$name" \
+    REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=7 "$@" bash "$STEP" >/dev/null 2>&1 || true
+  cat "$T/out-$name"
+}
+
+printf -- '- [x] Task 1: parser\n- [ ] Task 2: workflow\n' > "$T/pr-body.md"
+out="$(step_grade remaining)"
+assert_eq "a remaining task downgrades complete to partial" "partial" "$(field "$out" coverage)"
+assert_eq "it names the remaining task" "2" "$(field "$out" missing-tasks)"
+assert_eq "it says where that came from" "pr-body-remaining" "$(field "$out" reason)"
+assert_eq "still the four keys" "4" "$(printf '%s\n' "$out" | wc -l | tr -d ' ')"
+
+printf -- '- [x] Task 1\n- [x] Task 2\n- [x] Task 3\n\nRemaining: none\n' > "$T/pr-body.md"
+assert_eq "a finished body stays complete" "complete" "$(field "$(step_grade finished)" coverage)"
+: > "$T/pr-body.md"
+assert_eq "an empty body stays complete" "complete" "$(field "$(step_grade empty)" coverage)"
+
+printf 'pr view\n' > "$T/step-fail-pr.map"
+out="$(step_grade pr-fail GH_MOCK_FAIL_MAP="$T/step-fail-pr.map")"
+assert_eq "a failed PR body fetch is unverifiable" "unverifiable" "$(field "$out" coverage)"
+assert_eq "a failed PR body fetch says why" "fetch-failed" "$(field "$out" reason)"
+
+# A grade that is already partial does not need the PR body, so a failed fetch
+# must not soften it.
+out="$(step_grade partial-fail GH_MOCK_STDOUT_MAP="$T/step.map" GH_MOCK_FAIL_MAP="$T/step-fail-pr.map")"
+assert_eq "an already partial grade is left alone" "partial 2,3" \
+  "$(field "$out" coverage) $(field "$out" missing-tasks)"
+
+section "check-pr-remaining-tasks.sh (#775)"
+
+REMAINING="$ROOT/scripts/check-pr-remaining-tasks.sh"
+# remains <name> <expected> <body>
+remains() {
+  printf '%b' "$3" > "$T/pr.md"
+  assert_eq "$1" "$2" "$(PR_BODY_FILE="$T/pr.md" bash "$REMAINING" 2>&1 || true)"
+}
+remains "an unchecked task box" "2" '- [x] Task 1: prompt\n- [ ] Task 2: detector\n'
+remains "a bold task label" "2" '* [ ] **Task 2** — detector\n'
+remains "list items under a Remaining heading" "2,3" \
+  '## Remaining\n- Task 2 — wiring\n- Task 3\n## Testing\n- Task 1 tested\n'
+remains "a bold heading" "4" '**Not yet done:**\n- Task 4\n'
+remains "a Remaining tasks heading" "4" '### Remaining tasks\n\n1. Task 4\n'
+remains "a status after the label" "2" 'Task 2: not started\n'
+remains "statuses after the titles" "3,4" 'Task 3 (docs) — not started\nTask 4 — wiring: pending\n'
+remains "a status table" "2" '| Task | Status |\n|---|---|\n| Task 1 | done |\n| Task 2 | not started |\n'
+remains "an inline Remaining label" "2,3" '**Remaining:** Task 2, Task 3\n'
+remains "a plural list" "2,3" 'Remaining: Tasks 2 and 3\n'
+remains "numbers are sorted and unique" "2,10" '- [ ] Task 10\n- [ ] Task 2\n- [ ] Task 2\n'
+remains "CRLF line ends" "2" '## Remaining\r\n- Task 2\r\n'
+
+# shellcheck disable=SC2016  # Markdown backticks, not command substitutions
+{
+remains "Remaining: none" "" 'Remaining: none\n- [x] Task 1\n- [x] Task 2\n'
+remains "an unchecked testing item without a task" "" '## Testing\n- [ ] manual playtest owed\n'
+remains "a testing item that mentions a task" "" '- [ ] play the level from Task 3 on a phone\n'
+remains "Remaining risks" "" '## Remaining risks\nNone.\n- Task 2 changes a public input\n'
+remains "a checked task under Remaining" "" '## Remaining\n- [x] Task 2\n'
+remains "None. under a Remaining heading" "" '## Remaining tasks\n\nNone.\n\n- Task 1: parser\n- Task 2: workflow\n'
+remains "a None item under a Remaining heading" "" '**Remaining:**\n- none\n\nDone:\n- Task 1\n'
+remains "an HTML comment" "" '<!-- - [ ] Task 2 -->\n- [x] Task 1\n'
+remains "a multi-line HTML comment" "3" '<!--\n- [ ] Task 2\n-->\n- [ ] Task 3\n'
+remains "a done table row" "" '| Task 2 | done |\n'
+remains "an example in a code fence" "" '```\n- [ ] Task 2\n```\n'
+# Lines from real, finished pipeline PRs.
+remains "a title that contains pending" "" '- [x] Task 2 — retry-pending guard, `EvaluateRetry`, `Redispatch` label swap\n'
+remains "an unboxed title that contains pending" "" '- Task 2 — retry-pending guard\n- Task 3 — retry-pending\n'
+remains "a test name that contains Pending" "" "**RED** (Task 2) — \`go test -run 'Redispatch|RetryPending'\`\n"
+remains "a TODO.md in the title" "" '- **Task 3 — documentation.** `docs/cockpit.md`, `CHANGELOG.md`, `TODO.md`.\n'
+remains "an empty body" "" ''
+}
+rc=0; PR_BODY_FILE='' bash "$REMAINING" >/dev/null 2>&1 || rc=$?
+assert_eq "unset PR_BODY_FILE exits 2" "2" "$rc"
+
 section "workflow wiring"
 
 WF="$ROOT/.github/workflows/agent-implement.yml"
