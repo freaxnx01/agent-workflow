@@ -7,22 +7,30 @@
 # reason to stdout either way — the driver logs it verbatim, so the reason is
 # the whole diagnostic.
 #
-# Two conditions, both required:
+# Three conditions, all required:
 #   1. The consumer's .github/workflows/agent.yml declares
-#      `ai-review-ai-merge: true`.
+#      `ai-review-ai-merge: true` (ADR-002 gate 3: per-repo opt-in).
 #   2. The <gate> workflow (passed in — named by the host's autopilot.conf,
 #      not read from the consumer repo) exists, has at least one COMPLETED run
 #      on the default branch, has at least one COMPLETED run for a
 #      `pull_request`, and the default branch requires at least one status
 #      check — through classic branch protection or, when there is no classic
-#      rule at all, through an active ruleset (#512).
+#      rule at all, through an active ruleset (#512). This maps to gate 5:
+#      all required status checks green.
+#   3. The agent.yml forwards the pipeline App secrets (either via `secrets:
+#      inherit` or explicit PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY), and
+#      a `pipeline-author-allowlist` exists naming an App bot (not just the
+#      default `github-actions[bot]` or `app/github-actions`). Without this,
+#      the PR is authored by github-actions[bot], and its required checks sit at
+#      `action_required`, making gate 5 unreachable unattended (#508). The
+#      allowlist is what ADR-002 gate 1 matches the PR's author against.
 #
-# (The allowlist is the third condition, enforced by the driver before this is
-# called — an outer gate that cannot be flipped from inside a consumer repo.
-# The allowlist is also where <gate> comes from: see
-# scripts/lib/autopilot-config.sh. It cannot live in the consumer's agent.yml
-# — the reusable workflow does not declare that input, and workflow_call
-# hard-fails on an undeclared one.)
+# (Separate from all three: the driver's allowlist of REPOS in autopilot.conf,
+# enforced before this is called — an outer gate that cannot be flipped from
+# inside a consumer repo. It is also where <gate> comes from: see
+# scripts/lib/autopilot-config.sh. <gate> cannot live in the consumer's
+# agent.yml — the reusable workflow does not declare that input, and
+# workflow_call hard-fails on an undeclared one.)
 #
 # Condition 2 is #263: no auto-merge on a gate that has never run. The gate is
 # named by the operator rather than this script guessing which workflow is
@@ -61,6 +69,85 @@ ruleset_required_check_count() {
           | .parameters.required_status_checks[]?.context] | unique | length'
 }
 
+# Check if the agent.yml forwards the pipeline App secrets.
+# Returns 0 if `secrets: inherit` is present, or both PIPELINE_APP_ID and
+# PIPELINE_APP_PRIVATE_KEY are explicitly forwarded. Returns 1 otherwise.
+# Prints nothing either way. The `inherit` pattern is a deliberate copy of the
+# one in integration-status.sh, which is not sourceable here (it sets its own
+# globals); run-autopilot-eligible-tests.sh pins the two to the same answers.
+agent_yml_forwards_app_secrets() {
+  local yaml="$1"
+  if grep -E '^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#|$)' <<< "$yaml" >/dev/null; then
+    return 0
+  fi
+  local has_id has_key
+  # shellcheck disable=SC2016  # $ is literal in the grep pattern
+  has_id="$(grep -c '^[[:space:]]*PIPELINE_APP_ID:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_][A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
+  # shellcheck disable=SC2016  # $ is literal in the grep pattern
+  has_key="$(grep -c '^[[:space:]]*PIPELINE_APP_PRIVATE_KEY:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_][A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
+  if (( has_id > 0 && has_key > 0 )); then
+    return 0
+  fi
+  return 1
+}
+
+# Print the entries of the agent.yml's pipeline-author-allowlist, one per line,
+# as find-pipeline-pr.sh and check-merge-envelope.sh will see them: they split
+# the decoded YAML value on newlines ONLY. So a `|` block yields one entry per
+# line, verbatim (`#` and quotes included), while an inline value and a `>`
+# block yield a single entry — two logins in one entry match no author.
+# Blank lines in a `>` block really do separate entries; joining them anyway
+# errs towards refusing. Prints nothing when the key is absent or empty.
+allowlist_entries() {
+  awk '
+    { sub(/\r$/, "") }
+    !in_block && /^[ \t]*pipeline-author-allowlist:/ {
+      match($0, /^[ \t]*/); key_indent = RLENGTH
+      value = $0
+      sub(/^[^:]*:[ \t]*/, "", value)
+      sub(/(^|[ \t]+)#.*$/, "", value)
+      sub(/[ \t]+$/, "", value)
+      if (value == "" || value ~ /^[|>]/) {
+        literal = (value ~ /^[|]/); in_block = 1; next
+      }
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
+      print value
+      exit
+    }
+    in_block {
+      if ($0 ~ /^[ \t]*$/) next
+      match($0, /^[ \t]*/)
+      if (RLENGTH <= key_indent) exit
+      if (!block_indent) block_indent = RLENGTH
+      entry = substr($0, block_indent + 1)
+      if (literal) print entry
+      else folded = (folded == "" ? entry : folded " " entry)
+    }
+    END { if (folded != "") print folded }
+  ' <<< "$1"
+}
+
+# Check if one allowlist entry is a login other than the default. Compares in
+# the finder's normalized form, where `app/x`, `x[bot]` and `x` are the same.
+is_app_bot_login() {
+  local login="$1"
+  [[ "$login" =~ ^(app/)?[A-Za-z0-9_-]+(\[bot\])?$ ]] || return 1
+  login="${login#app/}"
+  [[ "${login%\[bot\]}" != github-actions ]]
+}
+
+# Check if the agent.yml has a pipeline-author-allowlist naming an App bot.
+# Returns 0 if at least one entry is a login other than `github-actions[bot]`
+# (in any spelling). Returns 1 otherwise. Prints nothing either way.
+agent_yml_allowlists_app_bot() {
+  local entries entry
+  entries="$(allowlist_entries "$1")"
+  while IFS= read -r entry; do
+    if is_app_bot_login "$entry"; then return 0; fi
+  done <<< "$entries"
+  return 1
+}
+
 repo_eligible() {
   local repo="$1" gate="$2" yaml default_branch runs runs_json
   local pr_runs pr_runs_json prot_json contexts
@@ -91,6 +178,16 @@ repo_eligible() {
 
   if ! grep -Eq '^[[:space:]]*ai-review-ai-merge:[[:space:]]*true[[:space:]]*$' <<< "$yaml"; then
     printf 'agent.yml does not set ai-review-ai-merge: true\n'
+    return 1
+  fi
+
+  if ! agent_yml_forwards_app_secrets "$yaml"; then
+    printf 'no pipeline App — checks cannot run unattended (agent.yml does not forward PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY)\n'
+    return 1
+  fi
+
+  if ! agent_yml_allowlists_app_bot "$yaml"; then
+    printf 'no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)\n'
     return 1
   fi
 

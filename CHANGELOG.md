@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **autopilot:** a repo whose `agent.yml` does not forward the pipeline App
+  secrets, or has no `pipeline-author-allowlist` naming the App bot, is skipped
+  with `no pipeline App — checks cannot run unattended` instead of spending a run
+  that can never merge. `onboard-consumer.sh` now emits both secrets and the
+  allowlist as one commented-out block to enable as a whole (#508).
 - **review:** pipeline reviews get a 20-minute agent budget instead of 10. The
   first review, the self-fix re-reviews and the standalone `agent-review.yml` run
   set `AGENT_TIMEOUT_SECONDS: 1200`; the review job caps grow from 45 to 55 minutes

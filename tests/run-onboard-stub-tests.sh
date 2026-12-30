@@ -40,7 +40,7 @@ assert_not_contains() {
   if [[ "$2" != *"$1"* ]]; then pass "$3"; else fail "$3" "unexpectedly present: $1"; fi
 }
 
-# stub <agent> [model] — echoes the generated agent.yml for that agent choice.
+# stub <agent> [model] [AI_MERGE] [HUMAN_MERGE] — echoes the generated agent.yml for that agent choice.
 # Extracts build_agent_yml from the shipped script so the test cannot drift from it.
 stub() {
   local agent="$1" model="${2:-claude-sonnet-5}"
@@ -54,8 +54,8 @@ stub() {
     REF='v2'
     RUNNER_LABELS='["ubuntu-latest"]'
     PIPELINE_REPO='freaxnx01/agent-workflow'
-    AI_MERGE=false
-    HUMAN_MERGE=true
+    AI_MERGE="${3:-false}"
+    HUMAN_MERGE="${4:-true}"
     # shellcheck disable=SC1090
     source <(sed -n '/^build_agent_yml()/,/^}/p' "$SRC")
     build_agent_yml
@@ -177,6 +177,29 @@ for variant in "$out" "$out_oc"; do
   assert_contains 'CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}' "$variant" \
     "stub forwards the personal token"
 done
+
+section "consumer stub — the pipeline App block is emitted disabled (#508)"
+
+# Forwarding the secrets while the allowlist is still the default breaks a repo
+# that already has them set: the PR becomes App-authored and find-pipeline-pr.sh
+# no longer finds it. So all three lines ship commented out, as one block.
+out_ai="$(stub claude claude-sonnet-5 true false)"
+for variant in "$out" "$out_oc" "$out_ai"; do
+  active="$(grep -vE '^[[:space:]]*#' <<< "$variant")"
+  assert_not_contains 'PIPELINE_APP' "$active" "stub does not activate the App"
+  assert_not_contains 'pipeline-author-allowlist' "$active" "stub sets no allowlist of its own"
+  for key in PIPELINE_APP_ID PIPELINE_APP_PRIVATE_KEY pipeline-author-allowlist; do
+    assert_contains $'\n      # '"$key: " "$variant" "stub carries $key, commented out"
+  done
+done
+
+if command -v yamllint >/dev/null 2>&1; then
+  if printf '%s\n' "$out_ai" | yamllint -d '{extends: relaxed, rules: {line-length: disable}}' - >/dev/null 2>&1; then
+    pass "generated ai-merge stub is valid YAML"
+  else
+    fail "generated ai-merge stub is valid YAML" "yamllint rejected it"
+  fi
+fi
 
 section "health stub — the daily budget check (#517)"
 

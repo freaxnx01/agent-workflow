@@ -356,8 +356,23 @@ build_agent_yml() {
   # agent-implement.yml declares them — release ordering applies.
   secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}'
   secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}'
+  # The pipeline App is emitted DISABLED: both secrets here and the allowlist at
+  # the top of `with:` are one block the operator enables as a whole (#508).
+  # Forwarding the secrets alone would activate the App on a repo that already
+  # has them set, while the default allowlist does not match App-authored PRs —
+  # find-pipeline-pr.sh then finds nothing and the review never runs. The bot
+  # login is the operator's own, so it cannot be filled in here.
+  #
+  # The placeholders must not spell out a secrets expression: integration-status.sh
+  # counts commented lines too and would report the secrets as forwarded.
+  secrets_block+=$'\n      # Pipeline App, needed for unattended merges. These two lines and the'
+  secrets_block+=$'\n      # allowlist just below belong together: enable all three or none. Replace each'
+  secrets_block+=$'\n      # <...>; see step 7 of docs/PIPELINE-APP-SETUP.md in '"$PIPELINE_REPO."
+  secrets_block+=$'\n      # PIPELINE_APP_ID: <expression for secrets.PIPELINE_APP_ID, as above>'
+  secrets_block+=$'\n      # PIPELINE_APP_PRIVATE_KEY: <expression for secrets.PIPELINE_APP_PRIVATE_KEY, as above>'
 
-  with_block=$'      issue-number: ${{ github.event.issue.number }}'
+  with_block=$'      # pipeline-author-allowlist: <app-name>[bot]'
+  with_block+=$'\n      issue-number: ${{ github.event.issue.number }}'
   with_block+=$'\n      runner-labels: '"'$RUNNER_LABELS'"
   with_block+=$'\n      default-model: '"$MODEL"
   with_block+=$'\n      pipeline-ref: '"$REF"
