@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#
+# date — fake clock for the self-fix deadline tests (#1109). `date +%s` prints
+# the number in $CLOCK_FILE; the loop stubs move it forward. Anything else goes
+# to the real date.
+set -euo pipefail
+if [[ "$*" == "+%s" ]]; then
+  cat "${CLOCK_FILE:?CLOCK_FILE must be set}"
+else
+  command -p date "$@"
+fi

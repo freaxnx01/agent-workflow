@@ -2941,6 +2941,105 @@ assert_contains "$out" '::warning::self-fix-loop: aborted due to a failed fix/re
   "fix reports a malformed SHA → abort warning (#738)"
 rm -rf "$GHDIR"; rm -f "$LOG" "$RHEAD"
 
+# --- #1109: the loop's own deadline ---
+# loop_run_timed <name=value>... — loop_run on a fake clock starting at 1000,
+# with gh mocked. Leaves the outputs in $out and the logs in $TD.
+loop_run_timed() {
+  TD="$(mktemp -d)"
+  printf '1000\n' > "$TD/clock"
+  : > "$TD/fix"; : > "$TD/gh"; : > "$TD/body"; : > "$TD/deadline"; : > "$TD/budget"
+  out="$(loop_run "$TD/fix" 'request_changes,approve' \
+    env PATH="$MOCKS/clock:$MOCKS:$PATH" CLOCK_FILE="$TD/clock" \
+        GH_MOCK_LOG="$TD/gh" GH_MOCK_BODY_LOG="$TD/body" \
+        FIX_DEADLINE_LOG="$TD/deadline" REVIEW_BUDGET_LOG="$TD/budget" \
+        MAX_ITERATIONS=2 AGENT_TIMEOUT_SECONDS=1200 "$@")"
+}
+
+# PR #1089's times: fix and re-review complete, no second fix is started.
+loop_run_timed FIX_TAKES=1064 REVIEW_TAKES=415
+assert_equals "$(wc -l < "$TD/fix" | tr -d ' ')" "1" "too little time left → no second fix (#1109)"
+assert_contains "$out" 'verdict=request_changes' "no second fix → last verdict reported (#1109)"
+assert_contains "$out" 'iterations-used=1' "no second fix → one iteration reported (#1109)"
+assert_equals "$(cat "$TD/deadline")" 'iteration=1 deadline=2200' \
+  "fix deadline = start + 1680 - 480 (#1109)"
+assert_equals "$(cat "$TD/budget")" 'iteration=1 budget=616' \
+  "re-review is limited to the time left (#1109)"
+assert_contains "$(cat "$TD/body")" 'Self-fix stopped: too little time is left for fix pass 2' \
+  "the PR comment says why no second fix ran (#1109)"
+rm -rf "$TD"
+
+# Two short passes fit, and the inherited review budget is never raised.
+loop_run_timed FIX_TAKES=300,300 REVIEW_TAKES=60,60
+assert_contains "$out" 'verdict=approve' "two short passes still run (#1109)"
+assert_equals "$(sed -n 1p "$TD/budget")" 'iteration=1 budget=1200' \
+  "enough time left → inherited review budget kept (#1109)"
+assert_equals "$(wc -c < "$TD/body" | tr -d ' ')" "0" "no time stop → no comment (#1109)"
+rm -rf "$TD"
+
+# Exactly 960s left starts a pass, 959s does not.
+loop_run_timed FIX_TAKES=700 REVIEW_TAKES=20
+assert_contains "$out" 'iterations-used=2' "960s left → second pass starts (#1109)"
+rm -rf "$TD"
+loop_run_timed FIX_TAKES=700 REVIEW_TAKES=21
+assert_contains "$out" 'iterations-used=1' "959s left → second pass not started (#1109)"
+rm -rf "$TD"
+
+# The fix command reports a timeout.
+loop_run_timed FIX_EXIT=124
+assert_contains "$out" 'verdict=request_changes' "fix timed out → verdict unchanged (#1109)"
+assert_contains "$out" 'iterations-used=0' "fix timed out → not counted (#1109)"
+assert_contains "$out" "head-sha=$OLD_SHA" "fix timed out → head unchanged (#1109)"
+assert_equals "$(wc -c < "$TD/budget" | tr -d ' ')" "0" "fix timed out → no re-review (#1109)"
+assert_contains "$(cat "$TD/body")" 'Self-fix stopped: the time budget ran out during fix pass 1' \
+  "the PR comment names the timed-out fix (#1109)"
+rm -rf "$TD"
+
+# The push used up the rest of the time.
+loop_run_timed FIX_TAKES=1680
+assert_equals "$(wc -c < "$TD/budget" | tr -d ' ')" "0" "no time left → re-review skipped (#1109)"
+assert_contains "$out" "head-sha=$NEW1_SHA" "re-review skipped → head-sha is the pushed SHA (#1109)"
+assert_contains "$(cat "$TD/body")" "${NEW1_SHA:0:7}" "the PR comment names the unreviewed commit (#1109)"
+assert_contains "$(cat "$TD/body")" 'has not been reviewed' "the PR comment says it was not reviewed (#1109)"
+rm -rf "$TD"
+
+# The re-review itself ran into the deadline.
+loop_run_timed FIX_TAKES=1200 REVIEW_TAKES=480 REVIEW_VERDICTS=review_failed
+assert_contains "$out" 'verdict=review_failed' "re-review cut off → review_failed (#1109)"
+assert_contains "$(cat "$TD/body")" 'Self-fix stopped: the time budget ran out during the re-review of fix pass 1' \
+  "the PR comment names the cut-off re-review (#1109)"
+rm -rf "$TD"
+
+# review_failed with time to spare is not a time stop.
+loop_run_timed FIX_TAKES=60 REVIEW_TAKES=60 REVIEW_VERDICTS=review_failed
+assert_equals "$(wc -c < "$TD/body" | tr -d ' ')" "0" "early review_failed → no time comment (#1109)"
+rm -rf "$TD"
+
+# A failed comment costs nothing but the comment.
+FAILMAP="$(mktemp)"; printf 'pr comment\n' > "$FAILMAP"
+loop_run_timed FIX_EXIT=124 GH_MOCK_FAIL_MAP="$FAILMAP"
+assert_contains "$out" 'verdict=request_changes' "comment fails → outputs still written (#1109)"
+rm -rf "$TD"; rm -f "$FAILMAP"
+
+# 0 switches the deadline off.
+loop_run_timed SELF_FIX_DEADLINE_SECONDS=0 FIX_TAKES=5000 REVIEW_TAKES=5000
+assert_contains "$out" 'iterations-used=2' "deadline 0 → passes are not limited (#1109)"
+assert_equals "$(sed -n 1p "$TD/deadline")" 'iteration=1 deadline=' "deadline 0 → no fix deadline (#1109)"
+assert_equals "$(sed -n 1p "$TD/budget")" 'iteration=1 budget=1200' "deadline 0 → review budget untouched (#1109)"
+rm -rf "$TD"
+
+ec="$(run_capture_ec env PR_NUMBER=1 REPO=o/r HEAD_SHA=x HEAD_REF=y INITIAL_VERDICT=request_changes \
+  CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=1 SELF_FIX_DEADLINE_SECONDS=abc bash "$SELF_FIX_LOOP")"
+assert_equals "$ec" "2" "non-numeric SELF_FIX_DEADLINE_SECONDS → exit 2 (#1109)"
+
+# The default has to stay at least 2 minutes below the workflow's step cap.
+step_cap="$(printf '%s\n' "$self_fix_blocks" | awk '/^        timeout-minutes:/{print $2; exit}')"
+default_deadline="$(sed -n 's/^DEFAULT_DEADLINE_SECONDS=\([0-9]*\)$/\1/p' "$SELF_FIX_LOOP")"
+if (( default_deadline > 0 && default_deadline + 120 <= step_cap * 60 )); then
+  pass "default deadline leaves 2 minutes below the step cap (#1109)"
+else
+  fail "default deadline leaves 2 minutes below the step cap (#1109)" "deadline=$default_deadline cap=${step_cap}m"
+fi
+
 # Error paths
 ec="$(run_capture_ec env REPO=o/r HEAD_SHA=x HEAD_REF=y INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=3 bash "$SELF_FIX_LOOP")"
 assert_equals "$ec" "2" "missing PR_NUMBER → exit 2"

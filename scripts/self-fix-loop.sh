@@ -69,6 +69,25 @@
 #                  by Layer-2 act tests (real fix/review behavior is
 #                  covered by Layer-1 tests of self-fix-pr.sh /
 #                  review-pr.sh directly).
+#   SELF_FIX_DEADLINE_SECONDS
+#                  Budget in seconds from this script's own start (#1109).
+#                  Default: 1680 (2 minutes below agent-implement.yml's
+#                  30-minute self-fix step cap); 0 on FORGE=azdo. 0 means no
+#                  deadline -- the loop behaves exactly as before. A fix pass
+#                  only starts with at least SELF_FIX_MIN_FIX_SECONDS +
+#                  SELF_FIX_REVIEW_RESERVE_SECONDS left; the fix command gets
+#                  FIX_AGENT_DEADLINE (the deadline minus the reserve) as an
+#                  epoch second, and a 124 exit from it is treated as a time
+#                  stop, not a crash. The re-review's AGENT_TIMEOUT_SECONDS is
+#                  capped to the time left; with none left the re-review is
+#                  skipped. Every time stop keeps the last real verdict, writes
+#                  all outputs and posts one PR comment explaining why
+#                  (forge_pr_comment) -- a failed comment is only a warning.
+#   SELF_FIX_REVIEW_RESERVE_SECONDS
+#                  Seconds of the deadline kept free for the re-review.
+#                  Default: 480.
+#   SELF_FIX_MIN_FIX_SECONDS
+#                  Shortest fix pass worth starting. Default: 480.
 #
 # Output ($GITHUB_OUTPUT):
 #   verdict           final verdict (INITIAL_VERDICT unchanged if no
@@ -80,9 +99,15 @@
 #
 # Exit codes:
 #   0   always — verdict/iterations-used/head-sha carry the outcome
-#   2   required env missing or MAX_ITERATIONS not a non-negative integer
+#   2   required env missing, MAX_ITERATIONS not a non-negative integer, or
+#       one of the SELF_FIX_*_SECONDS variables not a non-negative integer
 set -euo pipefail
 IFS=$'\n\t'
+
+# #1109: 2 minutes below the 30-minute self-fix step cap in
+# agent-implement.yml, leaving room for the 30s kill grace and for posting
+# the time-stop comment. A test ties this to the workflow file directly.
+DEFAULT_DEADLINE_SECONDS=1680
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -118,6 +143,32 @@ fi
 # 0) rather than a red CI job (#81 review finding 12). The `for` loops
 # below already no-op when MAX_ITERATIONS is 0 -- no further branching
 # needed.
+
+# #1109: the loop's own time budget. 0 means no deadline, kept off by default
+# on Azure DevOps (azdo-self-fix.sh already caps a fix at 20 minutes on its
+# own, docs/AZDO-PIPELINE-SETUP.md budgets two full passes).
+default_deadline_seconds="$DEFAULT_DEADLINE_SECONDS"
+[[ "$FORGE" == "azdo" ]] && default_deadline_seconds=0
+SELF_FIX_DEADLINE_SECONDS="${SELF_FIX_DEADLINE_SECONDS:-$default_deadline_seconds}"
+SELF_FIX_REVIEW_RESERVE_SECONDS="${SELF_FIX_REVIEW_RESERVE_SECONDS:-480}"
+SELF_FIX_MIN_FIX_SECONDS="${SELF_FIX_MIN_FIX_SECONDS:-480}"
+for _var in SELF_FIX_DEADLINE_SECONDS SELF_FIX_REVIEW_RESERVE_SECONDS SELF_FIX_MIN_FIX_SECONDS; do
+  if ! [[ "${!_var}" =~ ^[0-9]+$ ]]; then
+    printf 'error: %s must be a non-negative integer (got %q)\n' "$_var" "${!_var}" >&2
+    exit 2
+  fi
+done
+
+loop_deadline=0
+if (( SELF_FIX_DEADLINE_SECONDS > 0 )); then
+  loop_deadline=$(( $(date +%s) + SELF_FIX_DEADLINE_SECONDS ))
+fi
+
+# seconds left until loop_deadline (may be negative); only meaningful while a
+# deadline is set.
+time_left() {
+  printf '%s' "$(( loop_deadline - $(date +%s) ))"
+}
 
 if [[ -z "${STUB_VERDICT_SEQUENCE:-}" ]]; then
   require_env CONCERNS_FILE
@@ -161,7 +212,31 @@ else
   # #1064: the plan the fix read, handed on to the re-review so it can tell a
   # diff that lost a task from one that never had it.
   scope_file="$(mktemp)"
-  trap 'rm -f "$sha_file" "$scope_file"' EXIT
+  # #1109: the body of the one PR comment a time stop posts.
+  stop_file="$(mktemp)"
+  trap 'rm -f "$sha_file" "$scope_file" "$stop_file"' EXIT
+
+  # #1109: the loop never raises the inherited re-review budget, only lowers
+  # it to the time left. An inherited value that isn't a plain positive
+  # integer is passed through unchanged, so review-pr.sh's own validation
+  # still rejects it instead of this script silently overwriting it.
+  review_budget() {
+    local inherited="${AGENT_TIMEOUT_SECONDS:-600}" left
+    [[ "$inherited" =~ ^[1-9][0-9]*$ ]] || { printf '%s' "$inherited"; return; }
+    left="$(time_left)"
+    if (( left < inherited )); then printf '%s' "$left"; else printf '%s' "$inherited"; fi
+  }
+
+  # #1109: ends the loop with the last real verdict, one PR comment explaining
+  # why, and never fails the script -- a comment failure is only a warning.
+  stop_for_time() {
+    local text="$1"
+    printf 'self-fix-loop: %s\n' "$text" >&2
+    printf '::warning::self-fix-loop: %s\n' "$text"
+    printf 'Self-fix stopped: %s\n' "$text" > "$stop_file"
+    forge_pr_comment "$PR_NUMBER" "$stop_file" >/dev/null ||
+      printf '::warning::self-fix-loop: could not comment on PR #%s about the time stop\n' "$PR_NUMBER"
+  }
 
   # The reviewed SHA is the one the fix pushed, reported by FIX_CMD through
   # SELF_FIX_SHA_FILE. forge_pr_head_sha only confirms the PR shows it: on
@@ -215,9 +290,26 @@ else
     # Emptied per iteration, like sha_file: a fix that reports no plan must not
     # leave the previous iteration's list in front of this re-review.
     : > "$scope_file"
-    if ! ITERATION="$i" REPO="$REPO" HEAD_REF="$HEAD_REF" AGENT="$FIX_AGENT" MODEL="$FIX_MODEL" \
+
+    # #1109: don't start a pass that cannot finish.
+    if (( SELF_FIX_DEADLINE_SECONDS > 0 )) \
+         && (( $(time_left) < SELF_FIX_MIN_FIX_SECONDS + SELF_FIX_REVIEW_RESERVE_SECONDS )); then
+      stop_for_time "too little time is left for fix pass $i and its re-review. The last review of this PR still applies."
+      break
+    fi
+
+    fix_agent_deadline=''
+    (( SELF_FIX_DEADLINE_SECONDS > 0 )) && fix_agent_deadline=$(( loop_deadline - SELF_FIX_REVIEW_RESERVE_SECONDS ))
+
+    fix_rc=0
+    ITERATION="$i" REPO="$REPO" HEAD_REF="$HEAD_REF" AGENT="$FIX_AGENT" MODEL="$FIX_MODEL" \
          SELF_FIX_SHA_FILE="$sha_file" SELF_FIX_SCOPE_FILE="$scope_file" \
-         "$FIX_CMD" "$PR_NUMBER" "$concerns_file"; then
+         FIX_AGENT_DEADLINE="$fix_agent_deadline" \
+         "$FIX_CMD" "$PR_NUMBER" "$concerns_file" || fix_rc=$?
+    if (( fix_rc == 124 )) && (( SELF_FIX_DEADLINE_SECONDS > 0 )); then
+      stop_for_time "the time budget ran out during fix pass $i, so its unfinished changes were not pushed. The last review of this PR still applies."
+      break
+    elif (( fix_rc != 0 )); then
       abort_iteration "fix attempt failed" "$i"
       break
     fi
@@ -236,14 +328,22 @@ else
       break
     fi
 
+    # #1109: the push itself may have used up what was left.
+    if (( SELF_FIX_DEADLINE_SECONDS > 0 )) && (( $(time_left) <= 0 )); then
+      stop_for_time "fix pass $i was pushed as ${head_sha:0:7}, but no time is left to re-review it. That commit has not been reviewed."
+      break
+    fi
+
     review_go="$(mktemp)"
+    review_env=(GITHUB_OUTPUT="$review_go" ITERATION="$i" SELF_FIX_MAX="$MAX_ITERATIONS"
+                PR_NUMBER="$PR_NUMBER" REPO="$REPO" HEAD_SHA="$head_sha"
+                PLAN_SCOPE_FILE="$scope_file")
+    # #1109: only ever lowers the inherited re-review budget, never raises it.
+    (( SELF_FIX_DEADLINE_SECONDS > 0 )) && review_env+=(AGENT_TIMEOUT_SECONDS="$(review_budget)")
     # SELF_FIX_MAX: review-pr.sh reports the cap alongside ITERATION in its
     # ai-review marker (ADR-022, #593), so a consumer can tell "held at the cap"
     # from "one pass left" without re-deriving the loop's bounds.
-    if ! GITHUB_OUTPUT="$review_go" ITERATION="$i" SELF_FIX_MAX="$MAX_ITERATIONS" \
-         PR_NUMBER="$PR_NUMBER" REPO="$REPO" HEAD_SHA="$head_sha" \
-         PLAN_SCOPE_FILE="$scope_file" \
-         bash "$REVIEW_SCRIPT" >/dev/null; then
+    if ! env "${review_env[@]}" bash "$REVIEW_SCRIPT" >/dev/null; then
       abort_iteration "re-review failed" "$i"
       rm -f "$review_go"
       break
@@ -255,6 +355,9 @@ else
 
     # review_failed (#490): the re-review produced no usable verdict, so its
     # concerns file says nothing a further fix could act on — stop.
+    if [[ "$verdict" == "review_failed" ]] && (( SELF_FIX_DEADLINE_SECONDS > 0 )) && (( $(time_left) <= 0 )); then
+      stop_for_time "the time budget ran out during the re-review of fix pass $i (${head_sha:0:7}). There is no verdict on that commit."
+    fi
     if [[ "$verdict" == "approve" || "$verdict" == "block" || "$verdict" == "review_failed" ]]; then
       break
     fi
