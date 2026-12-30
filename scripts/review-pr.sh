@@ -553,7 +553,7 @@ salvage_json() {
 }
 
 # #490: one shared deadline, not a per-attempt one, so the retry cannot double
-# the step's worst case. The review job's 45-minute cap has to cover this step
+# the step's worst case. The review job's 55-minute cap has to cover this step
 # plus the self-fix step's own 30-minute cap; a job cancelled on wall clock
 # skips the success()-conditioned "Mark issue blocked" step, which is exactly
 # the silent failure #384/#474 fixed.
