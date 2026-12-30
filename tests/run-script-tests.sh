@@ -3653,10 +3653,8 @@ out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r \
 assert_contains "$out" 'pr-number=30' "closingIssuesReferences alone is enough"
 
 # The body fallback covers the window before GitHub computes the link — the
-# false negative #249's retry loop exists to avoid. It is also the ONLY signal
-# on a real pipeline run: GitHub forms no closing reference for a PR authored
-# by the github-actions app (#303), so every pipeline PR arrives here with an
-# empty closingIssuesReferences and is matched on its body alone.
+# false negative #249's retry loop exists to avoid. It also covers a PR whose
+# reference stays missing although the body names the issue (#303).
 out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r \
         PIPELINE_PRS_JSON='[{"number":31,"isDraft":true,"headRefOid":"kw","author":{"login":"github-actions[bot]"},"body":"Implements the thing.\n\nCloses #42","closingIssuesReferences":[]}]')"
 assert_contains "$out" 'pr-number=31' "body keyword alone is enough when the link is not computed yet"
@@ -3858,7 +3856,7 @@ assert_contains "$out" 'found=true' "PR mode ignores PR_NUMBER_ABOVE (#1102)"
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
   PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[]' 'Closes #42')")"
-assert_contains "$out" 'issue-number=42' "PR mode: body keyword fallback when no closing reference"
+assert_contains "$out" 'issue-number=42' "PR mode: body keyword fallback when the reference is missing"
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
   PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true true OPEN "$REF42" '')")"
@@ -4711,9 +4709,9 @@ assert_equals "$(printf '%s' "$wf_exec" | grep -c 'post-runner-block.sh' || true
 
 section "check-issue-link — warn when the PR will not auto-close its issue (#303)"
 
-# GitHub does not form a closing-issue reference for a PR authored by the
-# github-actions app, so `Closes #N` in a pipeline PR body is inert: merging does not
-# close the issue and /ai-stats reads it as never shipped. Both were silent. CLOSING_REFS
+# GitHub normally forms the closing-issue reference from `Closes #N`, whoever authored
+# the PR, but it can be missing (a malformed keyword, for one), and then the merge may
+# not close the issue. The script warns so an operator can check (#303). CLOSING_REFS
 # drives the script without a network call, the same way ISSUE_LABELS does for
 # check-human-merge-gate.sh.
 LINK_CHK="$ROOT/scripts/check-issue-link.sh"
@@ -4724,9 +4722,13 @@ assert_contains "$out" 'linked=true'   "reference present -> linked=true"
 out="$(ISSUE_NUMBER=307 PR_NUMBER=384 REPO=o/r CLOSING_REFS='' bash "$LINK_CHK")"
 assert_contains "$out" 'linked=false'  "no references -> linked=false"
 assert_contains "$out" '::warning::'   "no references -> emits a warning annotation"
-assert_contains "$out" 'will NOT close the issue' "warning names the merge consequence"
-assert_contains "$out" 'never shipped' "warning names the ai-stats consequence"
-assert_contains "$out" 'PIPELINE_APP_ID' "warning names the remedy"
+assert_contains     "$out" 'may not close the issue'      "warning names the merge risk"
+assert_contains     "$out" 'Closes #307'                  "warning names the keyword to check"
+assert_contains     "$out" 'gh pr edit 384 --body-file'   "warning names the re-parse remedy"
+assert_contains     "$out" 'close the issue by hand'      "warning names the fallback"
+assert_not_contains "$out" 'PIPELINE_APP_ID'              "warning does not blame the PR author"
+assert_not_contains "$out" 'never shipped'                "warning does not claim /ai-stats misses it"
+assert_equals "$(printf '%s\n' "$out" | grep -c '')" "2" "warning stays on one line, or the annotation is cut"
 
 # A PR that closes a DIFFERENT issue must not count as linked for this one.
 out="$(ISSUE_NUMBER=307 PR_NUMBER=384 REPO=o/r CLOSING_REFS='308 309' bash "$LINK_CHK")"

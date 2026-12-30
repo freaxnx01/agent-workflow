@@ -1613,6 +1613,16 @@ so verification costs **no additional API calls**.
   `stub-review-verdict` had to gain a `Closes #<issue>` body, since the stub is
   now subject to the same predicate as a real response.
 
+**Amendment (2026-12-18, [#303](https://github.com/freaxnx01/agent-workflow/issues/303)):**
+the consequence "Signal 2 is the only signal that ever fires" rested on a premise that
+measurement did not confirm. 192 of 199 `app/github-actions`-authored PRs with a closing
+keyword carry the reference, so Signal 1 normally fires on pipeline PRs too. Signal 2
+stays required, because the reference can be missing: one of the seven had a malformed
+keyword, and the other six are all from one private sandbox repository, where
+App-authored PRs are linked. Why is not established. Closing a PR is not the cause: a
+second count on 2026-12-30 found 24 of 29 closed ones still linked. The decision itself
+is unchanged.
+
 ## ADR-015 — The unattended lane drives `/enrich` through a nested `claude --print` session (2026-09-21)
 
 **Context.** `/autopilot` (#373) runs from a systemd timer. A timer runs a

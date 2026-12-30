@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** the warning about a PR without a closing-issue reference no longer
+  blames the PR's author or points at `PIPELINE_APP_ID`. It says what to check: the
+  `Closes #N` keyword, re-saving the body, or closing the issue by hand. Comments and
+  docs that said GitHub never links a `github-actions` PR are corrected (#303).
 - **self-fix:** the self-fix loop ends itself after 28 minutes instead of being
   killed by the 30-minute step cap. It stops a fix that would leave no time for a
   re-review, starts no pass that cannot finish, limits the re-review to the time

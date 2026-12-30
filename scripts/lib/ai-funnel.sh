@@ -89,12 +89,11 @@ current_repo() {
 # --- collection -------------------------------------------------------------
 
 # CLOSED_EVENT is fetched alongside LABELED_EVENT because
-# `closedByPullRequestsReferences` is NOT reliable here: GitHub forms no closing
-# reference for a PR authored by `app/github-actions`, which is every PR this
-# pipeline opens. On work-uploader, #263, #328 and #258 all shipped via a
-# merged agent PR and every one of them reads as an empty
+# `closedByPullRequestsReferences` is NOT reliable here: the reference can be
+# missing although the merge closed the issue (#303). On work-uploader, #263, #328
+# and #258 all shipped via a merged agent PR and every one of them reads as an empty
 # closedByPullRequestsReferences. `ClosedEvent.closer` sees all three. Both are
-# collected and unioned: closer catches agent PRs, the reference list catches an
+# collected and unioned: closer catches those, the reference list catches an
 # issue closed by hand that a merged PR still points at.
 #
 # The ClosedEvent selection is aliased and queried with `last:` rather than folded

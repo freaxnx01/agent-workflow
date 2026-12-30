@@ -9,7 +9,7 @@
         "nodes": [
           {
             "number": 101,
-            "title": "shipped by an agent PR — no closing reference is ever formed",
+            "title": "shipped by an agent PR whose closing reference is missing",
             "state": "CLOSED",
             "createdAt": "2026-09-01T09:00:00Z",
             "closedAt": "2026-09-01T12:00:00Z",

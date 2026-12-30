@@ -2245,11 +2245,10 @@ jobs:
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check the PR will close its issue
-        # Diagnostic only, never fatal. GitHub does not form a closing-issue
-        # reference for a PR authored by the github-actions app, so `Closes #N` in a
-        # pipeline PR body is inert: merging does not close the issue, and /ai-stats
-        # reads the issue as never shipped because it keys off that same reference.
-        # Both were silent before this check (#303).
+        # Diagnostic only, never fatal. GitHub usually forms the closing-issue
+        # reference from the body's `Closes #N`, but it can be missing (a malformed
+        # keyword, for one), and then the merge may not close the issue. This step
+        # warns while there is still time to fix the body (#303).
         if: steps.find_pr.outputs.found == 'true'
         continue-on-error: true
         env:
@@ -2853,11 +2852,10 @@ jobs:
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check the PR will close its issue
-        # Diagnostic only, never fatal. GitHub does not form a closing-issue
-        # reference for a PR authored by the github-actions app, so `Closes #N` in a
-        # pipeline PR body is inert: merging does not close the issue, and /ai-stats
-        # reads the issue as never shipped because it keys off that same reference.
-        # Both were silent before this check (#303).
+        # Diagnostic only, never fatal. GitHub usually forms the closing-issue
+        # reference from the body's `Closes #N`, but it can be missing (a malformed
+        # keyword, for one), and then the merge may not close the issue. This step
+        # warns while there is still time to fix the body (#303).
         if: steps.find_pr.outputs.found == 'true'
         continue-on-error: true
         env:
