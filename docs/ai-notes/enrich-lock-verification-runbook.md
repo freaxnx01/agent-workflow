@@ -84,7 +84,7 @@ post_lock() {
 # seed_lock <issue> [age]   comment first, then the label, as the commands do
 seed_lock() {
   post_lock "$1" "${2:-now}" &&
-    gh issue edit "$1" --repo "$SANDBOX" --add-label enrichment-ongoing
+    gh issue edit "$1" --repo "${SANDBOX:?set SANDBOX first}" --add-label enrichment-ongoing
 }
 
 unlock() {
@@ -412,7 +412,7 @@ Two independent halves.
 **Seed:** close P6's issue:
 
 ```bash
-gh issue close "$N" --repo "$SANDBOX"
+gh issue close "$N" --repo "${SANDBOX:?set SANDBOX first}"
 ```
 
 **Do:** In `~/enrich-lock-a` (still holding P6's lock and state file),
@@ -433,7 +433,7 @@ bug — but confirm it and note it in the Results table regardless.
 
 ```bash
 N=$(new_issue "P7b complete issue")
-gh issue edit "$N" --repo "$SANDBOX" --body "Add HELLO.txt at the repo root.
+gh issue edit "$N" --repo "${SANDBOX:?set SANDBOX first}" --body "Add HELLO.txt at the repo root.
 
 Acceptance criteria:
 - HELLO.txt exists and contains exactly the line: hello
@@ -528,5 +528,5 @@ token scope), or archive it instead if you'd rather keep the audit trail:
 
 ```bash
 rm -rf ~/enrich-lock-a ~/enrich-lock-b
-gh repo delete "$SANDBOX"
+gh repo delete "${SANDBOX:?set SANDBOX first}"
 ```
