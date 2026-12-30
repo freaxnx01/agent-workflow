@@ -6812,8 +6812,18 @@ assert_contains "$gate535" 'run: bash .claude-pipeline/scripts/detect-agent-time
   "the gate runs the timeout detector"
 assert_contains "$gate535" 'AGENT_STARTED_AT: ${{ needs.implement.outputs.agent-started-at }}' \
   "the detector gets the start time through env"
-assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ inputs.claude-timeout-minutes }}' \
-  "the detector gets the cap through env"
+assert_contains "$gate535" 'AGENT_TIMEOUT_MINUTES: ${{ needs.implement.outputs.agent-timeout-minutes }}' \
+  "the detector gets the effective cap through env (#311)"
+assert_not_contains "$gate535" 'inputs.claude-timeout-minutes' \
+  "the gate never sees the raw input, whose 0 means auto (#311)"
+assert_contains "$wf567" 'run: bash .claude-pipeline/scripts/classify-agent-timeout.sh' \
+  "implement derives the wall-clock cap (#311)"
+assert_contains "$wf567" 'agent-timeout-minutes: ${{ steps.wallclock.outputs.minutes }}' \
+  "the effective cap is an implement output (#311)"
+assert_equals "$(grep -cF 'timeout-minutes: ${{ fromJSON(steps.wallclock.outputs.minutes) }}' <<< "$wf567" || true)" "2" \
+  "both Claude agent steps use the effective cap (#311)"
+assert_equals "$(grep -cE '^ +timeout-minutes: .*inputs\.claude-timeout-minutes' <<< "$wf567" || true)" "0" \
+  "no step reads the raw input as its timeout (#311)"
 assert_contains "$gate535" "steps.agent_timeout.outputs.timed-out == 'true'" \
   "the PR lookup also runs on a timeout"
 }
@@ -6842,6 +6852,15 @@ code567="$(first_line "$impl567" '- name: Run Claude Code')"
 sdk567="$(first_line "$impl567" '- name: Run Claude Agent SDK')"
 assert_equals "$(( reached567 > 0 && code567 > 0 && sdk567 > 0 && reached567 < code567 && reached567 < sdk567 ? 1 : 0 ))" "1" \
   "implement: agent_reached precedes Run Claude Code and Run Claude Agent SDK"
+# #311: wallclock reads the turn budget, and every run the gate treats as
+# agent-eligible must already have a cap, or the detector exits 2 on an empty one.
+turns311="$(first_line "$impl567" 'id: triage_turns')"
+wallclock311="$(first_line "$impl567" 'id: wallclock')"
+assert_equals "$(( turns311 > 0 && turns311 < wallclock311 && wallclock311 < reached567 ? 1 : 0 ))" "1" \
+  "implement: triage_turns precedes wallclock precedes agent_reached (#311)"
+step311="$(awk '/^      - name: /{f=0} /- name: Triage wall-clock cap$/{f=1} f' <<< "$impl567")"
+assert_contains "$step311" 'id: wallclock' "the wall-clock step is found (#311)"
+assert_not_contains "$step311" ' if:' "the wall-clock step runs on every path, stub included (#311)"
 result567="$(first_line "$gate535" 'id: result$')"
 timeout567="$(first_line "$gate535" 'id: agent_timeout')"
 classify567="$(first_line "$gate535" 'id: classify_failure')"

@@ -8,7 +8,7 @@
 # import-result-output.sh writes a synthetic error_invalid_evidence result.
 # This script tells that case apart from a crash: no valid result, the Claude
 # agent, and the time since the trusted pre-agent start marker at or past the
-# cap. Every input is trusted (pre-agent output, workflow input, this clock);
+# cap. Every input is trusted (pre-agent outputs, this clock);
 # elapsed time includes the post-agent steps, so it can only overstate.
 #
 # On a timeout it rewrites RESULT_FILE as error_agent_timeout. The result text
@@ -19,7 +19,8 @@
 #   RESULT_FILE            imported result (import-result-output.sh)
 #   EVIDENCE_VALID         true|false (import-result-output.sh `valid`)
 #   AGENT                  claude|opencode
-#   AGENT_TIMEOUT_MINUTES  inputs.claude-timeout-minutes
+#   AGENT_TIMEOUT_MINUTES  effective cap (classify-agent-timeout.sh), never the
+#                          raw input, whose 0 means auto (#311)
 # Optional env:
 #   AGENT_STARTED_AT       epoch seconds from the implement job; empty or
 #                          non-numeric disables detection
