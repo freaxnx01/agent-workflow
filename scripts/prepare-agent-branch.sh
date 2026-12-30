@@ -48,6 +48,11 @@
 #   pr-number=<n>       the PR being continued; empty for a fresh branch
 #   default-sha=<sha>   the remote default branch before the agent ran, for
 #                       check-default-branch-untouched.sh
+#   pr-baseline=<n>     the newest issue/PR number known before the agent ran,
+#                       or a refused PR's number if that lookup failed; empty
+#                       when a PR is continued or neither number is known
+#                       (#1102). Passed as PR_NUMBER_ABOVE to later PR lookups
+#                       so none of them picks up a PR that predates this run.
 # Exit codes: 0 HEAD is on a work branch; 1 it could not leave the default
 # branch, or not restore the work tree after a failed checkout (the job must not
 # reach the agent); 2 required env missing.
@@ -79,7 +84,7 @@ finder_field() { sed -n "s/^$1=//p" "$finder_out" | tail -1; }
 # find_open_pr — fills $finder_out. PR_NUMBER is dropped: it would switch the
 # finder to its named-PR mode.
 find_open_pr() {
-  if env -u PR_NUMBER SKIP_FORK_PRS=1 GITHUB_OUTPUT="$finder_out" bash "$HERE/find-pipeline-pr.sh" >&2 \
+  if env -u PR_NUMBER -u PR_NUMBER_ABOVE SKIP_FORK_PRS=1 GITHUB_OUTPUT="$finder_out" bash "$HERE/find-pipeline-pr.sh" >&2 \
     && [[ "$(finder_field lookup-failed)" != true ]]; then
     return 0
   fi
@@ -131,6 +136,32 @@ merge_base() {
     | jq -r '.merge_base_commit.sha // ""' 2>/dev/null)" || return 1
   [[ "$sha" =~ ^[0-9a-f]{40,64}$ ]] || return 1
   printf '%s' "$sha"
+}
+
+# newest_number — the repo's newest issue or PR number, or returns 1.
+newest_number() {
+  local n
+  n="$(gh api "repos/${REPO:-${GITHUB_REPOSITORY:-}}/issues?state=all&sort=created&direction=desc&per_page=1" 2>/dev/null \
+    | jq -r '.[0].number // ""' 2>/dev/null)" || return 1
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$n"
+}
+
+# pr_baseline <refused number|''> — the higher of the refused PR's number and
+# the repo's newest issue/PR number, or nothing when neither is known (#1102).
+pr_baseline() {
+  local refused="$1" newest=''
+  newest="$(newest_number)" || newest=''
+  if [[ -z "$newest" && -z "$refused" ]]; then
+    warn 'the newest issue or PR number is unknown; an older pull request may be reported as this run'"'"'s.' >&2
+    return 0
+  elif [[ -z "$newest" ]]; then
+    printf '%s' "$refused"
+  elif [[ -z "$refused" || "$refused" -le "$newest" ]]; then
+    printf '%s' "$newest"
+  else
+    printf '%s' "$refused"
+  fi
 }
 
 # startup_config_unchanged <pr sha> — the PR brings no startup configuration of
@@ -294,12 +325,15 @@ install_pre_push_hook() {
 find_open_pr
 pr_number="$(finder_field pr-number)"
 pr_ref="$(finder_field head-ref)"
+refused_number=''
 if [[ -z "$pr_number" || -z "$pr_ref" ]]; then
   pr_number=''
 elif [[ "$pr_ref" == "$DEFAULT_BRANCH" ]]; then
   warn "the head of PR ${pr_number} is the default branch; starting on a fresh branch."
+  refused_number="$pr_number"
   pr_number=''
 elif ! continue_pr "$pr_number" "$pr_ref" "$(finder_field head-sha)"; then
+  refused_number="$pr_number"
   pr_number=''
 fi
 [[ -n "$pr_number" ]] || checkout_fresh_branch || true
@@ -318,6 +352,10 @@ default_sha="$(remote_default_sha)"
 [[ -n "$default_sha" ]] \
   || warn "the sha of ${DEFAULT_BRANCH} is unknown; the check after the agent cannot run."
 
+baseline=''
+[[ -n "$pr_number" ]] || baseline="$(pr_baseline "$refused_number")"
+
 emit branch "${head_ref#refs/heads/}"
 emit pr-number "$pr_number"
 emit default-sha "$default_sha"
+emit pr-baseline "$baseline"
