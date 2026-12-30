@@ -120,6 +120,9 @@ files_in 1 "the same path in a Files list and on a Modify line counts once" \
   '**Files:** `a/one.sh`' '' '- Modify: `a/one.sh:10`'
 files_in 1 "a Files block inside a fence does not count" \
   '**Files:** `a/one.sh`' '```markdown' '**Files:**' '- `b/two.sh`' '```'
+files_in 1 "an unquoted path on the Files line counts" '**Files:** a/one.sh'
+files_in 1 "paths nested under a Read bullet do not count" \
+  '**Files:**' '- Read:' '  - `r/no.sh`' '- `a/one.sh`'
 
 section "plan_size_for"
 
