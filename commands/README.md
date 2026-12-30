@@ -79,6 +79,9 @@ before `push-release`. Stops and names any missing recipe instead of improvising
 
 **Idea capture** (forge-agnostic, local — precedes the issue funnel):
 `/capture-idea <idea>` — jot an idea into the current repo's `docs/ideas.md`.
+`/manual-test [done]` — show a manual-test checklist of user-facing changes on
+`main` since your last bookmark, or advance the bookmark once you're done
+testing.
 
 > **Feedback intake** is no longer a command. Paste tester notes and the
 > [`processing-test-feedback`](../skills/processing-test-feedback/SKILL.md) skill
