@@ -482,7 +482,11 @@ An implement run never starts on the default branch: the pipeline puts the agent
 - it or the default branch tracks `.claude-pipeline`;
 - it changes agent startup configuration at the repo root (`.claude/settings*.json`, `.claude/hooks`, `.mcp.json`, `opencode.json(c)`, `.opencode`, `bunfig.toml`, `.env*` except `.env.example`), or one of these is a symlink. Changes made only on the default branch do not count.
 
-A PR from a fork is passed over as if it did not exist. Two more guards back that up (#743):
+A PR from a fork is passed over as if it did not exist.
+
+A run that does not continue the open PR opens a new one. It neither reviews nor merges the old PR, which stays open for a human to close. If no new PR can be opened, the run fails, and its log names the old PR.
+
+Two more guards protect the default branch (#743):
 
 - **A `pre-push` hook** in the runner checkout's `.git/hooks` refuses pushes to the default branch. It is untracked, removed after the run, and refuses nothing in any other run. An existing `pre-push` hook there keeps running after it. The hook is **not installed when `core.hooksPath` is set**, and it stops working when a tool sets `core.hooksPath` or replaces the hook during the run (husky, lefthook). `git push --no-verify` skips it.
 - **A check after the agent** fails the run when it pushed to the default branch directly. It reports the push but does not revert it. GitHub's repository activity tells merges from direct pushes, so pull requests merged during the run are fine. Two false alarms remain, both only when the agent fetched the commit: someone else's **direct** push during the run, and any move while GitHub's activity API gives no complete answer.

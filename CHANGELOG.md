@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-review, starts no pass that cannot finish, limits the re-review to the time
   left, and says on the PR why it stopped. The "Review held" comment says "stopped
   after 1/2" when passes were left. Azure DevOps keeps no deadline (#1109).
+- **pipeline:** a run that did not continue the issue's open PR no longer reports,
+  reviews or merges that old PR. Its own branch gets a PR, or the run fails (#1102).
+- **setup:** `link-commands.sh --link` no longer changes the mode of the checkout's own
+  `scripts/autopilot.sh` through the symlink. In the implementing agent's sandbox that
+  file is read-only, so `tests/run-script-tests.sh` died there without a summary and
+  pipeline runs in this repo spent their turns on re-running it.
+
 - **enrich:** the workflow-file guard also reads a plan's `**Files:**` line and the
   list under it. A workflow file named only there used to pass both the `/enrich`
   warning and the `/gh:implement` stop, and the run ended in a rejected push (#1106).

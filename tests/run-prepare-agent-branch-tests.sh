@@ -101,7 +101,7 @@ run_prepare() {
     cd "$WORK" || exit 99
     env ISSUE_NUMBER=1284 DEFAULT_BRANCH=main RUN_ID=42 REPO=o/r PIPELINE_PRS_JSON='[]' \
       PATH="$MOCKS:$PATH" GH_MOCK_LOG="$T/gh.log" GH_MOCK_STDOUT_MAP="$T/map" \
-      GH_MOCK_FAIL_MAP="$T/fail" FIND_PR_RETRY_SLEEP_CMD=: \
+      GH_MOCK_FAIL_MAP="$T/fail" FIND_PR_RETRY_SLEEP_CMD=: GH_RETRY_SLEEP_CMD=: \
       GITHUB_OUTPUT="$T/out" "$@" bash "$SCRIPT"
   ) >"$T/log" 2>&1 || ec=$?
   printf '%s' "$ec" > "$T/ec"
@@ -339,6 +339,58 @@ git -C "$WORK" config remote.origin.url "file://$T/nowhere.git"
 run_prepare
 assert_eq "offline: exit 0" "0" "$(cat "$T/ec")"
 assert_eq "offline: default-sha from the checkout" "$(remote_tip main)" "$(output default-sha)"
+
+section "the PR baseline (#1102)"
+# newest <n> — what GitHub's newest-issue-or-PR query answers.
+newest() {
+  printf '[{"number":%s}]\n' "$1" > "$T/newest.json"
+  printf 'repos/o/r/issues?\t%s\n' "$T/newest.json" > "$T/map"
+}
+fresh_case baseline
+newest 1500
+run_prepare
+assert_eq "baseline: the newest number on a fresh branch" "1500" "$(output pr-baseline)"
+printf 'repos/o/r/issues?\tHTTP 502\n' > "$T/fail"
+run_prepare
+assert_eq "baseline unknown: exit 0" "0" "$(cat "$T/ec")"
+assert_eq "baseline unknown: a transient failure is retried" "3" "$(grep -c 'repos/o/r/issues?' "$T/gh.log")"
+assert_eq "baseline unknown: the output is present and empty" "pr-baseline=" "$(grep '^pr-baseline=' "$T/out" || true)"
+assert_contains "baseline unknown: warns" "$(cat "$T/log")" "an older pull request may be reported"
+# gh prints an error body to stdout: it must not mix with the retry's answer.
+mkdir -p "$T/htmlbin"
+cat > "$T/htmlbin/gh" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *'repos/o/r/issues?'* ]]; then
+  if [[ ! -e "$T/html-sent" ]]; then
+    : > "$T/html-sent"
+    printf '<html><body>502 Bad Gateway</body></html>\n'
+    printf 'gh: HTTP 502\n' >&2
+    exit 1
+  fi
+  cat "$T/newest.json"; exit 0
+fi
+exec "$MOCKS/gh" "\$@"
+EOF
+chmod +x "$T/htmlbin/gh"
+run_prepare PATH="$T/htmlbin:$MOCKS:$PATH"
+assert_eq "baseline: an HTML error body does not spoil the retry" "1500" "$(output pr-baseline)"
+run_prepare PIPELINE_PRS_JSON="$(prs_json fix/deleted)"
+assert_eq "baseline unknown: the refused PR's number" "1297" "$(output pr-baseline)"
+rm -f "$T/fail"
+newest 1200
+run_prepare PIPELINE_PRS_JSON="$(prs_json fix/deleted)"
+assert_eq "baseline: never below the refused PR" "1297" "$(output pr-baseline)"
+newest 1500
+run_prepare PIPELINE_PRS_JSON="$(prs_json main)"
+assert_eq "baseline: head is the default branch" "1500" "$(output pr-baseline)"
+printf 'pr list\tHTTP 502\n' > "$T/fail"
+run_prepare PIPELINE_PRS_JSON=
+assert_eq "baseline: known although the PR lookup failed" "1500" "$(output pr-baseline)"
+rm -f "$T/fail"
+pr_branch fix/1284-x
+run_prepare PIPELINE_PRS_JSON="$(prs_json fix/1284-x)"
+assert_eq "baseline: empty for a continued PR" "1297 pr-baseline=" \
+  "$(output pr-number) $(grep '^pr-baseline=' "$T/out" || true)"
 
 section "required env"
 fresh_case env

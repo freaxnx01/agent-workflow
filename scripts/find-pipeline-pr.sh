@@ -28,6 +28,10 @@
 #   SKIP_FORK_PRS      1: issue mode passes over PRs whose head is not known to
 #                      be in $REPO (#743), for a caller that checks the head
 #                      branch out by name. Default: selection unchanged.
+#   PR_NUMBER_ABOVE    Issue mode only (#1102): select only PRs numbered above
+#                      this. Empty or unset: selection unchanged. A PR that was
+#                      passed over because of this is reported with a
+#                      ::warning:: on stderr naming it.
 #   PIPELINE_PR_JSON   PR mode: one PR object, replaces `gh pr view` (tests).
 #   PIPELINE_PRS_JSON  Skip the `gh pr list` call and parse this JSON
 #                      blob instead. Used by Layer-1 tests.
@@ -61,6 +65,11 @@ if [[ -n "$PR_NUMBER" && ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
 fi
 if [[ -z "$PR_NUMBER" && -z "${ISSUE_NUMBER:-}" ]]; then
   printf 'error: ISSUE_NUMBER or PR_NUMBER must be set\n' >&2
+  exit 2
+fi
+PR_NUMBER_ABOVE="${PR_NUMBER_ABOVE:-}"
+if [[ -n "$PR_NUMBER_ABOVE" && ! "$PR_NUMBER_ABOVE" =~ ^[0-9]+$ ]]; then
+  printf 'error: PR_NUMBER_ABOVE must be a number (got %q)\n' "$PR_NUMBER_ABOVE" >&2
   exit 2
 fi
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
@@ -117,11 +126,14 @@ fetch_prs() {
 #      materialised yet becomes a false negative, which is what #249's retry
 #      loop exists to prevent.
 #
-# select_from_json <json> <allowed_json> <issue_number> <repo> → the selected
-# PR object (or {}).
+# select_from_json <json> <allowed_json> <issue_number> <repo> [<above>] → the
+# selected PR object (or {}). <above>, when given, excludes PR numbers at or
+# below it (#1102).
 select_from_json() {
+  local above="${5:-0}"
+  above=$(( 10#$above ))
   printf '%s' "$1" \
-    | jq -c --argjson allow "$2" --arg issue "$3" --arg repo "$4" \
+    | jq -c --argjson allow "$2" --arg issue "$3" --arg repo "$4" --argjson above "$above" \
         --arg skip_forks "${SKIP_FORK_PRS:-}" '
       def norm: (. // "") | sub("^app/"; "") | sub("\\[bot\\]$"; "");
       def closes_issue($n; $r):
@@ -133,6 +145,7 @@ select_from_json() {
       ($allow | map(norm)) as $a
       | [ .[]
           | select($skip_forks != "1" or .isCrossRepository == false)
+          | select(.number > $above)
           | select(.isDraft == true
                    and ((.author.login | norm) as $au | ($a | index($au)) != null)
                    and closes_issue($issue; $repo)) ]
@@ -201,24 +214,36 @@ select_by_pr() {
 
 REASON=''
 LOOKUP_FAILED=''
+PRS_JSON_SEEN=''
 if [[ -n "$PR_NUMBER" ]]; then
   select_by_pr
 elif [[ -n "${PIPELINE_PRS_JSON:-}" ]]; then
   # Explicit static seam — used by every non-retry test. No retry: a caller
   # that already knows the exact JSON to return doesn't want the loop.
-  SELECTED="$(select_from_json "$PIPELINE_PRS_JSON" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
+  PRS_JSON_SEEN="$PIPELINE_PRS_JSON"
+  SELECTED="$(select_from_json "$PIPELINE_PRS_JSON" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO" "$PR_NUMBER_ABOVE")"
 else
   attempt=1
   SELECTED='{}'
   while :; do
     LOOKUP_FAILED=''
     PRS_JSON="$(fetch_prs)" || { PRS_JSON='[]'; LOOKUP_FAILED=true; }
-    SELECTED="$(select_from_json "$PRS_JSON" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
+    PRS_JSON_SEEN="$PRS_JSON"
+    SELECTED="$(select_from_json "$PRS_JSON" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO" "$PR_NUMBER_ABOVE")"
     [[ "$(printf '%s' "$SELECTED" | jq -r '.number // ""')" ]] && break
     (( attempt >= FIND_PR_RETRY_MAX )) && break
     "$FIND_PR_RETRY_SLEEP_CMD" "$(( FIND_PR_RETRY_BASE_SLEEP * attempt ))"
     attempt=$(( attempt + 1 ))
   done
+fi
+if [[ -z "$PR_NUMBER" && -n "$PR_NUMBER_ABOVE" \
+      && -z "$(printf '%s' "$SELECTED" | jq -r '.number // ""')" ]]; then
+  ignored="$(select_from_json "$PRS_JSON_SEEN" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
+  ignored_number="$(printf '%s' "$ignored" | jq -r '.number // ""')"
+  if [[ -n "$ignored_number" ]]; then
+    printf '::warning title=Older pull request ignored::PR %s closes issue %s but was opened before this run, so it does not hold this run'"'"'s work.\n' \
+      "$ignored_number" "$ISSUE_NUMBER" >&2
+  fi
 fi
 ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 pr_number="$(printf '%s' "$SELECTED" | jq -r '.number // ""')"
