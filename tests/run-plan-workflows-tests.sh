@@ -140,6 +140,35 @@ got="$(plan_workflow_paths < "$WORK/plan-paths.md")"
 want=$'.github/workflows/commented.yml\n.github/workflows/from.yml\n.github/workflows/no-backticks.yml\n.github/workflows/to.yml'
 assert_eq "a real write survives commentary; rename names both paths; a bare path still counts" "$want" "$got"
 
+section "plan_workflow_paths reads Files blocks (#1106)"
+
+# writes_in <label> <want> <line>... — the workflow paths of a plan made of these lines.
+writes_in() {
+  local label="$1" want="$2"
+  shift 2
+  assert_eq "$label" "$want" "$(printf '%s\n' "$@" | plan_workflow_paths)"
+}
+
+wf='.github/workflows'
+writes_in "a path on a one-line Files entry is a write" "$wf/a.yml" \
+  "**Files:** \`$wf/a.yml\`, \`tests/x.sh\`"
+writes_in "an unquoted path on the Files line is a write" "$wf/a.yml" "**Files:** $wf/a.yml"
+writes_in "bullets under a Files line are writes" "$wf/a.yml"$'\n'"$wf/b.yml"$'\n'"$wf/c.yml" \
+  '**Files:**' '' "- \`$wf/a.yml\`" "- $wf/b.yml" "- Modify (docs only): \`$wf/c.yml\`"
+writes_in "paths nested under a Create bullet are writes" "$wf/a.yml" \
+  '**Files:**' '' '- Create:' "  - \`$wf/a.yml\`"
+writes_in "a none line that names a workflow is not a write" "" "**Files:** none (see \`$wf/a.yml\`)"
+writes_in "Read, Test and Do-not-modify bullets are not writes" "" \
+  '**Files:**' "- Read: \`$wf/a.yml\`" "- Test: \`$wf/b.yml\`" "- Test (e2e): \`$wf/c.yml\`" \
+  "- **Do not modify:** \`$wf/d.yml\`" '- `scripts/x.sh`'
+writes_in "paths nested under Read and Test bullets are not writes" "" \
+  '**Files:**' '- Read:' "  - \`$wf/a.yml\`" '- Test:' "  - \`$wf/b.yml\`"
+writes_in "commentary on the Files line is not a write" "" "**Files:** \`scripts/x.sh\` — see \`$wf/a.yml\`"
+writes_in "a bullet after the block is not a write" "" \
+  '**Files:**' '- `scripts/x.sh`' '' "- \`$wf/a.yml\`"
+writes_in "a Files block inside a fence is not a write" "" \
+  '```markdown' '**Files:**' "- \`$wf/a.yml\`" '```'
+
 section "plan_section"
 
 # Built with printf, not a heredoc, so no level-2 heading sits at column 0 of this
@@ -333,6 +362,10 @@ assert_has "a workflow plan prints the warning" 'This plan creates or edits file
 assert_has "the warning lists check-a.yml" '.github/workflows/check-a.yml' "$out"
 assert_has "the warning is written to workflow-warning.md" 'app-token-workflows-write: true' "$(cat "$WORK/enrich-run/workflow-warning.md")"
 
+printf '**Files:** `.github/workflows/files-line.yml`, `tests/x.sh`\n' > "$WORK/plan-files-line.md"
+out="$(run_enrich "$WORK/plan-files-line.md")"
+assert_has "a workflow file named only on a Files line is warned about (#1106)" '.github/workflows/files-line.yml' "$out"
+
 out="$(run_enrich "$WORK/plan-clean.md")"
 assert_eq "a clean plan prints nothing" "" "$out"
 if [[ -e "$WORK/enrich-run/workflow-warning.md" ]]; then
@@ -446,6 +479,11 @@ assert_lacks "the guard itself never labels" 'issue edit' "$(cat "$WORK/gh.log")
 out="$(run_guard "$WORK/body-workflow.md" "$WORK/stub-opted-in.yml")"
 assert_lacks "a stub that opted in does not stop" 'STOP' "$out"
 assert_has "the opted-in pass still reminds about the App permission" 'Workflows permission' "$out"
+
+{ printf 'Original description.\n\n## Implementation Plan\n\n'; cat "$WORK/plan-files-line.md"; } > "$WORK/body-files-line.md"
+out="$(run_guard "$WORK/body-files-line.md" "$WORK/stub-default.yml")"
+assert_has "the guard stops on a workflow file named only on a Files line (#1106)" 'STOP: not labelling' "$out"
+assert_has "that stop lists the file" '.github/workflows/files-line.yml' "$out"
 
 out="$(run_guard "$WORK/body-clean.md" "$WORK/stub-default.yml")"
 assert_eq "a clean plan passes silently" "" "$out"
