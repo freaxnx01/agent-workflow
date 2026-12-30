@@ -116,12 +116,26 @@ one never changes its name, type or meaning.
 | `source` | string | `manual` \| `autopilot` \| `bridge` \| `unknown` — from the latest dispatch |
 | `enrichment_source` | string | `autopilot` \| `headless` \| `interactive` \| `unknown` |
 | `enrichment_mode` | string | `quick` \| `full` \| `unknown` |
+| `dispatch_to_pr_s` | number or null | seconds, first dispatch → earliest PR `created_at`; `null` when unknown |
+| `pr_to_merge_s` | number or null | seconds, that `created_at` → latest PR `merged_at`; `null` when unknown |
+| `failure` | string | `failed` \| `none` \| `unknown` — see "Change failure rate" below |
+| `failure_window` | string | `open` \| `closed` \| `unknown` — whether the 14-day follow-up window has elapsed |
+| `failed_by` | array of strings | bug issues (`owner/repo#n`) that marked this issue or one of its PRs as the cause, within the window |
 
 Every value set is **closed**. Anything unrecognised — a marker that is absent, a value
 outside the set, a `--from` dump taken before these fields existed — reads `unknown`.
 It is never guessed. The raw inputs the derivation runs on (`review_events`,
-`label_events_capped`, `dispatch_markers`, `enrichment`) are internal and may change
-shape.
+`label_events_capped`, `dispatch_markers`, `enrichment`, `prs`, `failure_refs`) are
+internal and may change shape.
+
+`null` means unknown for `dispatch_to_pr_s` and `pr_to_merge_s` — never 0 and never
+"instant". A `--from` dump taken before #1099, a PR missing a timestamp, or an issue
+that never shipped all read `null`.
+
+**Read lead time and failure rate live, not from an old dump.** A dump does not know
+about bugs filed after it was taken, so an aged one shows a closed window with too few
+failures. A dump taken with `--since` has lost the earlier dispatches, so reading it
+back with `--from` can shorten dispatch → PR.
 
 **Writer contract.** Any dispatcher that wants its dispatches attributed posts, as its
 own comment, immediately before it applies `ai-implement`:
@@ -153,6 +167,31 @@ the split time to fill in before drawing conclusions from it.
 | **D** | shipped only after more than three attempts, or cost $10+ |
 | **F** | never shipped |
 
+## Change failure rate
+
+A merged agent PR counts as **failed** when it needs a fix or revert within **14 days**
+of merge — merge stands in for deploy, since this pipeline has no separate deploy step.
+The failure is recorded on the issue, not reconstructed from history: reverts are
+almost absent, and a `fix` PR that mentions an agent PR is as often a review follow-up
+as a real regression. Instead, a bug issue carries a hidden marker naming what it was
+caused by:
+
+```markdown
+<!-- caused-by: owner/repo#N -->
+```
+
+`/new`, `/enrich` and `/enrich-phased` write it when the cause is established — never guessed. `N` may
+name either the causing PR or the issue it closed; a cause in another repo still
+resolves, but only when that repo is also in scope (pass `--all` to cover every repo a
+cause might live in, not just the one you're asking about).
+
+The rate is only meaningful over issues whose 14-day window has **closed** — a
+same-week dispatch hasn't had time to fail yet, so it is reported separately as
+"window open" rather than folded into the rate as a success. **The rate is a lower
+bound**: a failure nobody marked is not in it. The report prints the count of bug
+issues without a valid marker next to the rate for exactly that reason — never quote
+the rate without also giving its sample size and that unmarked count.
+
 ## Reading it back
 
 Lead with the headline rates and the spend per shipped issue. Then call out the
@@ -165,5 +204,10 @@ Say plainly when a row is thin: most history predates the `dispatched-by` and
 `enriched-by` markers and reads **unknown** in the source and enrichment-source
 tables. Lane works on history immediately — the review labels were always there — so
 that split is the one worth reading first.
+
+Name which of the two lead-time segments is slower — dispatch → PR or PR → merge —
+rather than reading both medians aloud; that's the number worth acting on. Never quote
+the change failure rate without its sample size and the unmarked-bug-issue count next
+to it: a rate with a thin sample or a high unmarked count is not yet a signal.
 
 If you run into blockers, find a solution and update this command for the future.

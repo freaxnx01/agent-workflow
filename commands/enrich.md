@@ -758,7 +758,15 @@ The implementing agent should be able to work from the issue body alone — no
 extra file reads to orient itself. Replace the issue body with:
 
 1. The original description with any previous enrichment stripped — `kept-body.md`
-   below (keep it — context for humans)
+   below (keep it — context for humans). When this is a bug issue and the
+   investigation traced the defect to a merged PR, append
+   `<!-- caused-by: owner/repo#N -->` on its own line to the end of `kept-body.md`, above where
+   `## Acceptance Criteria` goes, so a re-run keeps it instead of stripping it —
+   it is not one of the enrich-owned headings the strip cuts. Don't add a
+   second line for the same cause: if `kept-body.md` already carries this
+   issue's `caused-by` line, leave it as is. `/ai-stats` reads it for the
+   change failure rate (#1099). **Never guess the cause**: without evidence
+   leave the marker out, and don't ask for it.
 2. An `## Acceptance Criteria` section with the approved AC as a `- [ ]` checklist
 3. When `$QUICK` is `yes`, an `## Assumptions` section and a `## Consequences`
    section, before the implementation plan.

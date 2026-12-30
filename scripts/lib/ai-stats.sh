@@ -48,6 +48,16 @@
 # relabelled issue push the closer off the page and silently reintroduce the
 # undercount.
 #
+# Two more raw inputs feed lead time and the change failure rate (#1099):
+#
+#   prs           the same PRs as shipped_prs, carrying created_at/merged_at
+#   failure_refs  bug issues whose `<!-- caused-by: owner/repo#N -->` marker
+#                 names this record's own issue or one of its prs
+#
+# failure_refs is attached by a second pass (attach_program), after every
+# repo's bug issues (bugs_program) have been collected: a cause naming a PR in
+# a DIFFERENT repo still has to resolve, so it cannot be computed per-repo.
+#
 # Usage:
 #   ai-stats.sh                      # current repo (from git remote)
 #   ai-stats.sh --repo owner/name    # a named repo (repeatable)
@@ -69,6 +79,10 @@
 #                        runs, so its zeroes are noise, not signal. Excluded
 #                        repos are still listed at the foot of the report.
 #   --no-exclude         Keep every repo, including the defaults above.
+#
+# Env:
+#   AI_STATS_NOW  ISO time to use as "now" when deriving the change failure
+#                 rate's 14-day window. Test seam; defaults to the real time.
 #
 # Requires: gh (authenticated), jq.
 #
@@ -176,11 +190,12 @@ query(\$endCursor:String){
   repository(owner:"$1",name:"$2"){
     issues(first:25, after:\$endCursor){
       pageInfo{hasNextPage endCursor}
-      nodes{ number title state body
+      nodes{ number title state body createdAt
+        labels(first:20){nodes{name}}
         timelineItems(first:100, itemTypes:[LABELED_EVENT]){nodes{... on LabeledEvent{createdAt label{name}}}}
         unlabeledEvents: timelineItems(first:100, itemTypes:[UNLABELED_EVENT]){nodes{... on UnlabeledEvent{createdAt label{name}}}}
-        closedEvents: timelineItems(last:10, itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged}}}}}
-        closedByPullRequestsReferences(first:10, includeClosedPrs:true){nodes{number merged}}
+        closedEvents: timelineItems(last:10, itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{closer{__typename ... on PullRequest{number merged createdAt mergedAt repository{nameWithOwner}}}}}}
+        closedByPullRequestsReferences(first:10, includeClosedPrs:true){nodes{number merged createdAt mergedAt repository{nameWithOwner}}}
         comments(last:100){nodes{createdAt body}}
       }
     }
@@ -209,6 +224,19 @@ shape_program() {
                  + [ $i.closedByPullRequestsReferences.nodes[]
                      | select(.merged) | .number ]
                  | unique ),
+    # Same PRs as shipped_prs, carrying the timestamps lead time is derived
+    # from (#1099). A PR missing its own repo (an older page shape) falls back
+    # to the repo being scanned, never left blank.
+    prs: ( [ $i.closedEvents.nodes[]
+             | .closer
+             | select(. != null and .__typename == "PullRequest" and .merged)
+             | {repo: (.repository.nameWithOwner // $repo), number,
+                created_at: .createdAt, merged_at: .mergedAt} ]
+         + [ $i.closedByPullRequestsReferences.nodes[]
+             | select(.merged)
+             | {repo: (.repository.nameWithOwner // $repo), number,
+                created_at: .createdAt, merged_at: .mergedAt} ]
+         | unique_by([.repo, .number]) ),
     runs: [ $i.comments.nodes[]
             | select(.body | startswith("## ai-implement run"))
             | { at: .createdAt,
@@ -245,13 +273,74 @@ shape_program() {
 EOF
 }
 
+# One {repo, issue, at, causes} per bug issue in a repo's pages, dispatched or
+# not: a bug is counted toward the change failure rate whether or not it was
+# ever itself dispatched. A bug issue is a fix(...)!: title, the `bug` label,
+# or a non-empty causes list — whichever of the three fires first.
+bugs_program() {
+  cat <<'EOF'
+def causes: ("\n" + (. // "")) | gsub("\r"; "")
+  | (split("\n## (Acceptance Criteria|Assumptions|Consequences|Implementation Plan|Spec)[ \t]*\n"; null) | first)
+  | [ scan("\n[ \t]*<!--\\s*caused-by:\\s*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+)\\s*-->") | first | ascii_downcase ]
+  | unique;
+[.[].data.repository.issues.nodes] | flatten | .[] | . as $i
+| ($i.body | causes) as $c
+| select( ($i.title | test("^fix(\\([^)]*\\))?!?:"))
+          or ( (($i.labels.nodes // []) | any(.name == "bug")) )
+          or ( ($c | length) > 0 ) )
+| { repo: $repo, issue: $i.number, at: $i.createdAt, causes: $c }
+EOF
+}
+
+# Joins shaped records to the bug issues that name them: input {records, bugs}
+# -> the records array, each with a failure_refs: [{ref, at, merged_at}] built
+# from the bugs whose caused-by marker points at this record, either by naming
+# one of its PRs directly or by naming the record's own issue (in which case
+# the latest merge among its PRs stands in for "the PR it names").
+attach_program() {
+  cat <<'EOF'
+def norm($repo; $n): ($repo + "#" + ($n | tostring) | ascii_downcase);
+# Bugs indexed by the ref they name, so the join is not records x bugs.
+(reduce (.bugs[] | . as $b | .causes[] | {key: ., bug: $b}) as $e ({}; .[$e.key] += [$e.bug])) as $by_cause
+| .records
+| map(
+    . as $r
+    | ($r.prs // []) as $prs
+    | ([ $prs[].merged_at | select(. != null) ] | max) as $latest_merge
+    # A named PR comes before the issue itself: group_by is stable, so `first`
+    # keeps that PR's own merge time when a bug names both.
+    | ( [ $prs[] | {key: norm(.repo; .number), merged_at} ]
+      + [ {key: norm($r.repo; $r.issue), merged_at: $latest_merge} ] ) as $targets
+    | $r + { failure_refs: (
+        [ $targets[] as $t
+          | ($by_cause[$t.key] // [])[]
+          | select((.repo == $r.repo and .issue == $r.issue) | not)
+          | {ref: "\(.repo)#\(.issue)", at, merged_at: $t.merged_at} ]
+        | group_by(.ref) | map(first) )
+      }
+  )
+EOF
+}
+
+# Reads each repo's pages once and runs both shape_program and bugs_program
+# over them, so a repo that cannot be read is skipped for both (#1099).
 collect() {
-  local repo owner name
+  local repo owner name pages records_all='' bugs_all=''
   for repo in "${REPOS[@]}"; do
     owner="${repo%%/*}"; name="${repo#*/}"
-    gh api graphql --paginate -f query="$(issue_query "$owner" "$name")" 2>/dev/null \
-      | jq -rs --arg repo "$repo" "$(shape_program)" || true
-  done | jq -s '.'
+    pages="$(gh api graphql --paginate -f query="$(issue_query "$owner" "$name")" 2>/dev/null)" \
+      || printf 'ai-stats: could not read all of %s, its numbers are incomplete\n' "$repo" >&2
+    # Keep the pages that did arrive; drop an error page or a cut-off last one.
+    pages="$(jq -c 'select(.data.repository.issues.nodes != null)' <<< "$pages" 2>/dev/null)" || true
+    [[ -n "$pages" ]] || continue
+    records_all+="$(jq -rs --arg repo "$repo" "$(shape_program)" <<< "$pages" | jq -s '.')"$'\n'
+    bugs_all+="$(jq -rs --arg repo "$repo" "$(bugs_program)" <<< "$pages" | jq -s '.')"$'\n'
+  done
+  # Files, not --argjson: Linux caps one argument at 128 KiB, which two repos
+  # already exceed.
+  jq -n --slurpfile records <(printf '%s' "$records_all") \
+        --slurpfile bugs <(printf '%s' "$bugs_all") \
+        '{records: ($records | add // []), bugs: ($bugs | add // [])}'
 }
 
 # --- grading ----------------------------------------------------------------
@@ -266,7 +355,9 @@ grade_program() {
   cat <<'EOF'
 def cheap: 2;      # USD — an A must also have been cheap
 def costly: 10;    # USD — enough money to cap the grade at D
+def day14: 1209600; # seconds — the change failure rate's follow-up window
 def epoch: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+def notneg: if . < 0 then null else . end;
 
 # The review labels present at $until, replayed from the add/remove history.
 # Human-merge wins when both are set, as the pipeline itself decides it. The
@@ -321,6 +412,26 @@ map(
   | ($d | length) as $attempts
   | ([$r[].cost] | add // 0) as $cost
   | ((.shipped_prs | length) > 0) as $shipped
+  | (.dispatches | sort | first | epoch) as $first_dispatch
+  | (.prs // []) as $prs
+  | ( ($prs | length) > 0 and all($prs[]; .created_at != null and .merged_at != null) ) as $pr_ts_known
+  | (if $pr_ts_known then ($prs | map(.created_at | epoch) | min) else null end) as $earliest_created
+  | (if $pr_ts_known then ($prs | map(.merged_at   | epoch) | max) else null end) as $latest_merged
+  | (if $pr_ts_known then (($earliest_created - $first_dispatch) | notneg) else null end) as $dispatch_to_pr_s
+  | (if $pr_ts_known then (($latest_merged - $earliest_created)   | notneg) else null end) as $pr_to_merge_s
+  | (has("failure_refs")) as $has_refs
+  | (if $pr_ts_known then (if (($now | epoch) - $latest_merged) < day14 then "open" else "closed" end)
+     else "unknown" end) as $failure_window
+  | (if $pr_ts_known and $has_refs
+     then [ .failure_refs[]
+            | select(.merged_at != null)
+            | select((((.at | epoch) - (.merged_at | epoch)) as $diff | $diff >= 0 and $diff <= day14))
+            | .ref ]
+     else [] end) as $failed_by
+  | (if   ($pr_ts_known | not) then "unknown"
+     elif ($has_refs | not)    then "unknown"
+     elif ($failed_by | length) > 0 then "failed"
+     else "none" end) as $failure
   | $i + {
       dispatches: $d, runs: $r, attempts: $attempts,
       dispatch_events: $ev,
@@ -333,6 +444,11 @@ map(
       cost: ($cost * 100 | round / 100),
       shipped: $shipped,
       plan: ([$r[].plan // "unknown"] | (map(select(. != "unknown")) | first) // "unknown"),
+      dispatch_to_pr_s: $dispatch_to_pr_s,
+      pr_to_merge_s: $pr_to_merge_s,
+      failure: $failure,
+      failure_window: $failure_window,
+      failed_by: $failed_by,
       grade: (if   $shipped | not      then "F"
               elif $attempts > 3
                 or $cost >= costly     then "D"
@@ -361,8 +477,8 @@ EOF
 # --- rendering --------------------------------------------------------------
 
 render_report() {
-  local records="$1"
-  jq -r --arg since "$SINCE" --arg limit "$ROW_LIMIT" '
+  local records="$1" bugs_file="$2"
+  jq -r --arg since "$SINCE" --arg limit "$ROW_LIMIT" --slurpfile bugs_doc "$bugs_file" '
     def pct(n; d): if d == 0 then "n/a" else "\((n / d * 100) | round)%" end;
     def sum(f): [.[] | f] | add // 0;
     def money(v): (v * 100 | round) as $c
@@ -375,8 +491,34 @@ render_report() {
       | if ($g | length) == 0 then empty else
           "| \($k) | \($g | length) | \($g | map(select(.shipped)) | length) | \(pct(($g | map(select(.shipped)) | length); ($g | length))) | \((($g | map(.attempts) | add) / ($g | length) * 10 | round / 10)) | \(money($g | map(.cost) | add)) |"
         end;
+    # Nearest-rank percentile, and a human duration for the lead-time table (#1099).
+    def pctl($p): sort | if length == 0 then null else .[((length * $p) | ceil) - 1] end;
+    def dur: if . == null then "-"
+      elif . < 5400   then "\(. / 60 | round)m"
+      elif . < 172800 then "\(. / 360 | round / 10)h"
+      else "\(. / 8640 | round / 10)d" end;
+    def lead_row($recs; $label; f):
+      ($recs | map(f)) as $vals
+      | ($vals | map(select(. != null))) as $known
+      | "| \($label) | \($known | pctl(0.5) | dur) | \($known | pctl(0.9) | dur) | \($known | length) | \(($vals | length) - ($known | length)) |";
+    # One row per lane, over shipped issues whose failure state is known.
+    # "Shipped, window closed" and Failed only count closed windows, so a
+    # fresh dispatch cannot drag the rate down before it could possibly fail.
+    def cfr_rows($set; $keys):
+      $keys[] as $k
+      | ($set | map(select(.lane == $k))) as $g
+      | if ($g | length) == 0 then empty else
+          ($g | map(select(.failure != "unknown"))) as $known
+          | ($known | map(select(.failure_window == "closed"))) as $closed
+          | ($known | map(select(.failure_window == "open")))   as $openw
+          | ($closed | map(select(.failure == "failed")) | length) as $failed
+          | ($openw  | map(select(.failure == "failed")) | length) as $failed_open
+          | ($g | map(select(.failure == "unknown")) | length) as $unk
+          | "| \($k) | \($failed) | \($closed | length) | \(pct($failed; $closed | length)) | \($openw | length) (\($failed_open)) | \($unk) |"
+        end;
 
-    .kept as $all
+    $bugs_doc[0] as $bugs
+    | .kept as $all
     | .excluded as $excluded
     | $all
     | (map(.runs[]))                                  as $runs
@@ -387,6 +529,7 @@ render_report() {
     | (sum(.cost))                                    as $cost
     | (map(.dispatches[]) | sort)                     as $dates
     | (if ($limit == "all") then 10000 else ($limit | tonumber) end) as $rows
+    | (map(select(.shipped)))                         as $shipped_all
     |
       "# ai-implement stats"
     , ""
@@ -412,6 +555,27 @@ render_report() {
           F:"never shipped"} as $meaning
        | $g[] as $k
        | "| \($k) | \(map(select(.grade == $k)) | length) | \($meaning[$k]) |")
+    , ""
+    , "## Lead time"
+    , ""
+    , "| Segment | Median | p90 | Issues | Unknown |"
+    , "|---|---|---|---|---|"
+    , lead_row($shipped_all; "Dispatch → PR opened"; .dispatch_to_pr_s)
+    , lead_row($shipped_all; "PR opened → merged";   .pr_to_merge_s)
+    , ""
+    , "## Change failure rate"
+    , ""
+    , "| Lane | Failed | Shipped, window closed | Rate | Window open (failed so far) | Unknown |"
+    , "|---|---|---|---|---|---|"
+    , cfr_rows($shipped_all; ["ai-merge","human-merge","none","unknown"])
+    , ""
+    , (if $bugs == null then
+         "Unmarked bug issues: not recorded in this dump."
+       else
+         ($bugs | length) as $bug_total
+         | ($bugs | map(select(.causes | length == 0)) | length) as $bug_unmarked
+         | "Unmarked bug issues: \($bug_unmarked) of \($bug_total). The rate is a lower bound: a failure nobody marked is not in it."
+       end)
     , ""
     , "## By agent"
     , ""
@@ -497,27 +661,44 @@ main() {
   require_tools
 
   RECORDS="$(mktemp)"
-  trap 'rm -f "${RECORDS:-}" "${RECORDS:-}.graded"' EXIT
+  trap 'rm -f "${RECORDS:-}" "${RECORDS:-}.graded" "${RECORDS:-}.bugs" "${RECORDS:-}.bugs.kept"' EXIT
 
   if [[ -n "$FROM_FILE" ]]; then
     cp "$FROM_FILE" "$RECORDS"
+    printf 'null' > "$RECORDS.bugs"
   else
     resolve_repos
-    collect > "$RECORDS"
+    local collected
+    collected="$(collect)"
+    jq "$(attach_program)" <<< "$collected" > "$RECORDS"
+    jq '.bugs' <<< "$collected" > "$RECORDS.bugs"
   fi
 
-  local excludes_json named_json
+  local excludes_json named_json now
   excludes_json="$(printf '%s\n' "${EXCLUDES[@]+"${EXCLUDES[@]}"}" | jq -Rs 'split("\n") | map(select(. != ""))')"
   named_json="$(printf '%s\n' "${REPOS[@]+"${REPOS[@]}"}" | jq -Rs 'split("\n") | map(select(. != ""))')"
+  # Test seam: AI_STATS_NOW pins "now" for the change failure rate so a test
+  # does not drift as real time passes (#1099).
+  now="${AI_STATS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 
-  jq --arg since "$SINCE" "$(grade_program)" "$RECORDS" \
+  jq --arg since "$SINCE" --arg now "$now" "$(grade_program)" "$RECORDS" \
     | jq --argjson excludes "$excludes_json" --argjson named "$named_json" "$(partition_program)" \
     > "$RECORDS.graded"
+
+  # Bug issues get the same --since and repo-exclusion treatment as records,
+  # so the "Unmarked bug issues" count matches what the tables above cover.
+  if [[ "$(cat "$RECORDS.bugs")" == "null" ]]; then
+    printf 'null' > "$RECORDS.bugs.kept"
+  else
+    jq --arg since "$SINCE" 'if $since == "" then . else map(select(.at >= $since)) end' "$RECORDS.bugs" \
+      | jq --argjson excludes "$excludes_json" --argjson named "$named_json" "$(partition_program)" \
+      | jq '.kept' > "$RECORDS.bugs.kept"
+  fi
 
   if (( OUTPUT_JSON )); then
     jq '.kept' "$RECORDS.graded"
   else
-    render_report "$RECORDS.graded"
+    render_report "$RECORDS.graded" "$RECORDS.bugs.kept"
   fi
 }
 
