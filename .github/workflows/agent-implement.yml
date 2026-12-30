@@ -2089,13 +2089,13 @@ jobs:
       && needs.implement.outputs.ai-review-human-merge-enabled != 'true'
       && (inputs.dry-run || needs.implement_gate.outputs.plan-coverage == 'complete')
     runs-on: ${{ fromJSON(inputs.runner-labels) }}
-    # Review (~7 min, hard-capped at review-pr.sh's AGENT_TIMEOUT_SECONDS budget
-    # of 10 min shared across its attempt + retry, #490) + the self-fix step's
-    # own 30-minute cap + overhead (#474). The review step carries no
+    # Review (~7 min, hard-capped at 20 min by the AGENT_TIMEOUT_SECONDS its step
+    # sets, shared across attempt + retry, #490/#707) + 30 s kill grace + the
+    # self-fix step's own 30-minute cap + overhead (#474). The review step carries no
     # timeout-minutes of its own because that budget already bounds it, and a
     # job cancelled on wall clock skips the success()-conditioned "Mark issue
     # blocked" step below — the silent failure #384/#474 fixed.
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       # Mirrors the implement job: the mint step's `if:` tests this, because
       # the `secrets` context is not available in `if:`. Without it the
@@ -2321,6 +2321,8 @@ jobs:
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
           AGENT: claude
           AGENT_CMD: ${{ github.workspace }}/.claude-pipeline/scripts/lib/agent-cmd-claude.sh
+          # #707: 20 min; the job cap above accounts for it.
+          AGENT_TIMEOUT_SECONDS: 1200
           MODEL: ${{ inputs.review-model }}
           # Reported in the comment's ai-review marker (ADR-022, #593). This is
           # the first review, so ITERATION stays unset and the marker says 0.
@@ -2406,6 +2408,8 @@ jobs:
           MAX_ITERATIONS: ${{ inputs.self-fix-max-iterations }}
           AGENT: claude
           AGENT_CMD: ${{ github.workspace }}/.claude-pipeline/scripts/lib/agent-cmd-claude.sh
+          # #707: 20 min per re-review, inherited by review-pr.sh.
+          AGENT_TIMEOUT_SECONDS: 1200
           MODEL: ${{ inputs.review-model }}
           FIX_AGENT: ${{ needs.implement.outputs.agent }}
           FIX_MODEL: ${{ needs.implement.outputs.model }}
@@ -2604,7 +2608,7 @@ jobs:
         # backstop. The job's 65 min covers that plus the steps around it. The
         # App token is minted at job start and lives 60 min, so the envelope
         # must read checks before then: 50 min leaves ~8 min of margin. This
-        # job starts only after ai_review_ai_merge (its own 45 min) has ended,
+        # job starts only after ai_review_ai_merge (its own 55 min) has ended,
         # so that cap does not enclose this one.
         #
         # Runner contention: only a GitHub-hosted gate runner waits the full
@@ -2732,13 +2736,13 @@ jobs:
       && needs.implement_gate.outputs.outcome == 'success'
       && needs.implement.outputs.ai-review-human-merge-enabled == 'true'
     runs-on: ${{ fromJSON(inputs.runner-labels) }}
-    # Review (~7 min, hard-capped at review-pr.sh's AGENT_TIMEOUT_SECONDS budget
-    # of 10 min shared across its attempt + retry, #490) + the self-fix step's
-    # own 30-minute cap + overhead (#474). The review step carries no
+    # Review (~7 min, hard-capped at 20 min by the AGENT_TIMEOUT_SECONDS its step
+    # sets, shared across attempt + retry, #490/#707) + 30 s kill grace + the
+    # self-fix step's own 30-minute cap + overhead (#474). The review step carries no
     # timeout-minutes of its own because that budget already bounds it, and a
     # job cancelled on wall clock skips the success()-conditioned "Mark issue
     # blocked" step below — the silent failure #384/#474 fixed.
-    timeout-minutes: 45
+    timeout-minutes: 55
     env:
       # Mirrors the implement job: the mint step's `if:` tests this, because
       # the `secrets` context is not available in `if:`. Without it the
@@ -2908,6 +2912,8 @@ jobs:
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
           AGENT: claude
           AGENT_CMD: ${{ github.workspace }}/.claude-pipeline/scripts/lib/agent-cmd-claude.sh
+          # #707: 20 min; the job cap above accounts for it.
+          AGENT_TIMEOUT_SECONDS: 1200
           MODEL: ${{ inputs.review-model }}
           # Reported in the comment's ai-review marker (ADR-022, #593). This is
           # the first review, so ITERATION stays unset and the marker says 0.
@@ -2986,6 +2992,8 @@ jobs:
           MAX_ITERATIONS: ${{ inputs.self-fix-max-iterations }}
           AGENT: claude
           AGENT_CMD: ${{ github.workspace }}/.claude-pipeline/scripts/lib/agent-cmd-claude.sh
+          # #707: 20 min per re-review, inherited by review-pr.sh.
+          AGENT_TIMEOUT_SECONDS: 1200
           MODEL: ${{ inputs.review-model }}
           FIX_AGENT: ${{ needs.implement.outputs.agent }}
           FIX_MODEL: ${{ needs.implement.outputs.model }}

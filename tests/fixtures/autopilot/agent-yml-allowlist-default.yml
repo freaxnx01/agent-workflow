@@ -1,0 +1,14 @@
+name: Agent
+on:
+  issues:
+    types: [labeled]
+jobs:
+  agent:
+    uses: freaxnx01/agent-workflow/.github/workflows/agent.yml@v3
+    with:
+      ai-review-ai-merge: true
+      pipeline-author-allowlist: 'github-actions[bot]'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}
+      PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}

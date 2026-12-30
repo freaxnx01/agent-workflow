@@ -152,8 +152,8 @@ jobs:
   review:
     name: AI review — PR #${{ inputs.pr-number }}
     runs-on: ${{ fromJSON(inputs.runner-labels) }}
-    # review-pr.sh caps its agent at 10 minutes (#490); the rest is setup.
-    timeout-minutes: 20
+    # review-pr.sh's agent budget is 20 minutes here (#490, #707); the rest is setup.
+    timeout-minutes: 30
     env:
       # The mint step's `if:` tests this, because the `secrets` context is not
       # available in `if:` (#430).
@@ -397,6 +397,8 @@ jobs:
           HEAD_SHA: ${{ steps.find_pr.outputs.head-sha }}
           AGENT: claude
           AGENT_CMD: ${{ github.workspace }}/.claude-pipeline/scripts/lib/agent-cmd-claude.sh
+          # #707: 20 min; the job cap above accounts for it.
+          AGENT_TIMEOUT_SECONDS: 1200
           MODEL: ${{ inputs.review-model }}
           # #824: same selection as agent-implement.yml; no label → the default.
           CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.billing.outputs.billing == 'team' && secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM || steps.billing.outputs.billing == 'personal' && secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL || secrets.CLAUDE_CODE_OAUTH_TOKEN }}

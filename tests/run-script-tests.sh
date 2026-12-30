@@ -2161,8 +2161,17 @@ assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -c 'timeout-minutes: 30
   "both self-fix steps have timeout-minutes: 30 (#474)"
 assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -c 'continue-on-error: true')" "2" \
   "both self-fix steps are continue-on-error (#474)"
-assert_equals "$(grep -cE '^    timeout-minutes: 45$' "$WF")" "2" \
-  "both review jobs are capped at 45 minutes (#474)"
+assert_equals "$(grep -cE '^    timeout-minutes: 55$' "$WF")" "2" \
+  "both review jobs are capped at 55 minutes (#474, #707)"
+# #707: every review — first review and self-fix re-review — gets 20 minutes.
+review_blocks="$(awk '/- name: Run agent review$/{on=1} on&&/^      - name: /&&!/Run agent review$/{on=0} on' "$WF")"
+assert_equals "$(printf '%s\n' "$review_blocks" | grep -cE '^          AGENT_TIMEOUT_SECONDS: 1200$')" "2" \
+  "both review steps set a 1200s agent budget (#707)"
+assert_equals "$(printf '%s\n' "$self_fix_blocks" | grep -cE '^          AGENT_TIMEOUT_SECONDS: 1200$')" "2" \
+  "both self-fix steps pass the 1200s budget to their re-review (#707)"
+# shellcheck disable=SC2016  # literal shell source, not an expansion
+assert_contains "$(cat "$ROOT/scripts/review-pr.sh")" 'AGENT_TIMEOUT_SECONDS="${AGENT_TIMEOUT_SECONDS:-600}"' \
+  "review-pr.sh default stays 600s, so the Azure DevOps path is unchanged (#707)"
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
 assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "2" \
   "both gates' blocked steps receive the self-fix outcome (#474, #535)"
@@ -6179,6 +6188,12 @@ review_wf="$(cat "$REVIEW_CALLEE")"
 assert_contains "$review_wf" 'cancel-in-progress: false' \
   "a second dispatch queues behind the first instead of racing the pre-check"
 assert_not_contains "$review_wf" 'self-fix-loop.sh' "the review-only run never self-fixes (A2)"
+# #707: the standalone review gets the same 20-minute budget, and its job cap holds it.
+review_job_cap="$(awk '/^  review:/{on=1} on&&/^    timeout-minutes:/{print $2; exit}' "$REVIEW_CALLEE")"
+assert_equals "$review_job_cap" "30" "agent-review.yml review job cap holds a 20-min review (#707)"
+callee_review_block="$(awk '/- name: Run agent review$/{on=1} on&&/^      - name: /&&!/Run agent review$/{on=0} on' "$REVIEW_CALLEE")"
+assert_equals "$(printf '%s\n' "$callee_review_block" | grep -cE '^          AGENT_TIMEOUT_SECONDS: 1200$')" "1" \
+  "agent-review.yml review step sets a 1200s agent budget (#707)"
 
 # Every opencode ensure-toolchain step must honour dry-run. The Layer-2
 # scenarios put tests/mocks/ on PATH; install-opencode.sh calls curl, hits the
