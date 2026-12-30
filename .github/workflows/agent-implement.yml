@@ -2102,7 +2102,8 @@ jobs:
     # self-fix step's own 30-minute cap + overhead (#474). The review step carries no
     # timeout-minutes of its own because that budget already bounds it, and a
     # job cancelled on wall clock skips the success()-conditioned "Mark issue
-    # blocked" step below — the silent failure #384/#474 fixed.
+    # blocked" step below — the silent failure #384/#474 fixed. A job that still
+    # ends failure/cancelled reaches its gate, which labels it (#375).
     timeout-minutes: 55
     env:
       # Mirrors the implement job: the mint step's `if:` tests this, because
@@ -2447,7 +2448,10 @@ jobs:
     # #535 / ADR-020: the AI-merge decision, on its own runner, never an agent.
     name: Gate AI merge — PR for issue #${{ inputs.issue-number }}
     needs: [implement, implement_gate, ai_review_ai_merge]
-    if: ${{ !cancelled() && needs.ai_review_ai_merge.result == 'success' }}
+    # #375: a review job that ended failure/cancelled (job cap, lost runner)
+    # must still reach the gate so the issue gets labelled; skipped stays out.
+    # !cancelled() only (#571 N2): a superseded run must not label.
+    if: ${{ !cancelled() && needs.ai_review_ai_merge.result != 'skipped' }}
     runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
     # 50-min required-checks wait + ~15 min for the other steps; see
     # "Wait for required checks" below for how the numbers fit together.
@@ -2565,11 +2569,14 @@ jobs:
 
       - name: Resolve gated verdict
         # Without self-fix no bash agent ran, so the first verdict is trusted.
+        # #375: an unfinished review job never yields a usable verdict.
         id: verdict
         env:
           VERDICT: ${{ needs.ai_review_ai_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_ai_merge.outputs.first-verdict || needs.ai_review_ai_merge.outputs.verdict }}
           ITERATIONS: ${{ needs.ai_review_ai_merge.outputs.self-fix-iterations-used }}
+          REVIEW_JOB_RESULT: ${{ needs.ai_review_ai_merge.result }}
         run: |
+          [[ "$REVIEW_JOB_RESULT" == 'success' ]] || VERDICT=incomplete
           printf 'value=%s\n' "$VERDICT" >> "$GITHUB_OUTPUT"
           printf 'iterations-used=%s\n' "${ITERATIONS:-0}" >> "$GITHUB_OUTPUT"
       - name: Check verdict binding
@@ -2713,6 +2720,8 @@ jobs:
           VERDICT: ${{ steps.verdict.outputs.value }}
           REVIEW_REASON: ${{ needs.ai_review_ai_merge.outputs.reason }}
           SELF_FIX_OUTCOME: ${{ needs.ai_review_ai_merge.outputs.self-fix-outcome }}
+          REVIEW_JOB_RESULT: ${{ needs.ai_review_ai_merge.result }}
+          REVIEW_FIRST_VERDICT: ${{ needs.ai_review_ai_merge.outputs.first-verdict }}
           BINDING_REASON: ${{ steps.binding.outputs.reason }}
           PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage }}
           ENVELOPE: ${{ steps.envelope.outputs.envelope }}
@@ -2761,7 +2770,8 @@ jobs:
     # self-fix step's own 30-minute cap + overhead (#474). The review step carries no
     # timeout-minutes of its own because that budget already bounds it, and a
     # job cancelled on wall clock skips the success()-conditioned "Mark issue
-    # blocked" step below — the silent failure #384/#474 fixed.
+    # blocked" step below — the silent failure #384/#474 fixed. A job that still
+    # ends failure/cancelled reaches its gate, which labels it (#375).
     timeout-minutes: 55
     env:
       # Mirrors the implement job: the mint step's `if:` tests this, because
@@ -3041,7 +3051,10 @@ jobs:
     # never an agent. Promotes the draft to ready only; it never merges.
     name: Gate human merge — PR for issue #${{ inputs.issue-number }}
     needs: [implement, implement_gate, ai_review_human_merge]
-    if: ${{ !cancelled() && needs.ai_review_human_merge.result == 'success' }}
+    # #375: a review job that ended failure/cancelled (job cap, lost runner)
+    # must still reach the gate so the issue gets labelled; skipped stays out.
+    # !cancelled() only (#571 N2): a superseded run must not label.
+    if: ${{ !cancelled() && needs.ai_review_human_merge.result != 'skipped' }}
     runs-on: ${{ fromJSON(inputs.gate-runner-labels != '' && inputs.gate-runner-labels || inputs.runner-labels) }}
     timeout-minutes: 15
     env:
@@ -3141,11 +3154,14 @@ jobs:
 
       - name: Resolve gated verdict
         # Without self-fix no bash agent ran, so the first verdict is trusted.
+        # #375: an unfinished review job never yields a usable verdict.
         id: verdict
         env:
           VERDICT: ${{ needs.ai_review_human_merge.outputs.self-fix-outcome == 'skipped' && needs.ai_review_human_merge.outputs.first-verdict || needs.ai_review_human_merge.outputs.verdict }}
           ITERATIONS: ${{ needs.ai_review_human_merge.outputs.self-fix-iterations-used }}
+          REVIEW_JOB_RESULT: ${{ needs.ai_review_human_merge.result }}
         run: |
+          [[ "$REVIEW_JOB_RESULT" == 'success' ]] || VERDICT=incomplete
           printf 'value=%s\n' "$VERDICT" >> "$GITHUB_OUTPUT"
           printf 'iterations-used=%s\n' "${ITERATIONS:-0}" >> "$GITHUB_OUTPUT"
       - name: Check verdict binding
@@ -3217,6 +3233,8 @@ jobs:
           VERDICT: ${{ steps.verdict.outputs.value }}
           REVIEW_REASON: ${{ needs.ai_review_human_merge.outputs.reason }}
           SELF_FIX_OUTCOME: ${{ needs.ai_review_human_merge.outputs.self-fix-outcome }}
+          REVIEW_JOB_RESULT: ${{ needs.ai_review_human_merge.result }}
+          REVIEW_FIRST_VERDICT: ${{ needs.ai_review_human_merge.outputs.first-verdict }}
           BINDING_REASON: ${{ steps.binding.outputs.reason }}
           SELF_FIX_ITERATIONS: ${{ steps.verdict.outputs.iterations-used }}
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}

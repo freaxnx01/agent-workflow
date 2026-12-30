@@ -2171,6 +2171,49 @@ VERDICT=request_changes SELF_FIX_OUTCOME=success \
 calls="$(cat "$LOG")"; rm -f "$LOG"
 assert_not_contains "$calls" 'did not finish' "self-fix success → no did-not-finish note (#474)"
 
+# #375: a review job that ended failure/cancelled still reaches its gate; the
+# block reason must name the job result and the first verdict, and the label
+# stays ai:review-blocked (VERDICT=incomplete is not review_failed).
+LOG="$(mktemp)"
+PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
+REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=100 FOUND=true \
+VERDICT=incomplete REVIEW_JOB_RESULT=cancelled REVIEW_FIRST_VERDICT=request_changes \
+MODE=human-merge \
+  bash "$POST_BLOCK" >/dev/null
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_contains "$calls" 'Review held: the review job did not finish (job result: cancelled; first review verdict: request_changes)' \
+  "cancelled review job → reason names job result and first verdict (#375)"
+assert_contains "$calls" 'issue edit 42 --repo o/r --add-label ai:review-blocked' \
+  "cancelled review job → labels ai:review-blocked (#375)"
+
+# Job died before find_pr: no PR, no verdict → issue comment, job reason wins.
+LOG="$(mktemp)"
+PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
+REPO=o/r ISSUE_NUMBER=42 FOUND='' VERDICT=incomplete REVIEW_JOB_RESULT=failure \
+  bash "$POST_BLOCK" >/dev/null
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_contains "$calls" 'issue comment 42 --repo o/r --body Auto-review held: the review job did not finish (job result: failure; first review verdict: <none>)' \
+  "failed review job before find_pr → issue comment names it (#375)"
+
+# A successful review job keeps today's reasons.
+LOG="$(mktemp)"
+PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
+REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=100 FOUND=true \
+VERDICT=request_changes REVIEW_JOB_RESULT=success \
+  bash "$POST_BLOCK" >/dev/null
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_not_contains "$calls" 'review job did not finish' "successful review job → no job-result reason (#375)"
+assert_contains "$calls" 'agent review verdict: request_changes (gate 4)' \
+  "successful review job → unchanged verdict reason (#375)"
+
+# The self-mod guard still wins over an unfinished job.
+LOG="$(mktemp)"
+PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
+REPO=o/r ISSUE_NUMBER=42 SELF_MOD_BLOCKED=true REVIEW_JOB_RESULT=cancelled \
+  bash "$POST_BLOCK" >/dev/null
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_contains "$calls" 'self-modification guard' "self-mod guard precedes the job-result reason (#375)"
+
 # #482: the AI-merge job reads required checks with the App token when one is
 # minted — github.token has no `checks` permission there, and adding it would
 # exceed every consumer stub's permission ceiling.
@@ -2228,6 +2271,54 @@ assert_contains "$(cat "$ROOT/scripts/review-pr.sh")" 'AGENT_TIMEOUT_SECONDS="${
 # shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
 assert_equals "$(grep -c 'SELF_FIX_OUTCOME: ${{ needs.ai_review_' "$WF")" "2" \
   "both gates' blocked steps receive the self-fix outcome (#474, #535)"
+
+# #375: a review job that ended failure/cancelled must still reach its gate —
+# but a superseded run must not (#571 N2), so !cancelled() stays and always()
+# is never used. The gate then forces a non-approve verdict and labels.
+for gate in ai_review_ai_merge_gate ai_review_human_merge_gate; do
+  review="${gate%_gate}"
+  gate_if="$(awk -v j="  $gate:" '$0==j{on=1;next} on&&/^    if:/{print;exit}' "$WF")"
+  assert_contains "$gate_if" "!cancelled()" "$gate keeps !cancelled() (#375, #571 N2)"
+  assert_contains "$gate_if" "needs.$review.result != 'skipped'" "$gate runs unless the review job was skipped (#375)"
+  assert_not_contains "$gate_if" "needs.$review.result == 'success'" "$gate does not require a successful review job (#375)"
+  assert_not_contains "$gate_if" "always()" "$gate never uses always() (#571 N2)"
+done
+verdict_blocks="$(awk '/^      - name: Resolve gated verdict$/{on=1;print;next} on&&/^      - name: /{on=0} on' "$WF")"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_equals "$(printf '%s\n' "$verdict_blocks" | grep -c 'REVIEW_JOB_RESULT: ${{ needs.ai_review_.*\.result }}')" "2" \
+  "both gates' verdict steps read the review job result (#375)"
+assert_equals "$(printf '%s\n' "$verdict_blocks" | grep -c 'incomplete')" "2" \
+  "both gates' verdict steps force 'incomplete' on an unfinished review job (#375)"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_equals "$(grep -c 'REVIEW_JOB_RESULT: ${{ needs.ai_review_' "$WF")" "4" \
+  "verdict + blocked steps in both gates receive the review job result (#375)"
+# shellcheck disable=SC2016  # literal GitHub Actions expression, not shell
+assert_equals "$(grep -c 'REVIEW_FIRST_VERDICT: ${{ needs.ai_review_' "$WF")" "2" \
+  "both gates' blocked steps receive the first verdict (#375)"
+
+# Run each gate's own verdict step: only a finished review job may approve.
+gated_verdict() {
+  # args: <gate job> <review job result> <verdict>; prints value= / iterations-used=
+  local out; out="$(mktemp)"
+  python3 - "$WF" "$1" <<'PYGATE' > "$out.sh"
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"]
+print(next(s["run"] for s in steps if s["name"] == "Resolve gated verdict"))
+PYGATE
+  GITHUB_OUTPUT="$out" REVIEW_JOB_RESULT="$2" VERDICT="$3" ITERATIONS='' bash -e "$out.sh"
+  paste -sd' ' "$out"
+  rm -f "$out" "$out.sh"
+}
+for gate in ai_review_ai_merge_gate ai_review_human_merge_gate; do
+  for result in cancelled failure; do
+    assert_equals "$(gated_verdict "$gate" "$result" approve)" 'value=incomplete iterations-used=0' \
+      "$gate: approve from a $result review job → incomplete, never promoted (#375)"
+  done
+  for verdict in approve request_changes review_failed; do
+    assert_equals "$(gated_verdict "$gate" success "$verdict")" "value=$verdict iterations-used=0" \
+      "$gate: $verdict from a finished review job passes through (#375)"
+  done
+done
 
 # #593: the first review builds its ai-review marker from SELF_FIX_MAX, so both
 # real review steps must receive the cap — but only when self-fix is on, since
@@ -6540,7 +6631,10 @@ assert_equals "$(printf '%s' "$wf430_exec" | grep -cE 'GH_TOKEN: ..\{ steps\.(ap
 
 section "agent-implement.yml — the AI-merge decision runs in its own gate (#535)"
 aigate="$(awk '/^  ai_review_ai_merge_gate:$/{f=1;next} f && /^  [a-z_]+:$/{exit} f' "$ROOT/.github/workflows/agent-implement.yml")"
-assert_contains "$aigate" "needs.ai_review_ai_merge.result == 'success'" "the gate runs after a completed review job"
+# #375: it also runs after a review job that did not finish, to label the issue;
+# the gated verdict then refuses (see the #375 cases above).
+assert_contains "$aigate" "if: \${{ !cancelled() && needs.ai_review_ai_merge.result != 'skipped' }}" \
+  "the gate runs after every review job that started, never on a superseded run (#375)"
 # shellcheck disable=SC2016  # literal shell text searched for in the workflow
 assert_contains "$aigate" '--match-head-commit "$HEAD_SHA"' "the merge is pinned to the gate's head"
 assert_contains "$aigate" 'check-verdict-binding.sh' "the verdict is bound to the PR head"

@@ -216,7 +216,9 @@ Four states, deliberately distinct:
 
 - **`pipeline-paused`** — the repo's pipeline is stopped. Nothing ran.
 - **`parked`** — *this issue* hit the attempt cap. Other issues are unaffected.
-- **`ai:review-blocked`** — the reviewer ran and refused to promote the PR.
+- **`ai:review-blocked`** — the reviewer ran and refused to promote the PR, or the
+  review job did not finish; the comment says which. An unmet runner toolchain ends
+  the review job too, so that issue carries `ai:runner-blocked` as well.
 - **`ai:runner-blocked`** — the reviewer never started; runner toolchain unmet.
 
 A stale alarm pauses the repo until it is closed. Every pause notice names the

@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **review:** a review that promotes the PR now clears a stale `ai:review-blocked` or
   `ai:review-failed` label from its issue, in both merge lanes and in the review-only
   re-run (#846).
+- **pipeline:** a review job that ends failed or cancelled (job cap, lost runner) now
+  still reaches its gate, which leaves the PR draft and labels the issue
+  `ai:review-blocked` instead of leaving no signal (#375).
 - **pipeline:** a run that did not continue the issue's open PR no longer reports,
   reviews or merges that old PR. Its own branch gets a PR, or the run fails (#1102).
 - **setup:** `link-commands.sh --link` no longer changes the mode of the checkout's own
