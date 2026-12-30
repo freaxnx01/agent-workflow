@@ -528,6 +528,19 @@ else
 fi
 assert_eq "gh_runs_outside_the_checkout: PR recovered" "true" "$(field "$out" recovered)"
 
+section "the PR baseline survives the scrubbed environment (#1102)"
+fresh_case baseline
+mkdir -p "$T/basebin"
+# shellcheck disable=SC2016  # expands in the stub, not here
+printf '#!/bin/sh\n[ "$1 $2" = "pr list" ] && cat "%s"\nexit 0\n' "$T/old-prs.json" > "$T/basebin/gh"
+printf '#!/bin/sh\nexit 0\n' > "$T/basebin/sleep"
+chmod +x "$T/basebin/gh" "$T/basebin/sleep"
+printf '%s\n' '[{"number":17,"isDraft":true,"headRefOid":"x","author":{"login":"github-actions[bot]"},"body":"Closes #42"}]' > "$T/old-prs.json"
+out="$(run_verify PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$T/basebin:$PATH")"
+assert_eq "control: without a baseline the old PR is found" "17" "$(field "$out" pr-number)"
+out="$(run_verify PIPELINE_HARDENED=true PIPELINE_TRUSTED_PATH="$T/basebin:$PATH" PR_NUMBER_ABOVE=20)"
+assert_eq "with a baseline it is not" "false" "$(field "$out" found)"
+
 section "hardened salvage: no ancestor of a planted program holds the token"
 # The production shape: the step process execs /bin/bash -p on the script,
 # which re-execs itself under env -i. fsmonitor and a clean filter run in the

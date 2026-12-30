@@ -18,7 +18,10 @@
 # DEFAULT_BRANCH, IS_ERROR (default false), GH_TOKEN/ambient, GIT_PUSH_TOKEN
 # (#1026: the App token minted after the agent, for the remote-branch probe and
 # the salvage push. Empty: both run in the checkout with the header checkout
-# persisted, as before #1026), PIPELINE_SERVER_URL (the trusted remote).
+# persisted, as before #1026), PIPELINE_SERVER_URL (the trusted remote),
+# PR_NUMBER_ABOVE (#1102: prepare-agent-branch.sh's pr-baseline output —
+# passed through to find-pipeline-pr.sh's step 2 lookup so a run on a fresh
+# branch does not report a PR that predates it; empty means any PR counts).
 #
 # #1026 hardening: the agent wrote this checkout's .git/config and attributes,
 # so no git command that runs in it ever has a token in its environment. Both
@@ -61,7 +64,7 @@ if [[ "${1:-}" == --env-scrubbed ]]; then
   post_agent_read_secrets GH_TOKEN,GIT_PUSH_TOKEN
 else
   post_agent_scrub_env "${BASH_SOURCE[0]}" GH_TOKEN,GIT_PUSH_TOKEN ISSUE_NUMBER REPO \
-    DEFAULT_BRANCH IS_ERROR AUTHOR_ALLOWLIST SALVAGE_APPLY
+    DEFAULT_BRANCH IS_ERROR AUTHOR_ALLOWLIST SALVAGE_APPLY PR_NUMBER_ABOVE
 fi
 
 if [[ -z "${ISSUE_NUMBER:-}" ]]; then
@@ -131,7 +134,8 @@ fi
 
 # 2. Does a pipeline PR already exist?
 pr_out="$(post_agent_gh "$gh_token" env ISSUE_NUMBER="$ISSUE_NUMBER" REPO="$REPO" \
-  PIPELINE_PRS_JSON="${PIPELINE_PRS_JSON:-}" bash "$HERE/find-pipeline-pr.sh" 2>/dev/null || printf 'found=false')"
+  PIPELINE_PRS_JSON="${PIPELINE_PRS_JSON:-}" PR_NUMBER_ABOVE="${PR_NUMBER_ABOVE:-}" \
+  bash "$HERE/find-pipeline-pr.sh" 2>/dev/null || printf 'found=false')"
 if [[ "$pr_out" == *"found=true"* ]]; then
   # find-pipeline-pr.sh already knows the number; it reports all four fields on
   # a single space-separated line, so match `pr-number=` anywhere on it.

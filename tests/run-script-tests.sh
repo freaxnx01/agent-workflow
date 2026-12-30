@@ -5028,6 +5028,26 @@ assert_not_contains "$(cat "$fresh_git_log" 2>/dev/null)" 'GIT_CONFIG_COUNT=3' \
   "verify_pr without a fresh token adds no override (#1026)"
 rm -rf "$fresh_git_dir"
 
+# #1102: the run refused old PR 17 and worked on a fresh branch.
+vr_old='[{"number":17,"isDraft":true,"headRefOid":"x","author":{"login":"github-actions[bot]"},"body":"Closes #42"}]'
+vr_fresh() { verify_run env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=main PR_NUMBER_ABOVE=20 \
+  BRANCH=ai/issue-42-7 BRANCH_REMOTE_EXISTS=true BRANCH_AHEAD=true WORKTREE_DIRTY=false \
+  GH_RETRY_SLEEP_CMD=: GH_RETRY_NO_JITTER=1 PIPELINE_PRS_JSON="$vr_old" "$@"; }
+out="$(vr_fresh)"
+assert_contains "$out" 'recovered=true'        "old PR + pushed branch → a PR is opened (#1102)"
+assert_contains "$out" '--head ai/issue-42-7'  "the new PR is for this run's branch (#1102)"
+assert_not_contains "$out" 'pr-number=17'      "the old PR is not reported (#1102)"
+ctr_1102="$(mktemp)"
+out="$(vr_fresh GH_MOCK_PR_CREATE_FAIL_TIMES=9 GH_MOCK_PR_CREATE_CTR="$ctr_1102" \
+        GH_MOCK_PR_CREATE_STDERR='not permitted to create or approve pull requests')"
+rm -f "$ctr_1102"
+assert_contains "$out" 'pr-present=false'      "old PR + failed create → no PR reported (#1102)"
+out="$(vr_fresh BRANCH_AHEAD=false)"
+assert_contains "$out" 'pr-present=false'      "old PR + no new work → no PR reported (#1102)"
+out="$(vr_fresh PIPELINE_PRS_JSON="$(jq -c '. + [.[0] | .number = 21]' <<<"$vr_old")")"
+assert_contains "$out" 'pr-number=21'          "the agent's own new PR is reported (#1102)"
+assert_not_contains "$out" 'pr create'         "  → and no second one is opened (#1102)"
+
 # Missing required env → exit 2.
 ec="$(run_capture_ec env REPO=o/r IS_ERROR=false bash "$VERIFY")"
 assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
