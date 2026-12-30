@@ -2459,6 +2459,61 @@ ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
 assert_equals "$ec" "1" "fix agent crash → exit 1"
 rm -rf "$REPO_DIR"
 
+# #1109: a fix agent that passes FIX_AGENT_DEADLINE is stopped, and its
+# unfinished work is neither committed nor pushed.
+REPO_DIR="$(make_self_fix_repo)"
+before_sha="$(git -C "$REPO_DIR" rev-parse HEAD)"
+ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
+        REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
+        FIX_AGENT_DEADLINE="$(( $(date +%s) + 2 ))" \
+        FIX_AGENT_CMD="$MOCKS/self-fix-agent-slow" \
+        bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_equals "$ec" "124" "fix agent past its deadline → exit 124 (#1109)"
+assert_equals "$(git -C "$REPO_DIR" rev-parse HEAD)" "$before_sha" \
+  "timed-out fix → no commit from the partial work (#1109)"
+rm -rf "$REPO_DIR"
+
+# A deadline that has already passed: the agent is not started at all.
+REPO_DIR="$(make_self_fix_repo)"
+ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
+        REPO=o/r HEAD_REF=fix-branch ITERATION=1 FIX_AGENT_DEADLINE=1 \
+        FIX_AGENT_CMD="$MOCKS/self-fix-agent" \
+        bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_equals "$ec" "124" "deadline already passed → exit 124 (#1109)"
+assert_equals "$(cat "$REPO_DIR/file.txt")" "hello" "deadline already passed → agent never ran (#1109)"
+rm -rf "$REPO_DIR"
+
+# In time: commit, push and the SHA report run as without a deadline.
+REPO_DIR="$(make_self_fix_repo)"
+BARE_REMOTE="$(mktemp -d)"
+git init --bare -q -b main "$BARE_REMOTE"
+git -C "$REPO_DIR" remote add origin "$BARE_REMOTE"
+git -C "$REPO_DIR" push --quiet origin main
+SHA_FILE="$(mktemp)"
+out="$(WORK_DIR="$REPO_DIR" SKIP_CLONE=1 \
+       REPO=o/r HEAD_REF=main ITERATION=1 FIX_AGENT_DEADLINE="$(( $(date +%s) + 60 ))" \
+       FIX_AGENT_CMD="$MOCKS/self-fix-agent" SELF_FIX_SHA_FILE="$SHA_FILE" \
+       bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_contains "$out" 'fixed=true' "fix within its deadline → fixed=true (#1109)"
+assert_equals "$(cat "$SHA_FILE")" "$(git -C "$BARE_REMOTE" rev-parse main)" \
+  "fix within its deadline → pushed SHA reported (#1109)"
+rm -f "$SHA_FILE"; rm -rf "$REPO_DIR" "$BARE_REMOTE"
+
+# A crash is still a crash, and a malformed deadline is a usage error.
+REPO_DIR="$(make_self_fix_repo)"
+ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
+        REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
+        FIX_AGENT_DEADLINE="$(( $(date +%s) + 60 ))" \
+        FIX_AGENT_CMD="$MOCKS/self-fix-agent-fail" \
+        bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_equals "$ec" "1" "fix agent crash within its deadline → still exit 1 (#1109)"
+ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
+        REPO=o/r HEAD_REF=fix-branch ITERATION=1 FIX_AGENT_DEADLINE=soon \
+        FIX_AGENT_CMD="$MOCKS/self-fix-agent" \
+        bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+assert_equals "$ec" "2" "non-numeric FIX_AGENT_DEADLINE → exit 2 (#1109)"
+rm -rf "$REPO_DIR"
+
 # Error paths
 ec="$(run_capture_ec bash "$SELF_FIX_PR")"
 assert_equals "$ec" "2" "missing pr-number/concerns args → exit 2"
