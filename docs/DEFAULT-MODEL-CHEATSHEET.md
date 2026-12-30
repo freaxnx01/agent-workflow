@@ -36,7 +36,7 @@ it is:
 |---|---|
 | `model:fable` label on one issue | **runs** — a per-issue decision, see [DESIGN.md](DESIGN.md#triage-step) |
 | `default-model` / `escalate-model` in `agent.yml` | substituted + warned — repo-wide, no decision about this issue |
-| `review-model` (drives review and the self-fix loop) | substituted + warned |
+| `review-model` (drives the review and the self-fix re-review) | substituted + warned |
 | retry of a `model:fable` run (attempt 2+) | escalates off Fable — the first attempt was chosen, the repeat is not |
 | keyword heuristic | never picks it, and never did |
 
@@ -66,6 +66,23 @@ curl -s https://openrouter.ai/api/v1/models \
 Known-good models with measured results: see the living
 [model-comparison report](model-comparison.md) and the
 [per-issue label roster](CONSUMER-SETUP.md#per-issue-model-labels).
+
+## Review cost
+
+The AI review does not use `default-model`. It runs on the `review-model` input
+(default `claude-opus-5`), for every PR and whatever the issue's complexity. See
+ADR-028 in [`DECISIONS.md`](DECISIONS.md) for why.
+
+- **Billed as quota, not per token.** Review authenticates with the Claude
+  subscription token (`CLAUDE_CODE_OAUTH_TOKEN`, or its `_TEAM` / `_PERSONAL`
+  variant), so a review has no dollar price.
+- **Shared quota.** It draws on the same 5-hour limit as everything else on that
+  subscription: Claude implement runs and enrichment (#456). OpenCode implement
+  runs are paid through OpenRouter and do not compete with it.
+- **Self-fix.** Each self-fix iteration adds one re-review on `review-model`. The
+  fix itself runs on the agent and model that implemented the issue.
+- **Claude only.** An OpenRouter model id in `review-model` does not work: the
+  review steps always run the `claude` CLI.
 
 ## Set it — one repo
 
