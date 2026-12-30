@@ -17,18 +17,15 @@ name: knowledge-bundle
 # commit it stops the pipelines on main.
 #
 # The three repos are public, so the sibling checkouts use the default token.
+#
+# Deliberately no push trigger (#609): main requires branches to be up to date,
+# so a regen PR landing after every docs merge left every open PR BEHIND. The
+# bundle may lag main by a day; dispatch the workflow to refresh it sooner.
 
 on:
   workflow_dispatch:
   schedule:
     - cron: '17 3 * * *'
-  push:
-    branches: [main]
-    paths:
-      - 'README.md'
-      - 'docs/**'
-      - 'docs/knowledge-bundle.txt'
-      - '!docs/generated/**'
 
 permissions:
   contents: read
