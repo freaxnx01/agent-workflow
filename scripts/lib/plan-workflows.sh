@@ -12,9 +12,10 @@
 # changes the token's scope.
 #
 # Detection reads the plan's file-list lines (`- Create:`, `- Modify:`,
-# `- Delete:`, `- Rename:`, `- Edit:`), outside code fences, and only the path
-# tokens on them. A path mentioned in prose, in a `Test:`/`Read:` line or inside
-# an example block is not a write.
+# `- Delete:`, `- Rename:`, `- Edit:`) and the `**Files:**` line and the list
+# under it, outside code fences, and only the path tokens on them. A path
+# mentioned in prose, in a `Test:`/`Read:` line or inside an example block is
+# not a write.
 #
 # Functions:
 #   plan_workflow_paths                stdin text -> unique workflow paths, one per line. Query.
@@ -45,6 +46,60 @@ _FENCE_AWK='
   }
 '
 
+# Shared parser for file-entry blocks (reading a plan's `**Files:**` lines and
+# the lists under them, and the labelled file-list lines like `- Create:`, `- Test:`, etc).
+# A file entry counts as a write (or a test file, depending on with_tests) unless:
+#   - it is under a `Read:` or `Do not …:` label, which hides the lines nested under it;
+#   - it is on a `Test:` line and with_tests=0;
+#   - it is a `none` line (e.g. `**Files:** none (see …)`);
+#   - it is commentary after ` — `, ` – `, or ` -- ` on a file line.
+# A line without backticks is read whole (missing a real write is the unsafe direction).
+# Runs as `awk -v with_tests=0|1 "$_PLAN_FILE_ENTRIES_AWK"`; prints one path token per line.
+_PLAN_FILE_ENTRIES_AWK="$_FENCE_AWK"'
+  function emit_paths(line) {
+    sub(/[[:space:]](—|–|--)[[:space:]].*$/, "", line)
+    if (line !~ /`/) { print line; return }
+    while (match(line, /`[^`]+`/)) {
+      print substr(line, RSTART + 1, RLENGTH - 2)
+      line = substr(line, RSTART + RLENGTH)
+    }
+  }
+  function after_label(line) { sub(/^[^:]*:\**[[:space:]]*/, "", line); return line }
+  function indent_of(line) { return match(line, /[^[:space:]]/) - 1 }
+  # A labelled entry: a write, or a `Test:` entry the caller does not want.
+  function labelled(line, text) {
+    if (!with_tests && text ~ /^\**Test/) { unwritten = indent_of(line); return }
+    unwritten = -1; emit_paths(after_label(text))
+  }
+  BEGIN { unwritten = -1 }
+  skip { next }
+  /^[[:space:]]*[-*]?[[:space:]]*\**(Create|Modify|Edit|Delete|Rename|Test)\**:/ {
+    text = $0; sub(/^[[:space:]]*([-*][[:space:]]+)?/, "", text)
+    listed = 1; labelled($0, text); next
+  }
+  tolower($0) ~ /^\**files( \([^)]*\))?\**:/ {
+    rest = after_label($0)
+    in_files = 1; listed = (rest != ""); unwritten = -1
+    if (tolower(rest) !~ /^none/) emit_paths(rest)
+    next
+  }
+  !in_files { next }
+  /^[[:space:]]*$/ { if (listed) in_files = 0; next }
+  /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { in_files = 0; next }
+  /^[[:space:]]*[-*][[:space:]]/ {
+    listed = 1
+    if (unwritten >= 0 && indent_of($0) > unwritten) next
+    unwritten = -1
+    item = $0; sub(/^[[:space:]]*[-*][[:space:]]+/, "", item)
+    if (item ~ /^\**(Create|Modify|Edit|Delete|Rename|Test) \([^)]*\)\**:/) labelled($0, item)
+    else if (item ~ /^\**(Read|Do not )[^:]*:/) unwritten = indent_of($0)
+    else if (item ~ /^\**`/ || item ~ /^[A-Za-z0-9_.*\/-]+([[:space:]]+(—|–|--)[[:space:]].*)?$/) emit_paths(item)
+    next
+  }
+  /^[[:space:]]/ { next }
+  { in_files = 0 }
+'
+
 # A file-list line yields only its path tokens, not its whole text: trailing
 # ` — ` commentary is cut, then the backticked tokens are read, the way
 # `check-plan-coverage.sh` reads the same lines. Commentary on a file line is
@@ -53,17 +108,8 @@ _FENCE_AWK='
 # — a hard stop with no override. A line with no backticks at all is still read
 # whole: missing a real write is the unsafe direction.
 plan_workflow_paths() {
-  awk "$_FENCE_AWK"'
-    !skip && /^[[:space:]]*[-*]?[[:space:]]*\**(Create|Modify|Edit|Delete|Rename)\**:/ {
-      line = $0
-      sub(/[[:space:]](—|–|--)[[:space:]].*$/, "", line)
-      if (line !~ /`/) { print line; next }
-      while (match(line, /`[^`]+`/)) {
-        print substr(line, RSTART + 1, RLENGTH - 2)
-        line = substr(line, RSTART + RLENGTH)
-      }
-    }
-  ' | { grep -oE '\.github/workflows/[A-Za-z0-9._*/-]+' || true; } | sed -E 's/[.,;:]+$//' | sort -u
+  awk -v with_tests=0 "$_PLAN_FILE_ENTRIES_AWK" \
+    | { grep -oE '\.github/workflows/[A-Za-z0-9._*/-]+' || true; } | sed -E 's/[.,;:]+$//' | sort -u
 }
 
 # The level-2 headings /enrich writes around the plan: enrich_body_strip_markdown's

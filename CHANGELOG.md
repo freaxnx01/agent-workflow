@@ -14,6 +14,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **enrich:** the workflow-file guard also reads a plan's `**Files:**` line and the
+  list under it. A workflow file named only there used to pass both the `/enrich`
+  warning and the `/gh:implement` stop, and the run ended in a rejected push (#1106).
+
 - **autopilot:** a repo whose `agent.yml` does not forward the pipeline App
   secrets, or has no `pipeline-author-allowlist` naming the App bot, is skipped
   with `no pipeline App — checks cannot run unattended` instead of spending a run

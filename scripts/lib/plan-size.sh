@@ -44,48 +44,11 @@ plan_task_count() {
   '
 }
 
-# Counts the paths a plan writes, in the two forms plans use (#1012):
-#   - labelled lines, as plan_workflow_paths reads them, plus `Test:` (test files
-#     are written too);
-#   - a `**Files:**` line and the bullet list under it. A bullet counts only when
-#     it starts with a path or a write verb, so `Read:` and prose bullets do not.
-#     A blank line ends the block only once something was listed.
-# Only path-like tokens count, so a backticked note on a file line (`HAS_PLAN=`,
-# a heading quoted as an anchor) is not a file.
+# Counts the paths a plan writes, using the shared file-entry parser from
+# _PLAN_FILE_ENTRIES_AWK. Only path-like tokens count (a backticked note on a
+# file line is not a file), and `Test:` files are included in the count.
 plan_file_count() {
-  awk "$_FENCE_AWK"'
-    function emit_paths(line) {
-      sub(/[[:space:]](—|–|--)[[:space:]].*$/, "", line)
-      if (line !~ /`/) { print line; return }
-      while (match(line, /`[^`]+`/)) {
-        print substr(line, RSTART + 1, RLENGTH - 2)
-        line = substr(line, RSTART + RLENGTH)
-      }
-    }
-    function after_label(line) { sub(/^[^:]*:\**[[:space:]]*/, "", line); return line }
-    skip { next }
-    /^[[:space:]]*[-*]?[[:space:]]*\**(Create|Modify|Edit|Delete|Rename|Test)\**:/ {
-      listed = 1; emit_paths(after_label($0)); next
-    }
-    tolower($0) ~ /^\**files( \([^)]*\))?\**:/ {
-      rest = after_label($0)
-      in_files = 1; listed = (rest != "")
-      if (rest ~ /`/ && tolower(rest) !~ /^none/) emit_paths(rest)
-      next
-    }
-    !in_files { next }
-    /^[[:space:]]*$/ { if (listed) in_files = 0; next }
-    /^[[:space:]]*[-*][[:space:]]+\[[ xX]\]/ { in_files = 0; next }
-    /^[[:space:]]*[-*][[:space:]]/ {
-      listed = 1
-      item = $0; sub(/^[[:space:]]*[-*][[:space:]]+/, "", item)
-      if (item ~ /^\**(Create|Modify|Edit|Delete|Rename|Test) \([^)]*\)\**:/) emit_paths(after_label(item))
-      else if (item ~ /^\**`/ || item ~ /^[A-Za-z0-9_.\/-]+([[:space:]]+(—|–|--)[[:space:]].*)?$/) emit_paths(item)
-      next
-    }
-    /^[[:space:]]/ { next }
-    { in_files = 0 }
-  ' | sed -E 's/:[0-9]+(-[0-9]+)?$//' \
+  awk -v with_tests=1 "$_PLAN_FILE_ENTRIES_AWK" | sed -E 's/:[0-9]+(-[0-9]+)?$//' \
     | { grep -E '^[A-Za-z0-9_./-]+$' || true; } \
     | { grep -E '[./]' || true; } \
     | sort -u | wc -l | tr -d ' '
