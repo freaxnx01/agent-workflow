@@ -2582,3 +2582,44 @@ failing towards the label is the conservative side of an advisory signal.
   this to pre-preview.
 
 **Source:** `docs/superpowers/specs/2026-12-18-manual-verification-owed-design.md`
+
+## ADR-028 — The AI review runs on one repo-wide strong model (2026-12-30)
+
+**Status:** accepted
+**Tracking:** [#191](https://github.com/freaxnx01/agent-workflow/issues/191)
+
+**Context.** `/route` picks the implementation model by the shape of the work.
+The AI review (ADR-002 gate 4, ADR-004) does not: it runs on the `review-model`
+input, whatever implemented the issue. #191 asked whether the review model
+should scale with complexity too, and whether a cheaper OpenRouter model could
+do it.
+
+**Decision.** The review model does **not** scale with complexity.
+
+1. `review-model` is one repo-wide input, default `claude-opus-5`, independent
+   of the implementation model.
+2. The review agent is always Claude. The review steps set `AGENT: claude`.
+3. The re-review in the self-fix loop uses `review-model` as well. The fix call
+   does not: it uses the agent and model that implemented the issue.
+
+The review is the check that stands between a diff and an unattended merge, so
+it should be at least as careful as the author. Small changes are also the ones
+a human is least likely to read closely, so a weaker reviewer there would lower
+the bar where nothing else catches a mistake.
+
+**Rejected.**
+
++ **A per-issue `review-model:*` label picked by `/route`.** It saves quota on
+  small PRs, but weakens the merge gate and adds to the public `@v1` interface.
++ **Review through OpenRouter.** It turns a flat-rate cost into per-token spend
+  and needs new wiring and new handling for replies that are not a valid
+  verdict.
+
+**Consequences.**
+
++ Every review draws on the Claude subscription quota. See "Review cost" in
+  `docs/DEFAULT-MODEL-CHEATSHEET.md`.
++ A repo that wants a cheaper reviewer sets `review-model` to another Claude
+  model for all its PRs.
+
+**Source:** `docs/superpowers/specs/2026-12-18-review-model-policy-design.md`
