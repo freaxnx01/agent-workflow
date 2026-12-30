@@ -45,9 +45,8 @@ writes to GitHub:
 - **Shipped** — the issue was closed by a pull request that was merged. Read from
   **two** sources and unioned, because neither alone is complete:
 
-  - `ClosedEvent.closer` — catches a PR authored by `app/github-actions`, for which
-    GitHub forms **no closing reference** at all. That is every PR this pipeline opens,
-    so on a pipeline-driven repo this is the source that finds most of them.
+  - `ClosedEvent.closer` — catches a merged PR that closed the issue even when its
+    closing reference is missing at read time (#303).
   - `closedByPullRequestsReferences` — catches an issue closed by hand that a merged PR
     still points at.
 

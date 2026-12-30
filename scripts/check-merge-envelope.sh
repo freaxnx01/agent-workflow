@@ -2,7 +2,7 @@
 #
 # check-merge-envelope.sh — Enforce ADR-002's auto-merge safety envelope.
 #
-# This script evaluates gates 1, 5, 6, 7 from ADR-002. Gates 2 + 3 are
+# This script evaluates gates 1, 5, 6, 7, 8 from ADR-002. Gates 2 + 3 are
 # evaluated by `check-ai-merge-gate.sh` and gate 4 (verdict=approve)
 # is evaluated by the calling workflow against `review-pr.sh`'s output.
 # This is the single source of truth for path/branch/author checks; any
@@ -14,10 +14,13 @@
 #   6. Diff inside path envelope (no .github/, no secret-glob, no
 #      .claude-auto-merge-blocklist matches)
 #   7. Branch-protection compatibility — target branch allows squash
+#   8. PR closes its issue — closingIssuesReferences contains ISSUE_NUMBER
+#      in REPO (#385)
 #
 # Required environment variables:
 #   PR_NUMBER  PR number
 #   REPO       owner/repo (default: $GITHUB_REPOSITORY)
+#   ISSUE_NUMBER  the issue this PR must close (gate 8)
 #   GH_TOKEN   (or ambient gh auth) — used when seam vars below are unset
 #
 # Optional environment variables (mostly test seams):
@@ -60,6 +63,12 @@
 #                          `[{"user":{"login":"x"},"state":"APPROVED"}]`
 #                          Default: `gh api repos/.../pulls/<PR>/reviews`.
 #                          Used by Layer-1 tests.
+#   PR_CLOSING_REFS        Space-separated `owner/name#N` entries, or the
+#                          literal `none` for no references. Skips the gate 8
+#                          query. Empty means live, like the other seams: the
+#                          workflows always set it, to '' on a real run.
+#   LINK_RETRY_SLEEP_CMD   Command that sleeps between gate 8 read attempts.
+#                          Default: sleep.
 #
 # Output ($GITHUB_OUTPUT and stdout):
 #   envelope       pass | fail
@@ -85,6 +94,7 @@ if [[ -z "$REPO" ]]; then
   printf 'error: REPO or GITHUB_REPOSITORY must be set\n' >&2
   exit 2
 fi
+require_env ISSUE_NUMBER
 
 AUTHOR_ALLOWLIST="${AUTHOR_ALLOWLIST:-github-actions[bot]}"
 BLOCKLIST_FILE="${BLOCKLIST_FILE:-.claude-auto-merge-blocklist}"
@@ -429,6 +439,57 @@ fi
 
 if [[ "$gate7_failed" == true ]]; then
   FAILED_GATES+=(7)
+fi
+
+# --- Gate 8: PR closes its issue -----------------------------------------
+#
+# Without the reference a merge may leave the issue open with `ai:done`, where
+# no candidate query selects it again (#385). An unreadable list fails closed:
+# "cannot verify" must not merge.
+
+# One `owner/name#N` per line; non-zero when the read failed.
+read_closing_refs() {
+  # shellcheck disable=SC2016  # GraphQL variables, not shell
+  gh api graphql -F pr="$PR_NUMBER" -f owner="${REPO%%/*}" -f name="${REPO##*/}" \
+    -f query='query($owner: String!, $name: String!, $pr: Int!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $pr) {
+          closingIssuesReferences(first: 20) {
+            nodes { number repository { name owner { login } } }
+          }
+        }
+      }
+    }' \
+    --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[]
+          | "\(.repository.owner.login)/\(.repository.name)#\(.number)"' 2>/dev/null
+}
+
+closing_refs_with_retry() {
+  local attempt refs
+  for attempt in 1 2 3; do
+    if refs="$(read_closing_refs)"; then
+      printf '%s\n' "$refs"
+      return 0
+    fi
+    (( attempt == 3 )) || "${LINK_RETRY_SLEEP_CMD:-sleep}" "$(( attempt * 2 ))"
+  done
+  return 1
+}
+
+resolve_closing_refs() {
+  case "${PR_CLOSING_REFS:-}" in
+    '')   closing_refs_with_retry ;;
+    none) ;;
+    *)    tr ' ' '\n' <<< "$PR_CLOSING_REFS" ;;
+  esac
+}
+
+if ! closing_refs="$(resolve_closing_refs)"; then
+  FAILED_GATES+=(8)
+  REASONS+=("could not read closing references for PR #$PR_NUMBER")
+elif ! grep -qFx -- "$REPO#$ISSUE_NUMBER" <<< "$closing_refs"; then
+  FAILED_GATES+=(8)
+  REASONS+=("PR #$PR_NUMBER has no closing-issue reference to #$ISSUE_NUMBER, so merging may not close the issue; check that the PR body says 'Closes #$ISSUE_NUMBER' and re-save it")
 fi
 
 # --- summarize -----------------------------------------------------------

@@ -3797,10 +3797,8 @@ out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r \
 assert_contains "$out" 'pr-number=30' "closingIssuesReferences alone is enough"
 
 # The body fallback covers the window before GitHub computes the link — the
-# false negative #249's retry loop exists to avoid. It is also the ONLY signal
-# on a real pipeline run: GitHub forms no closing reference for a PR authored
-# by the github-actions app (#303), so every pipeline PR arrives here with an
-# empty closingIssuesReferences and is matched on its body alone.
+# false negative #249's retry loop exists to avoid. It also covers a PR whose
+# reference stays missing although the body names the issue (#303).
 out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r \
         PIPELINE_PRS_JSON='[{"number":31,"isDraft":true,"headRefOid":"kw","author":{"login":"github-actions[bot]"},"body":"Implements the thing.\n\nCloses #42","closingIssuesReferences":[]}]')"
 assert_contains "$out" 'pr-number=31' "body keyword alone is enough when the link is not computed yet"
@@ -4002,7 +4000,7 @@ assert_contains "$out" 'found=true' "PR mode ignores PR_NUMBER_ABOVE (#1102)"
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
   PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[]' 'Closes #42')")"
-assert_contains "$out" 'issue-number=42' "PR mode: body keyword fallback when no closing reference"
+assert_contains "$out" 'issue-number=42' "PR mode: body keyword fallback when the reference is missing"
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
   PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true true OPEN "$REF42" '')")"
@@ -4058,7 +4056,9 @@ envelope_run() {
   # blob so assertions can match either.
   local go
   go="$(mktemp)"
-  GITHUB_OUTPUT="$go" "$@" bash "$ENVELOPE"
+  # Gate 8 defaults to a linked PR; `env` applies assignments left to right, so a
+  # caller's own values win.
+  GITHUB_OUTPUT="$go" "$1" ISSUE_NUMBER=42 PR_CLOSING_REFS='o/r#42' "${@:2}" bash "$ENVELOPE"
   cat "$go"
   rm -f "$go"
 }
@@ -4184,6 +4184,7 @@ assert_contains "$out" 'failed-gates=5'   "  → gate 5 blocks on unreadable+not
 ec="$(run_capture_ec env \
         PR_NUMBER=42 REPO=o/r \
         PR_AUTHOR='github-actions[bot]' PR_FILES='src/foo.ts' \
+        ISSUE_NUMBER=42 PR_CLOSING_REFS='o/r#42' \
         REQUIRED_CHECKS_COUNT=1 REQUIRED_CHECKS_PASS=maybe \
         REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true \
         bash "$ENVELOPE")"
@@ -4343,6 +4344,7 @@ ec="$(run_capture_ec env \
         PR_NUMBER=42 REPO=o/r \
         PR_AUTHOR='github-actions[bot]' PR_FILES='src/foo.ts' \
         REQUIRED_CHECKS_STATUS=pass \
+        ISSUE_NUMBER=42 PR_CLOSING_REFS='o/r#42' \
         REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=maybe \
         bash "$ENVELOPE")"
 assert_equals "$ec" "2" "invalid REPO_ALLOWS_AUTO_MERGE → exit 2"
@@ -4361,18 +4363,104 @@ assert_contains "$out" 'failed-gates=1,5,6,7' "all four gates listed in order"
 ec="$(run_capture_ec env REPO=o/r bash "$ENVELOPE")"
 assert_equals "$ec" "2" "missing PR_NUMBER → exit 2"
 
-ec="$(run_capture_ec env PR_NUMBER=1 \
+ec="$(run_capture_ec env PR_NUMBER=1 ISSUE_NUMBER=42 PR_CLOSING_REFS='o/r#42' \
         PR_AUTHOR='github-actions[bot]' PR_FILES='x' \
         REQUIRED_CHECKS_STATUS=pass REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true \
         bash "$ENVELOPE")"
 assert_equals "$ec" "2" "missing REPO → exit 2"
 
-ec="$(run_capture_ec env PR_NUMBER=1 REPO=o/r \
+ec="$(run_capture_ec env PR_NUMBER=1 REPO=o/r ISSUE_NUMBER=42 PR_CLOSING_REFS='o/r#42' \
         PR_AUTHOR=bot PR_FILES=x \
         REQUIRED_CHECKS_STATUS=maybe \
         REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true \
         bash "$ENVELOPE")"
 assert_equals "$ec" "2" "invalid REQUIRED_CHECKS_STATUS → exit 2"
+
+# Gate 8 (#385): the PR must carry a closing-issue reference to its own issue.
+g8() {
+  envelope_run env PR_NUMBER=77 REPO=o/r PR_AUTHOR='github-actions[bot]' \
+    PR_FILES='src/foo.ts' REQUIRED_CHECKS_STATUS=pass \
+    REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true "$@"
+}
+
+out="$(g8 PR_CLOSING_REFS='o/r#42')"
+assert_contains "$out" 'envelope=pass' "gate 8: linked → pass"
+
+out="$(g8 PR_CLOSING_REFS='o/r#41 o/r#42')"
+assert_contains "$out" 'envelope=pass' "gate 8: linked among several → pass"
+
+out="$(g8 PR_CLOSING_REFS=none)"
+assert_contains     "$out" 'envelope=fail'  "gate 8: no references → fail"
+assert_contains     "$out" 'failed-gates=8' "gate 8: no references → gate 8 in failed-gates"
+assert_contains     "$out" 'PR #77 has no closing-issue reference to #42' "gate 8: names the missing link"
+assert_not_contains "$out" 'could not read' "gate 8: unlinked is not reported as unreadable"
+assert_not_contains "$out" 'PIPELINE_APP_ID' "gate 8: does not blame the PR author (#303)"
+
+out="$(g8 PR_CLOSING_REFS='other/repo#42')"
+assert_contains "$out" 'failed-gates=8' "gate 8: cross-repo reference only → fail"
+
+out="$(g8 PR_CLOSING_REFS='o/r#7 o/r#420')"
+assert_contains "$out" 'failed-gates=8' "gate 8: other issues only → fail"
+
+ec="$(run_capture_ec env PR_NUMBER=77 REPO=o/r PR_AUTHOR='github-actions[bot]' PR_FILES=x \
+        PR_CLOSING_REFS='o/r#42' REQUIRED_CHECKS_STATUS=pass \
+        REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true bash "$ENVELOPE")"
+assert_equals "$ec" "2" "gate 8: missing ISSUE_NUMBER → exit 2"
+
+# Live read, every attempt fails: fail closed, with a reason of its own.
+g8_dir="$(mktemp -d)"
+printf 'graphql\n' > "$g8_dir/failmap"
+out="$(PATH="$MOCKS:$PATH" GH_MOCK_LOG="$g8_dir/gh.log" GH_MOCK_FAIL_MAP="$g8_dir/failmap" \
+        g8 PR_CLOSING_REFS= LINK_RETRY_SLEEP_CMD=true)"
+assert_contains     "$out" 'failed-gates=8' "gate 8: unreadable → fails closed"
+assert_contains     "$out" 'could not read closing references for PR #77' "gate 8: unreadable has its own reason"
+assert_not_contains "$out" 'has no closing-issue reference' "gate 8: unreadable is not reported as unlinked"
+assert_equals "$(grep -c graphql "$g8_dir/gh.log" || true)" "3" "gate 8: three read attempts"
+
+# Live read that answers with raw GraphQL, so the script's own --jq filter runs.
+# The first call fails: the second attempt's answer must win.
+mkdir "$g8_dir/bin"
+cat > "$g8_dir/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+printf 'call\n' >> "$G8_DIR/calls"
+[[ "$(wc -l < "$G8_DIR/calls")" -gt "${G8_FAILS:-0}" ]] || exit 1
+while [[ "$1" != --jq ]]; do shift; done
+jq -r "$2" "$G8_DIR/response.json"
+STUB
+chmod +x "$g8_dir/bin/gh"
+g8_response() { printf '{"data":{"repository":{"pullRequest":%s}}}' "$1" > "$g8_dir/response.json"; : > "$g8_dir/calls"; }
+g8_live() { PATH="$g8_dir/bin:$PATH" G8_DIR="$g8_dir" g8 PR_CLOSING_REFS= LINK_RETRY_SLEEP_CMD=true "$@"; }
+
+g8_response '{"closingIssuesReferences":{"nodes":[{"number":42,"repository":{"name":"r","owner":{"login":"o"}}}]}}'
+out="$(g8_live G8_FAILS=1)"
+assert_contains "$out" 'envelope=pass' "gate 8: retry recovers → pass"
+assert_equals "$(grep -c call "$g8_dir/calls")" "2" "gate 8: stops retrying after the first answer"
+
+g8_response '{"closingIssuesReferences":{"nodes":[]}}'
+out="$(g8_live)"
+assert_contains "$out" 'has no closing-issue reference to #42' "gate 8: live empty list → unlinked, not unreadable"
+
+# HTTP 200 with a null pullRequest is no answer, not an empty list.
+g8_response 'null'
+out="$(g8_live)"
+assert_contains "$out" 'could not read closing references for PR #77' "gate 8: null pullRequest → unreadable"
+rm -rf "$g8_dir"
+
+# Both callers pass the issue, and stub a linked PR only under stub-review-verdict.
+# Without ISSUE_NUMBER the envelope exits 2 on every AI-merge run.
+envelope_step() {
+  awk 'index($0,"      - name: Check merge envelope")==1{on=1;next} on&&/^      - name: /{on=0} on' "$ROOT/.github/workflows/$1"
+}
+while IFS='|' read -r wf_file issue_expr; do
+  block="$(envelope_step "$wf_file")"
+  assert_contains "$block" "ISSUE_NUMBER: \${{ $issue_expr }}" "$wf_file: envelope step passes ISSUE_NUMBER (#385)"
+  assert_contains "$block" "PR_CLOSING_REFS: \${{ inputs.stub-review-verdict != '' && format('{0}#{1}', github.repository, $issue_expr) || '' }}" \
+    "$wf_file: envelope step stubs a linked PR only under stub-review-verdict (#385)"
+done <<'CALLERS'
+agent-implement.yml|inputs.issue-number
+agent-review.yml|steps.find_pr.outputs.issue-number
+CALLERS
 
 section "adapt-opencode-result — normalize OpenCode output to canonical shape"
 
@@ -4855,9 +4943,9 @@ assert_equals "$(printf '%s' "$wf_exec" | grep -c 'post-runner-block.sh' || true
 
 section "check-issue-link — warn when the PR will not auto-close its issue (#303)"
 
-# GitHub does not form a closing-issue reference for a PR authored by the
-# github-actions app, so `Closes #N` in a pipeline PR body is inert: merging does not
-# close the issue and /ai-stats reads it as never shipped. Both were silent. CLOSING_REFS
+# GitHub normally forms the closing-issue reference from `Closes #N`, whoever authored
+# the PR, but it can be missing (a malformed keyword, for one), and then the merge may
+# not close the issue. The script warns so an operator can check (#303). CLOSING_REFS
 # drives the script without a network call, the same way ISSUE_LABELS does for
 # check-human-merge-gate.sh.
 LINK_CHK="$ROOT/scripts/check-issue-link.sh"
@@ -4868,9 +4956,13 @@ assert_contains "$out" 'linked=true'   "reference present -> linked=true"
 out="$(ISSUE_NUMBER=307 PR_NUMBER=384 REPO=o/r CLOSING_REFS='' bash "$LINK_CHK")"
 assert_contains "$out" 'linked=false'  "no references -> linked=false"
 assert_contains "$out" '::warning::'   "no references -> emits a warning annotation"
-assert_contains "$out" 'will NOT close the issue' "warning names the merge consequence"
-assert_contains "$out" 'never shipped' "warning names the ai-stats consequence"
-assert_contains "$out" 'PIPELINE_APP_ID' "warning names the remedy"
+assert_contains     "$out" 'may not close the issue'      "warning names the merge risk"
+assert_contains     "$out" 'Closes #307'                  "warning names the keyword to check"
+assert_contains     "$out" 'gh pr edit 384 --body-file'   "warning names the re-parse remedy"
+assert_contains     "$out" 'close the issue by hand'      "warning names the fallback"
+assert_not_contains "$out" 'PIPELINE_APP_ID'              "warning does not blame the PR author"
+assert_not_contains "$out" 'never shipped'                "warning does not claim /ai-stats misses it"
+assert_equals "$(printf '%s\n' "$out" | grep -c '')" "2" "warning stays on one line, or the annotation is cut"
 
 # A PR that closes a DIFFERENT issue must not count as linked for this one.
 out="$(ISSUE_NUMBER=307 PR_NUMBER=384 REPO=o/r CLOSING_REFS='308 309' bash "$LINK_CHK")"
