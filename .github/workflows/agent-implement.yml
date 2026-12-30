@@ -1067,6 +1067,9 @@ jobs:
         # ended "success" having changed nothing was impossible for exactly this
         # reason: the file is written to RUNNER_TEMP and dies with the runner.
         if: ${{ always() && !inputs.stub-claude && (steps.claude_run.outputs.execution_file || steps.claude_sdk_run.outputs.execution_file) != '' }}
+        # Diagnostics only (#404): a full artifact quota must not fail the job.
+        # The step still runs and shows its failure.
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: claude-raw-output
@@ -1173,6 +1176,9 @@ jobs:
         # failed/odd run is diagnosable without re-running, and so the event
         # schema can be checked against adapt-opencode-result.sh (#58).
         if: ${{ always() && !inputs.stub-claude && steps.classify_agent.outputs.agent == 'opencode' && steps.opencode_run.outputs.execution_file != '' }}
+        # Diagnostics only (#404): a full artifact quota must not fail the job.
+        # The step still runs and shows its failure.
+        continue-on-error: true
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: opencode-raw-output
@@ -2087,7 +2093,7 @@ jobs:
     name: AI review, AI merge — PR for issue #${{ inputs.issue-number }}
     needs: [implement, implement_gate]
     # #535: the gate decides, not the implement job's own conclusion — which an
-    # agent can influence (and which a failed diagnostics upload can redden).
+    # agent can influence.
     if: |
       !cancelled() && needs.implement_gate.result == 'success'
       && (!inputs.stub-claude || inputs.stub-review-verdict != '')

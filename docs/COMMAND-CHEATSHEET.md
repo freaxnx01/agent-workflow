@@ -77,7 +77,8 @@ that refusal is the single most common reason a dispatch never happens.
 - `/enrich-phased` — for an issue too large for one plan; splits it into phases
   first.
 - `/route <N>` — decides *whether* an issue belongs in the pipeline at all
-  before you spend enrichment on it.
+  before you spend enrichment on it. Asks for your weekly `/usage` figure and
+  prefers OpenCode over Claude when it is high.
 - `/work <N>` — implement locally instead of dispatching. The escape hatch when
   the pipeline is the wrong tool.
 
