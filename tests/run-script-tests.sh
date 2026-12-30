@@ -2459,19 +2459,61 @@ ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
 assert_equals "$ec" "1" "fix agent crash → exit 1"
 rm -rf "$REPO_DIR"
 
-# #1109: a fix agent that passes FIX_AGENT_DEADLINE is stopped, and its
-# unfinished work is neither committed nor pushed.
-REPO_DIR="$(make_self_fix_repo)"
+# #1109: a fix agent that passes FIX_AGENT_DEADLINE is stopped in the middle of
+# its edits, and that half-done work is neither committed nor pushed. The clock
+# is fake, so the agent always gets exactly one second; the push is real (to a
+# bare remote), so "not pushed" is not just SKIP_PUSH.
+make_pushed_fix_repo() {
+  REPO_DIR="$(make_self_fix_repo)"
+  BARE_REMOTE="$(mktemp -d)"
+  git init --bare -q -b main "$BARE_REMOTE"
+  git -C "$REPO_DIR" remote add origin "$BARE_REMOTE"
+  git -C "$REPO_DIR" push --quiet origin main
+}
+# fix_on_fake_clock <deadline> <name=value>... — self-fix-pr.sh with the clock at
+# 1000 and the slow agent. Leaves the exit code in $ec, the SHA file in $SHA_FILE.
+fix_on_fake_clock() {
+  local deadline="$1"; shift
+  CLOCK="$(mktemp)"; printf '1000\n' > "$CLOCK"
+  SHA_FILE="$(mktemp)"
+  ec="$(run_capture_ec env PATH="$MOCKS/clock:$PATH" CLOCK_FILE="$CLOCK" \
+          WORK_DIR="$REPO_DIR" SKIP_CLONE=1 REPO=o/r HEAD_REF=main ITERATION=1 \
+          FIX_AGENT_DEADLINE="$deadline" FIX_AGENT_CMD="$MOCKS/self-fix-agent-slow" \
+          SELF_FIX_SHA_FILE="$SHA_FILE" "$@" \
+          bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+}
+make_pushed_fix_repo
 before_sha="$(git -C "$REPO_DIR" rev-parse HEAD)"
-ec="$(run_capture_ec env WORK_DIR="$REPO_DIR" SKIP_CLONE=1 SKIP_PUSH=1 \
-        REPO=o/r HEAD_REF=fix-branch ITERATION=1 \
-        FIX_AGENT_DEADLINE="$(( $(date +%s) + 2 ))" \
-        FIX_AGENT_CMD="$MOCKS/self-fix-agent-slow" \
-        bash "$SELF_FIX_PR" 99 "$CONCERNS")"
+fix_on_fake_clock 1001
 assert_equals "$ec" "124" "fix agent past its deadline → exit 124 (#1109)"
+assert_contains "$(cat "$REPO_DIR/file.txt")" "half done" \
+  "timed-out fix → the agent really was stopped mid-edit (#1109)"
 assert_equals "$(git -C "$REPO_DIR" rev-parse HEAD)" "$before_sha" \
   "timed-out fix → no commit from the partial work (#1109)"
-rm -rf "$REPO_DIR"
+assert_equals "$(git -C "$BARE_REMOTE" rev-parse main)" "$before_sha" \
+  "timed-out fix → nothing pushed (#1109)"
+assert_equals "$(cat "$SHA_FILE")" "" "timed-out fix → no SHA reported (#1109)"
+rm -f "$CLOCK" "$SHA_FILE"; rm -rf "$REPO_DIR" "$BARE_REMOTE"
+
+# 137 after the deadline is `timeout -k`'s SIGKILL; 137 before it is something
+# else (the kernel's OOM killer, say) and must not be reported as a time stop.
+make_pushed_fix_repo
+fix_on_fake_clock 1001 SLOW_AGENT_EXIT=137 CLOCK_TICK=1
+assert_equals "$ec" "124" "fix agent SIGKILLed at its deadline → exit 124 (#1109)"
+rm -f "$CLOCK" "$SHA_FILE"
+fix_on_fake_clock 1060 SLOW_AGENT_EXIT=137
+assert_equals "$ec" "1" "fix agent killed long before its deadline → crash, exit 1 (#1109)"
+rm -f "$CLOCK" "$SHA_FILE"
+
+# A child of the stopped agent may still write while the EXIT trap deletes the
+# clone. That must not turn 124 into rm's own exit code.
+RM_DIR="$(mktemp -d)"
+# shellcheck disable=SC2016  # the stub's own expansions, not this script's
+printf '#!/usr/bin/env bash\ncommand -p rm "$@"\n[[ "$1" != "-rf" ]]\n' > "$RM_DIR/rm"
+chmod +x "$RM_DIR/rm"
+fix_on_fake_clock 1001 PATH="$RM_DIR:$MOCKS/clock:$PATH"
+assert_equals "$ec" "124" "cleanup fails after a time stop → still exit 124 (#1109)"
+rm -f "$CLOCK" "$SHA_FILE"; rm -rf "$REPO_DIR" "$BARE_REMOTE" "$RM_DIR"
 
 # A deadline that has already passed: the agent is not started at all.
 REPO_DIR="$(make_self_fix_repo)"
@@ -3031,8 +3073,86 @@ ec="$(run_capture_ec env PR_NUMBER=1 REPO=o/r HEAD_SHA=x HEAD_REF=y INITIAL_VERD
   CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=1 SELF_FIX_DEADLINE_SECONDS=abc bash "$SELF_FIX_LOOP")"
 assert_equals "$ec" "2" "non-numeric SELF_FIX_DEADLINE_SECONDS → exit 2 (#1109)"
 
-# The default has to stay at least 2 minutes below the workflow's step cap.
-step_cap="$(printf '%s\n' "$self_fix_blocks" | awk '/^        timeout-minutes:/{print $2; exit}')"
+# Every kind of time stop: exit 0, all four outputs, exactly one PR comment, and
+# the outputs written before the comment is posted, so a hanging `gh` that runs
+# into the step cap cannot cost the verdict.
+# time_stop <name=value>... — the loop on the fake clock, keeping what loop_run
+# drops: exit code in $ec, stdout in $TD/stdout, outputs in $TD/go.
+time_stop() {
+  TD="$(mktemp -d)"
+  printf '1000\n' > "$TD/clock"
+  : > "$TD/fix"; : > "$TD/gh"; : > "$TD/go"; : > "$TD/budget"
+  mkdir "$TD/bin"
+  # Snapshots the outputs as they stand when the comment is posted.
+  # shellcheck disable=SC2016  # the stub's own expansions, not this script's
+  printf '#!/usr/bin/env bash\ncp "$TD/go" "$TD/go-at-comment"\nexec "$REAL_GH_MOCK" "$@"\n' > "$TD/bin/gh"
+  chmod +x "$TD/bin/gh"
+  ec=0
+  env PATH="$TD/bin:$MOCKS/clock:$MOCKS:$PATH" TD="$TD" REAL_GH_MOCK="$MOCKS/gh" \
+      CLOCK_FILE="$TD/clock" GH_MOCK_LOG="$TD/gh" REVIEW_BUDGET_LOG="$TD/budget" \
+      GITHUB_OUTPUT="$TD/go" PR_NUMBER=42 REPO=o/r HEAD_SHA="$OLD_SHA" HEAD_REF=fix-branch \
+      INITIAL_VERDICT=request_changes CONCERNS_FILE="$LOOP_CONCERNS" MAX_ITERATIONS=2 \
+      FIX_CMD="$FIX_STUB" FIX_LOG="$TD/fix" FIX_PUSHED_SHA="$NEW1_SHA" NEW_HEAD_SHA="$NEW1_SHA" \
+      REVIEW_SCRIPT="$REVIEW_STUB" REVIEW_VERDICTS=request_changes,approve \
+      AGENT_TIMEOUT_SECONDS=1200 "$@" \
+      bash "$SELF_FIX_LOOP" > "$TD/stdout" 2>/dev/null || ec=$?
+}
+assert_time_stop() {
+  local what="$1" key
+  assert_equals "$ec" "0" "$what → exit 0 (#1109)"
+  for key in verdict iterations-used head-sha unverifiable; do
+    assert_equals "$(grep -c "^$key=." "$TD/go")" "1" "$what → $key written (#1109)"
+  done
+  assert_equals "$(grep -c '^pr comment 42 ' "$TD/gh")" "1" "$what → exactly one PR comment (#1109)"
+  assert_equals "$(cat "$TD/go-at-comment")" "$(cat "$TD/go")" \
+    "$what → outputs written before the comment (#1109)"
+}
+time_stop FIX_TAKES=1064 REVIEW_TAKES=415
+assert_time_stop "no time for another pass"
+rm -rf "$TD"
+time_stop FIX_EXIT=124
+assert_time_stop "fix timed out"
+rm -rf "$TD"
+time_stop FIX_TAKES=1680
+assert_time_stop "no time for the re-review"
+rm -rf "$TD"
+time_stop FIX_TAKES=1200 REVIEW_TAKES=480 REVIEW_VERDICTS=review_failed
+assert_time_stop "re-review cut off"
+rm -rf "$TD"
+FAILMAP="$(mktemp)"; printf 'pr comment\n' > "$FAILMAP"
+time_stop FIX_EXIT=124 GH_MOCK_FAIL_MAP="$FAILMAP"
+assert_time_stop "comment fails"
+assert_contains "$(cat "$TD/stdout")" '::warning::self-fix-loop: could not comment on PR #42' \
+  "comment fails → warning (#1109)"
+rm -rf "$TD"; rm -f "$FAILMAP"
+
+# A clock that advances on every read: whether there is time for the re-review
+# and how much must come from one reading, or the review is started with 0.
+bad=''
+for takes in 1674 1675 1676 1677 1678 1679 1680; do
+  time_stop CLOCK_TICK=1 FIX_TAKES="$takes" REVIEW_VERDICTS=review_failed
+  budget="$(sed -n 's/^iteration=1 budget=//p' "$TD/budget")"
+  [[ -z "$budget" ]] || (( budget > 0 )) || bad+=" takes=$takes:budget=$budget"
+  [[ -n "$budget" ]] || grep -q '^pr comment 42 ' "$TD/gh" || bad+=" takes=$takes:no-comment"
+  rm -rf "$TD"
+done
+assert_equals "$bad" "" "clock moves between reads → never a re-review with budget 0 (#1109)"
+
+# The real fix script inside the loop, stopped mid-edit: verdict and reason are
+# reported, and the branch is untouched.
+make_pushed_fix_repo
+time_stop FIX_CMD="$SELF_FIX_PR" WORK_DIR="$REPO_DIR" SKIP_CLONE=1 HEAD_REF=main HEAD_SHA="$before_sha" \
+  FIX_AGENT_CMD="$MOCKS/self-fix-agent-slow" \
+  SELF_FIX_DEADLINE_SECONDS=2 SELF_FIX_REVIEW_RESERVE_SECONDS=1 SELF_FIX_MIN_FIX_SECONDS=1
+assert_time_stop "real fix script stopped mid-edit"
+assert_contains "$(cat "$TD/go")" 'verdict=request_changes' "stopped mid-edit → last verdict stands (#1109)"
+assert_contains "$(cat "$REPO_DIR/file.txt")" "half done" "stopped mid-edit → the agent had edited (#1109)"
+assert_equals "$(git -C "$BARE_REMOTE" rev-list --count main)" "1" "stopped mid-edit → nothing pushed (#1109)"
+rm -rf "$TD" "$REPO_DIR" "$BARE_REMOTE"
+
+# The default has to stay at least 2 minutes below the workflow's step cap, in
+# both review jobs.
+step_cap="$(printf '%s\n' "$self_fix_blocks" | awk '/^        timeout-minutes:/{print $2}' | sort -n | head -n1)"
 default_deadline="$(sed -n 's/^DEFAULT_DEADLINE_SECONDS=\([0-9]*\)$/\1/p' "$SELF_FIX_LOOP")"
 if (( default_deadline > 0 && default_deadline + 120 <= step_cap * 60 )); then
   pass "default deadline leaves 2 minutes below the step cap (#1109)"

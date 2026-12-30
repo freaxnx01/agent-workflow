@@ -25,8 +25,8 @@
 #   FIX_CMD        Override for the fix invocation. Contract:
 #                    $FIX_CMD <pr-number> <concerns-json-file>
 #                  (ITERATION, REPO, HEAD_REF, AGENT, MODEL,
-#                  SELF_FIX_SHA_FILE, SELF_FIX_SCOPE_FILE passed via env per
-#                  call — AGENT/MODEL
+#                  SELF_FIX_SHA_FILE, SELF_FIX_SCOPE_FILE, FIX_AGENT_DEADLINE
+#                  passed via env per call — AGENT/MODEL
 #                  come from FIX_AGENT/FIX_MODEL below, not from this
 #                  script's own inherited AGENT/MODEL, which the
 #                  REVIEW_SCRIPT call below needs to stay at the fixed
@@ -36,6 +36,9 @@
 #                  It may write the plan tasks and acceptance criteria the PR
 #                  must cover to $SELF_FIX_SCOPE_FILE; the re-review is given
 #                  that file as PLAN_SCOPE_FILE (#1064).
+#                  $FIX_AGENT_DEADLINE is the epoch second by which its agent
+#                  must finish, empty for no deadline. Exit code 124 means the
+#                  agent ran out of time and nothing was pushed (#1109).
 #                  Default: <script-dir>/self-fix-pr.sh.
 #   FIX_AGENT      claude | opencode — forwarded to FIX_CMD as AGENT.
 #                  Default: claude.
@@ -80,9 +83,11 @@
 #                  epoch second, and a 124 exit from it is treated as a time
 #                  stop, not a crash. The re-review's AGENT_TIMEOUT_SECONDS is
 #                  capped to the time left; with none left the re-review is
-#                  skipped. Every time stop keeps the last real verdict, writes
-#                  all outputs and posts one PR comment explaining why
-#                  (forge_pr_comment) -- a failed comment is only a warning.
+#                  skipped. Every time stop writes all outputs and then posts
+#                  one PR comment explaining why (forge_pr_comment) -- a failed
+#                  comment is only a warning. The verdict stays the last real
+#                  one, except when the re-review itself was cut off: that is
+#                  review_failed.
 #   SELF_FIX_REVIEW_RESERVE_SECONDS
 #                  Seconds of the deadline kept free for the re-review.
 #                  Default: 480.
@@ -181,6 +186,10 @@ emit_output() {
   fi
 }
 
+# Set by stop_for_time; the PR comment is posted from it after the outputs are
+# written.
+time_stop_reason=''
+
 verdict="$INITIAL_VERDICT"
 # shellcheck disable=SC2153 # HEAD_SHA (env) seeds local head_sha; not a typo
 head_sha="$HEAD_SHA"
@@ -212,30 +221,25 @@ else
   # #1064: the plan the fix read, handed on to the re-review so it can tell a
   # diff that lost a task from one that never had it.
   scope_file="$(mktemp)"
-  # #1109: the body of the one PR comment a time stop posts.
-  stop_file="$(mktemp)"
-  trap 'rm -f "$sha_file" "$scope_file" "$stop_file"' EXIT
+  trap 'rm -f "$sha_file" "$scope_file"' EXIT
 
-  # #1109: the loop never raises the inherited re-review budget, only lowers
-  # it to the time left. An inherited value that isn't a plain positive
-  # integer is passed through unchanged, so review-pr.sh's own validation
-  # still rejects it instead of this script silently overwriting it.
+  # review_budget <seconds left> — the re-review's agent budget (#1109). Never
+  # raises the inherited one, only lowers it to the time left. An inherited
+  # value that isn't a plain positive integer is passed through unchanged, so
+  # review-pr.sh's own validation still rejects it instead of this script
+  # silently overwriting it.
   review_budget() {
-    local inherited="${AGENT_TIMEOUT_SECONDS:-600}" left
+    local left="$1" inherited="${AGENT_TIMEOUT_SECONDS:-600}"
     [[ "$inherited" =~ ^[1-9][0-9]*$ ]] || { printf '%s' "$inherited"; return; }
-    left="$(time_left)"
     if (( left < inherited )); then printf '%s' "$left"; else printf '%s' "$inherited"; fi
   }
 
-  # #1109: ends the loop with the last real verdict, one PR comment explaining
-  # why, and never fails the script -- a comment failure is only a warning.
+  # #1109: annotates the time stop and remembers its reason for the PR comment.
+  # The caller leaves the loop.
   stop_for_time() {
-    local text="$1"
-    printf 'self-fix-loop: %s\n' "$text" >&2
-    printf '::warning::self-fix-loop: %s\n' "$text"
-    printf 'Self-fix stopped: %s\n' "$text" > "$stop_file"
-    forge_pr_comment "$PR_NUMBER" "$stop_file" >/dev/null ||
-      printf '::warning::self-fix-loop: could not comment on PR #%s about the time stop\n' "$PR_NUMBER"
+    time_stop_reason="$1"
+    printf 'self-fix-loop: %s\n' "$time_stop_reason" >&2
+    printf '::warning::self-fix-loop: %s\n' "$time_stop_reason"
   }
 
   # The reviewed SHA is the one the fix pushed, reported by FIX_CMD through
@@ -328,22 +332,27 @@ else
       break
     fi
 
-    # #1109: the push itself may have used up what was left.
-    if (( SELF_FIX_DEADLINE_SECONDS > 0 )) && (( $(time_left) <= 0 )); then
-      stop_for_time "fix pass $i was pushed as ${head_sha:0:7}, but no time is left to re-review it. That commit has not been reviewed."
-      break
+    # #1109: the push itself may have used up what was left. One clock reading
+    # decides both whether to re-review and for how long: a second one could
+    # already say 0, which review-pr.sh rejects.
+    review_limit=()
+    if (( SELF_FIX_DEADLINE_SECONDS > 0 )); then
+      seconds_left="$(time_left)"
+      if (( seconds_left <= 0 )); then
+        stop_for_time "fix pass $i was pushed as ${head_sha:0:7}, but no time is left to re-review it. That commit has not been reviewed."
+        break
+      fi
+      review_limit=(AGENT_TIMEOUT_SECONDS="$(review_budget "$seconds_left")")
     fi
 
     review_go="$(mktemp)"
-    review_env=(GITHUB_OUTPUT="$review_go" ITERATION="$i" SELF_FIX_MAX="$MAX_ITERATIONS"
-                PR_NUMBER="$PR_NUMBER" REPO="$REPO" HEAD_SHA="$head_sha"
-                PLAN_SCOPE_FILE="$scope_file")
-    # #1109: only ever lowers the inherited re-review budget, never raises it.
-    (( SELF_FIX_DEADLINE_SECONDS > 0 )) && review_env+=(AGENT_TIMEOUT_SECONDS="$(review_budget)")
     # SELF_FIX_MAX: review-pr.sh reports the cap alongside ITERATION in its
     # ai-review marker (ADR-022, #593), so a consumer can tell "held at the cap"
     # from "one pass left" without re-deriving the loop's bounds.
-    if ! env "${review_env[@]}" bash "$REVIEW_SCRIPT" >/dev/null; then
+    if ! env GITHUB_OUTPUT="$review_go" ITERATION="$i" SELF_FIX_MAX="$MAX_ITERATIONS" \
+         PR_NUMBER="$PR_NUMBER" REPO="$REPO" HEAD_SHA="$head_sha" \
+         PLAN_SCOPE_FILE="$scope_file" "${review_limit[@]}" \
+         bash "$REVIEW_SCRIPT" >/dev/null; then
       abort_iteration "re-review failed" "$i"
       rm -f "$review_go"
       break
@@ -380,3 +389,12 @@ emit_output verdict "$verdict"
 emit_output iterations-used "$iterations_used"
 emit_output head-sha "$head_sha"
 emit_output unverifiable "$unverifiable"
+
+# #1109: last, so that a hanging or failing comment cannot cost the outputs.
+if [[ -n "$time_stop_reason" ]]; then
+  comment_file="$(mktemp)"
+  printf 'Self-fix stopped: %s\n' "$time_stop_reason" > "$comment_file"
+  forge_pr_comment "$PR_NUMBER" "$comment_file" >/dev/null ||
+    printf '::warning::self-fix-loop: could not comment on PR #%s about the time stop\n' "$PR_NUMBER"
+  rm -f "$comment_file"
+fi

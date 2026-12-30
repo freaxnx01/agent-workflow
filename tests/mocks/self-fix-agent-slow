@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
 #
 # self-fix-agent-slow — self-fix-pr.sh FIX_AGENT_CMD mock for Layer-1 tests:
-# edits a file, then runs past any short deadline (#1109).
+# edits a file, then runs past any short deadline (#1109). The edit comes first
+# so a test can prove that the half-done work is dropped.
+#
+# SLOW_AGENT_EXIT  optional: exit with this code right after the edit instead of
+#                  sleeping (137 stands in for an agent killed with SIGKILL).
 set -euo pipefail
 IFS=$'\n\t'
 printf 'half done\n' >> file.txt
+[[ -z "${SLOW_AGENT_EXIT:-}" ]] || exit "$SLOW_AGENT_EXIT"
 sleep 30

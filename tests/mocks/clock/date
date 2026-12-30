@@ -3,9 +3,16 @@
 # date — fake clock for the self-fix deadline tests (#1109). `date +%s` prints
 # the number in $CLOCK_FILE; the loop stubs move it forward. Anything else goes
 # to the real date.
+#
+# CLOCK_TICK  optional seconds the clock advances after every read, so a test
+#             can prove that two reads never disagree about the time left.
 set -euo pipefail
 if [[ "$*" == "+%s" ]]; then
-  cat "${CLOCK_FILE:?CLOCK_FILE must be set}"
+  now="$(cat "${CLOCK_FILE:?CLOCK_FILE must be set}")"
+  printf '%s\n' "$now"
+  if (( ${CLOCK_TICK:-0} > 0 )); then
+    printf '%s\n' "$(( now + CLOCK_TICK ))" > "$CLOCK_FILE"
+  fi
 else
   command -p date "$@"
 fi

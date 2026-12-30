@@ -144,9 +144,11 @@ fi
 # it never lands in the fix commit. A caller-supplied WORK_DIR is still never
 # deleted -- Layer-1 tests assert against it after the script returns.
 TMP_ROOT="$(mktemp -d)"
+# `|| true`: under `set -e` a failing rm would replace the exit code, and a child
+# of a stopped agent can still be writing here -- 124 must reach the loop (#1109).
 cleanup() {
-  rm -rf "$TMP_ROOT"
-  [[ "$WORK_DIR_SUPPLIED" == "0" ]] && rm -rf "$WORK_DIR"
+  rm -rf "$TMP_ROOT" || true
+  [[ "$WORK_DIR_SUPPLIED" == "0" ]] && { rm -rf "$WORK_DIR" || true; }
   return 0
 }
 trap cleanup EXIT
@@ -311,8 +313,9 @@ run_fix_agent() {
   (( budget > 0 )) || return 124
   # -k: an agent that ignores SIGTERM is killed 30s later.
   timeout -k 30s "${budget}s" "$FIX_AGENT_CMD" "$PROMPT_FILE" || rc=$?
-  # 137 is that SIGKILL; both mean the time ran out.
-  if (( rc == 137 )); then rc=124; fi
+  # 137 is that SIGKILL, but only once the deadline has passed. Before it,
+  # something else killed the agent (out of memory, say): a crash.
+  if (( rc == 137 && $(date +%s) >= FIX_AGENT_DEADLINE )); then rc=124; fi
   return "$rc"
 }
 
