@@ -2594,7 +2594,13 @@ input, whatever implemented the issue. #191 asked whether the review model
 should scale with complexity too, and whether a cheaper OpenRouter model could
 do it.
 
-**Decision.** The review model does **not** scale with complexity.
+**Scope: the GitHub reusable-workflow lanes**, which are the lanes that carry a
+`review-model` input. The Azure DevOps lane (ADR-017, ADR-024) has none:
+`scripts/implement-azdo.sh` reviews and re-reviews with the run's own
+implementation model. Nothing below applies there.
+
+**Decision.** In those lanes the review model does **not** scale with
+complexity.
 
 1. `review-model` is one repo-wide input, default `claude-opus-5`, independent
    of the implementation model.
@@ -2621,5 +2627,7 @@ the bar where nothing else catches a mistake.
   `docs/DEFAULT-MODEL-CHEATSHEET.md`.
 + A repo that wants a cheaper reviewer sets `review-model` to another Claude
   model for all its PRs.
++ The Azure DevOps lane keeps reviewing on the run's implementation model, so
+  its review *does* scale with complexity. Aligning it is separate work.
 
 **Source:** `docs/superpowers/specs/2026-12-18-review-model-policy-design.md`

@@ -69,9 +69,12 @@ Known-good models with measured results: see the living
 
 ## Review cost
 
-The AI review does not use `default-model`. It runs on the `review-model` input
-(default `claude-opus-5`), for every PR and whatever the issue's complexity. See
-ADR-028 in [`DECISIONS.md`](DECISIONS.md) for why.
+In the GitHub pipeline this page describes, the AI review does not use
+`default-model`. It runs on the `review-model` input (default `claude-opus-5`),
+for every PR and whatever the issue's complexity. See ADR-028 in
+[`DECISIONS.md`](DECISIONS.md) for why. (The Azure DevOps lane has no
+`review-model` — it reviews with the run's implementation model — so none of
+this section applies there.)
 
 - **Billed as quota, not per token.** Review authenticates with the Claude
   subscription token (`CLAUDE_CODE_OAUTH_TOKEN`, or its `_TEAM` / `_PERSONAL`
