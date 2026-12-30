@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** a run that did not continue the issue's open PR no longer reports,
+  reviews or merges that old PR. Its own branch gets a PR, or the run fails (#1102).
 - **setup:** `link-commands.sh --link` no longer changes the mode of the checkout's own
   `scripts/autopilot.sh` through the symlink. In the implementing agent's sandbox that
   file is read-only, so `tests/run-script-tests.sh` died there without a summary and

@@ -3520,6 +3520,26 @@ assert_contains "$out" 'pr-number=50' "SKIP_FORK_PRS=1 passes over a fork's PR"
 out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PIPELINE_PRS_JSON="$fp_forks")"
 assert_contains "$out" 'pr-number=51' "without SKIP_FORK_PRS the selection is unchanged"
 
+# PR_NUMBER_ABOVE (#1102): a run on a fresh branch must not get a PR that
+# existed before it. 51 is a fork's.
+fp_stale='[{"number":40,"isDraft":true,"isCrossRepository":false,"headRefOid":"a","author":{"login":"github-actions[bot]"},"body":"Closes #42"},{"number":50,"isDraft":true,"isCrossRepository":false,"headRefOid":"b","author":{"login":"github-actions[bot]"},"body":"Closes #42"},{"number":51,"isDraft":true,"isCrossRepository":true,"headRefOid":"c","author":{"login":"github-actions[bot]"},"body":"Closes #42"}]'
+fp_new="$(jq -c '. + [.[0] | .number = 61 | .headRefOid = "new"]' <<<"$fp_stale")"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON="$fp_stale" 2>/dev/null)"
+assert_contains "$out" 'found=false' "PR_NUMBER_ABOVE passes over every older PR (#1102)"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=51 PIPELINE_PRS_JSON="$fp_stale" 2>/dev/null)"
+assert_contains "$out" 'found=false' "PR_NUMBER_ABOVE excludes the number itself (#1102)"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON="$fp_new")"
+assert_contains "$out" 'pr-number=61' "PR_NUMBER_ABOVE keeps a newer PR (#1102)"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE= PIPELINE_PRS_JSON="$fp_stale")"
+assert_contains "$out" 'pr-number=51' "an empty PR_NUMBER_ABOVE changes nothing (#1102)"
+err="$(ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON="$fp_stale" bash "$FIND_PR" 2>&1 >/dev/null)"
+assert_contains "$err" '::warning' "a passed-over older PR is reported (#1102)"
+assert_contains "$err" '51' "the warning names the older PR (#1102)"
+err="$(ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON='[]' bash "$FIND_PR" 2>&1 >/dev/null)"
+assert_equals "$err" "" "no older PR, no warning (#1102)"
+ec="$(run_capture_ec env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=x PIPELINE_PRS_JSON='[]' bash "$FIND_PR")"
+assert_equals "$ec" "2" "PR_NUMBER_ABOVE that is not a number exits 2 (#1102)"
+
 ec="$(run_capture_ec env REPO=o/r bash "$FIND_PR")"
 assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
 
@@ -3539,6 +3559,10 @@ out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
 assert_contains "$out" 'found=true'      "PR mode: allowlisted draft closing one issue → found"
 assert_contains "$out" 'issue-number=42' "PR mode: issue derived from closingIssuesReferences"
 assert_contains "$out" 'head-sha=deadbeef' "PR mode: emits the PR's current head"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r PR_NUMBER_ABOVE=999999 \
+  PIPELINE_PR_JSON="$(pr_json 'app/github-actions' true false OPEN "$REF42" '')")"
+assert_contains "$out" 'found=true' "PR mode ignores PR_NUMBER_ABOVE (#1102)"
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
   PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[]' 'Closes #42')")"
@@ -5003,6 +5027,64 @@ assert_contains "$(cat "$fresh_git_log" 2>/dev/null)" 'GIT_CONFIG_COUNT=' \
 assert_not_contains "$(cat "$fresh_git_log" 2>/dev/null)" 'GIT_CONFIG_COUNT=3' \
   "verify_pr without a fresh token adds no override (#1026)"
 rm -rf "$fresh_git_dir"
+
+# #1102: the run refused old PR 17 and worked on a fresh branch.
+vr_old='[{"number":17,"isDraft":true,"headRefOid":"x","author":{"login":"github-actions[bot]"},"body":"Closes #42"}]'
+vr_fresh() { verify_run env ISSUE_NUMBER=42 REPO=o/r IS_ERROR=false DEFAULT_BRANCH=main PR_NUMBER_ABOVE=20 \
+  BRANCH=ai/issue-42-7 BRANCH_REMOTE_EXISTS=true BRANCH_AHEAD=true WORKTREE_DIRTY=false \
+  GH_RETRY_SLEEP_CMD=: GH_RETRY_NO_JITTER=1 PIPELINE_PRS_JSON="$vr_old" "$@"; }
+out="$(vr_fresh)"
+assert_contains "$out" 'recovered=true'        "old PR + pushed branch → a PR is opened (#1102)"
+assert_contains "$out" '--head ai/issue-42-7'  "the new PR is for this run's branch (#1102)"
+assert_not_contains "$out" 'pr-number=17'      "the old PR is not reported (#1102)"
+ctr_1102="$(mktemp)"
+out="$(vr_fresh GH_MOCK_PR_CREATE_FAIL_TIMES=9 GH_MOCK_PR_CREATE_CTR="$ctr_1102" \
+        GH_MOCK_PR_CREATE_STDERR='not permitted to create or approve pull requests')"
+rm -f "$ctr_1102"
+assert_contains "$out" 'pr-present=false'      "old PR + failed create → no PR reported (#1102)"
+out="$(vr_fresh BRANCH_AHEAD=false)"
+assert_contains "$out" 'pr-present=false'      "old PR + no new work → no PR reported (#1102)"
+out="$(vr_fresh PIPELINE_PRS_JSON="$(jq -c '. + [.[0] | .number = 21]' <<<"$vr_old")")"
+assert_contains "$out" 'pr-number=21'          "the agent's own new PR is reported (#1102)"
+assert_not_contains "$out" 'pr create'         "  → and no second one is opened (#1102)"
+# `gh pr create` answers "already exists": that PR counts only when it is newer.
+vr_exists() { # <text after "already exists">
+  local ctr; ctr="$(mktemp)"
+  vr_fresh GH_MOCK_PR_CREATE_FAIL_TIMES=9 GH_MOCK_PR_CREATE_CTR="$ctr" \
+    GH_MOCK_PR_CREATE_STDERR="a pull request for branch \"x\" into branch \"main\" already exists$1"
+  rm -f "$ctr"
+}
+out="$(vr_exists $':\nhttps://github.com/o/r/pull/17')"
+assert_contains "$out" 'pr-present=false'      "the branch's own PR is the refused one → not reported (#1102)"
+out="$(vr_exists $':\nhttps://github.com/o/r/pull/21')"
+assert_contains "$out" 'pr-present=true'       "the branch's PR is newer (search lag) → reported (#1102)"
+assert_contains "$out" 'pr-number=21'          "  → with its number (#1102)"
+assert_contains "$(vr_exists '')" 'pr-present=false' "an existing PR of unknown number is not vouched for (#1102)"
+err="$(SALVAGE_APPLY=0 PATH="$MOCKS:$PATH" env ISSUE_NUMBER=42 REPO=o/r DEFAULT_BRANCH=main PR_NUMBER_ABOVE=20 \
+  BRANCH=main WORKTREE_DIRTY=false PIPELINE_PRS_JSON="$vr_old" bash "$VERIFY" 2>&1 >/dev/null)"
+assert_contains "$err" 'PR 17 closes issue 42 but was opened before this run' "verify's log names the ignored PR (#1102)"
+# Every lookup by issue number gets the baseline, or the gate and the review
+# jobs would still pick up the refused PR. Checked per step, not by counting.
+wf1102="$ROOT/.github/workflows/agent-implement.yml"
+# steps1102 <text> — `<job> <baseline source>` of every step that contains it.
+steps1102() {
+  awk -v want="$1" '
+    function flush() { if (hit) print job, src; hit = 0; src = "none" }
+    /^  [a-z_]+:$/ { flush(); job = $1; sub(":", "", job) }
+    /^      - / { flush() }
+    index($0, want) && !/^ *#/ { hit = 1 }
+    /^          PR_NUMBER_ABOVE: / { src = $3 }
+    END { flush() }' "$wf1102"
+}
+assert_equals "$(steps1102 'run: bash .claude-pipeline/scripts/find-pipeline-pr.sh')" \
+  "$(printf '%s needs.implement.outputs.pr-baseline\n' implement_gate ai_review_ai_merge \
+      ai_review_ai_merge_gate ai_review_human_merge ai_review_human_merge_gate)" \
+  "the gate, both reviews and both merge gates get the PR baseline (#1102)"
+assert_equals "$(steps1102 '/scripts/verify-or-recover-pr.sh')" \
+  "$(printf '%s\n' 'implement steps.agent_branch.outputs.pr-baseline' 'implement steps.agent_branch.outputs.pr-baseline')" \
+  "both verify steps get the PR baseline (#1102)"
+assert_equals "$(awk '/^  [a-z_]+:$/ { job = $1 } job == "implement:" && /^      pr-baseline: / { print $3 }' "$wf1102")" \
+  "steps.agent_branch.outputs.pr-baseline" "implement exposes the PR baseline (#1102)"
 
 # Missing required env → exit 2.
 ec="$(run_capture_ec env REPO=o/r IS_ERROR=false bash "$VERIFY")"
