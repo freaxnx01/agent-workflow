@@ -5847,6 +5847,26 @@ env HOME="$lc_link_home" bash "$LINK_COMMANDS" --no-sync --link >/dev/null
 assert_equals "$([ -L "$lc_link_home/.claude/commands/fj/stale-removed-command.md" ] && echo yes || echo no)" \
   "no" "re-install (--link) prunes a dangling stale symlink"
 
+# --link must not change modes through the driver's symlink: that chmods the
+# checkout itself, which is read-only in the implementing agent's sandbox. The
+# installer then died there and took this whole suite with it, without a summary.
+lc_ro_bin="$(mktemp -d)"
+cat > "$lc_ro_bin/chmod" <<EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+  case "\$(readlink -f -- "\$arg" 2>/dev/null)" in
+    "$(readlink -f "$ROOT")"/*) echo "chmod: \$arg: Read-only file system" >&2; exit 1 ;;
+  esac
+done
+exec "$(command -v chmod)" "\$@"
+EOF
+chmod +x "$lc_ro_bin/chmod"
+lc_ro_rc=0
+env HOME="$lc_link_home" PATH="$lc_ro_bin:$PATH" bash "$LINK_COMMANDS" --no-sync --link >/dev/null 2>&1 || lc_ro_rc=$?
+assert_equals "$lc_ro_rc" "0" "--link works from a read-only checkout"
+assert_equals "$([ -x "$lc_link_home/.claude/scripts/autopilot.sh" ] && echo yes || echo no)" \
+  "yes" "--link leaves the autopilot driver executable"
+
 # Scope guard: pruning must never touch a file this installer never placed.
 # ~/.claude/commands/ is Claude Code's general user-commands directory, not
 # exclusively agent-workflow's — a file a user authored by hand (or another
