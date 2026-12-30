@@ -372,6 +372,14 @@ The AI-merge flow promotes the draft → ready → `gh pr merge --auto --squash`
 > `pipeline-author-allowlist` (the workflow normalizes `app/<name>` ⇄
 > `<name>[bot]`, so either spelling matches — see #54). Draft-PR-only (§1) works
 > fine with `GITHUB_TOKEN`; only auto-merge needs the App/PAT.
+>
+> **The PR must be linked to its issue (gate 8).** Auto-merge is refused when GitHub
+> lists no closing-issue reference from the PR to its issue in this repository, or when
+> that list cannot be read. The PR then stays draft and the issue gets
+> `ai:review-blocked`. Check that the PR body says `Closes #N` and re-save it
+> (`gh pr edit <pr> --body-file <file>`), then re-run the review. In one private
+> repository every `GITHUB_TOKEN`-authored PR lacked the reference while App-authored
+> ones had it (#303), so on a private repository the App may be needed here too.
 
 ### Enabling the GitHub App for PR creation (#55)
 

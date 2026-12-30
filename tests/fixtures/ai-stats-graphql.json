@@ -6,7 +6,7 @@
         "nodes": [
           {
             "number": 201,
-            "title": "shipped by an agent PR — GitHub forms no closing reference",
+            "title": "shipped by an agent PR whose closing reference is missing",
             "state": "CLOSED",
             "timelineItems": { "nodes": [
               { "createdAt": "2026-09-01T10:00:00Z", "label": { "name": "ai-implement" } }
