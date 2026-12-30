@@ -4,6 +4,9 @@
 # AI review? Run by agent-review.yml before any agent call, so a second
 # dispatch for the same head spends nothing and posts nothing (#739).
 #
+# GitHub-only: it reads comments with `gh pr view`, not the forge-neutral
+# `forge_pr_comments_json` (scripts/lib/forge.sh), as agent-review.yml is.
+#
 # Required environment variables:
 #   PR_NUMBER   PR to inspect
 #   HEAD_SHA    PR head SHA the review must be bound to
