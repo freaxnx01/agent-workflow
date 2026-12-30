@@ -114,7 +114,17 @@ else:
 # default path depends on. Renovate bumping this SHA must fail here until a
 # human has re-read that file in the new revision and updated the constant;
 # a revision that forwarded the empty string would 422 every default mint.
+#
+# #638: every mint in the file is listed here, the review jobs' and their gates'
+# included; a job that mints without being listed fails below.
 VERIFIED_APP_TOKEN_SHA = "fee1f7d63c2ff003460e3d139729b119787bc349"
+# The review jobs run agents, like implement, and self-fix pushes with this token.
+REVIEW_MINT = {
+    "permission-contents": "write",
+    "permission-pull-requests": "write",
+    "permission-issues": "write",
+    "permission-workflows": "${{ inputs.app-token-workflows-write && 'write' || '' }}",
+}
 WANT_MINTS = {
     # Keyed by (job, step id): the implement job holds two mints (#1026), and a
     # lookup that took the first mint in a job would never look at the second.
@@ -138,6 +148,25 @@ WANT_MINTS = {
         "permission-pull-requests": "read",
         "permission-checks": "read",
         "permission-statuses": "read",
+    },
+    ("ai_review_ai_merge", "app_token"): REVIEW_MINT,
+    ("ai_review_human_merge", "app_token"): REVIEW_MINT,
+    # issues: write, not read: this token arms the auto-merge, and the merge has
+    # to close the PR's linked issue (#795). actions: read, because `gh pr checks`
+    # reads each check's workflowRun: without it gate 5 sees no checks in a
+    # private repo. No agent runs in this job, and read cannot cancel a run.
+    ("ai_review_ai_merge_gate", "app_token"): {
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
+        "permission-issues": "write",
+        "permission-actions": "read",
+        "permission-checks": "read",
+        "permission-statuses": "read",
+    },
+    # contents: write because markPullRequestReadyForReview needs it (#788).
+    ("ai_review_human_merge_gate", "app_token"): {
+        "permission-contents": "write",
+        "permission-pull-requests": "write",
     },
 }
 def is_mint(step): return "create-github-app-token" in (step.get("uses") or "")
@@ -168,17 +197,70 @@ for (job_name, step_id), want in WANT_MINTS.items():
                         "lib/get-permissions-from-inputs.js in the new revision, then update "
                         "VERIFIED_APP_TOKEN_SHA in this file (#592 F8)")
 # A mint nobody listed would escape every check above.
-for job_name in sorted({job for job, _ in WANT_MINTS}):
-    for s in jobs[job_name].get("steps") or []:
+for job_name, job in jobs.items():
+    for s in job.get("steps") or []:
         if is_mint(s) and (job_name, s.get("id")) not in WANT_MINTS:
-            problems.append(f"{job_name}: unlisted mint {s.get('id')!r} (#592 F8)")
+            problems.append(f"{job_name}: unlisted mint {s.get('id')!r} (#592 F8, #638)")
+
+# #638: a failed mint (a 422, an invalid private key) is a warning. The next
+# step says so, and every reader of the token falls back to github.token.
+import json
+MINT_FAILED = "steps.app_token.outcome == 'failure'"
+for job_name, step_id in WANT_MINTS:
+    steps = jobs[job_name].get("steps") or []
+    mint_at = next((i for i, s in enumerate(steps) if is_mint(s) and s.get("id") == step_id), None)
+    if step_id != "app_token" or mint_at is None:
+        continue
+    warn = steps[mint_at + 1]
+    if str(warn.get("if")).strip() != "${{ %s }}" % MINT_FAILED \
+            or "::warning title=App token mint failed::" not in (warn.get("run") or ""):
+        problems.append(f"{job_name}: no warning step right after the mint (#638)")
+    for s in steps:
+        for part in ("env", "with"):
+            for key, value in (s.get(part) or {}).items():
+                if "steps.app_token.outputs.token" in str(value) \
+                        and not str(value).strip().endswith("|| github.token }}"):
+                    problems.append(f"{job_name}: '{s.get('name')}' {key} has no github.token fallback (#638)")
+
+# #638: after a failed mint the AI-merge gate must decide exactly as it does for
+# a consumer without App secrets. So nothing but the mint and its warning may
+# branch on the App, and a promotion still needs the bound verdict and a passing
+# envelope, which in turn needs complete plan coverage.
+merge_gate = jobs["ai_review_ai_merge_gate"].get("steps") or []
+for s in merge_gate:
+    rest = json.dumps(s).replace("${{ steps.app_token.outputs.token || github.token }}", "")
+    if is_mint(s) or str(s.get("if")).strip() == "${{ %s }}" % MINT_FAILED:
+        continue
+    if "app_token" in rest or "PIPELINE_APP" in rest:
+        problems.append(f"ai_review_ai_merge_gate: '{s.get('name')}' branches on the App token (#638)")
+GATE_IFS = {
+    "envelope": "steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage == 'complete')",
+    "promote": "steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'",
+}
+for sid, want in GATE_IFS.items():
+    s = next((s for s in merge_gate if s.get("id") == sid), {})
+    if str(s.get("if")).strip() != want or s.get("continue-on-error"):
+        problems.append(f"ai_review_ai_merge_gate: {sid} must run only if {want}, and be fatal (#638)")
+
+# #638: without the App token the human-merge promotion fails loudly (#788). The
+# job is red by then, so labelling the issue needs its own failure() step.
+human_gate = jobs["ai_review_human_merge_gate"].get("steps") or []
+promote_at = next((i for i, s in enumerate(human_gate) if s.get("id") == "promote"), -1)
+if promote_at < 0 or human_gate[promote_at].get("continue-on-error"):
+    problems.append("ai_review_human_merge_gate: the promote step must exist and be fatal (#638)")
+held = [s for s in human_gate[promote_at + 1:]
+        if "post-auto-review-block.sh" in (s.get("run") or "")
+        and str(s.get("if")).strip() == "failure() && steps.promote.outcome == 'failure' && " + MINT_FAILED]
+held_env = (held[0].get("env") or {}) if held else {}
+if str(held_env.get("MINT_FAILED")) != "true" or held_env.get("GH_TOKEN") != "${{ github.token }}":
+    problems.append("ai_review_human_merge_gate: no step labels the issue when the promotion "
+                    "fails after a failed mint (#638)")
 
 # #1026: the fresh token is minted strictly after the last agent step, and only
 # the post-agent push and verify steps read it. An agent step that saw it would
 # hold a credential that outlives its own. AGENT matches neither the Agent SDK
 # runner nor the stub, so the agent steps are also named by id here: the order
 # check must not pass only because OpenCode happens to sit last in the file.
-import json
 IMPL_AGENT_IDS = {"claude_run", "claude_sdk_run", "opencode_run", "stub_run"}
 POST_TOKEN_READERS = {"push_commits", "verify_pr"}
 def is_impl_agent(step):
@@ -526,7 +608,58 @@ mutate_mint_ungated() {
 }
 }
 
-# Each #1026 mutator must be caught for its own reason, not because the
+# ─── #638: the review jobs' and gates' mints ─────────────────────────────────
+mutate_unscope_review_mint() {
+  sed -i '/^  ai_review_human_merge:/,/^  ai_review_human_merge_gate:/{/permission-/d}' "$1"
+}
+# job_edit <path> <job> <python> — like yaml_edit, with `steps` and `step(id)`
+# bound to <job>.
+job_edit() {
+  yaml_edit "$1" "steps = wf['jobs']['$2']['steps']
+$3"
+}
+# shellcheck disable=SC2016  # the ${{ }} below are workflow expressions, not shell
+{
+mutate_merge_gate_mint_actions() {
+  job_edit "$1" ai_review_ai_merge_gate 'step("app_token")["with"]["permission-actions"] = "write"'
+}
+mutate_merge_gate_no_actions() {
+  job_edit "$1" ai_review_ai_merge_gate 'del step("app_token")["with"]["permission-actions"]'
+}
+mutate_human_gate_extra_scope() {
+  job_edit "$1" ai_review_human_merge_gate 'step("app_token")["with"]["permission-actions"] = "read"'
+}
+mutate_merge_gate_issues_read() {
+  job_edit "$1" ai_review_ai_merge_gate 'step("app_token")["with"]["permission-issues"] = "read"'
+}
+mutate_human_gate_contents_read() {
+  job_edit "$1" ai_review_human_merge_gate 'step("app_token")["with"]["permission-contents"] = "read"'
+}
+mutate_add_unlisted_mint() {
+  yaml_edit "$1" 'extra = copy.deepcopy(wf["jobs"]["ai_review_ai_merge_gate"])
+mint = next(s for s in extra["steps"] if s.get("id") == "app_token")
+mint["with"] = {k: v for k, v in mint["with"].items() if not k.startswith("permission-")}
+wf["jobs"]["extra_mint"] = extra'
+}
+mutate_review_mint_fatal() { job_edit "$1" ai_review_ai_merge 'del step("app_token")["continue-on-error"]'; }
+mutate_drop_mint_warning() {
+  job_edit "$1" ai_review_human_merge_gate 'del steps[steps.index(step("app_token")) + 1]'
+}
+mutate_reader_without_fallback() {
+  job_edit "$1" ai_review_human_merge 'step("self_fix")["env"]["GH_TOKEN"] = "${{ steps.app_token.outputs.token }}"'
+}
+mutate_merge_gate_skips_envelope() {
+  job_edit "$1" ai_review_ai_merge_gate 'step("promote")["if"] = "steps.binding.outputs.bound == '"'true'"'"'
+}
+mutate_merge_gate_branches_on_mint() {
+  job_edit "$1" ai_review_ai_merge_gate 'step("coverage")["if"] += " && steps.app_token.outcome == '"'success'"'"'
+}
+mutate_human_gate_no_label() {
+  job_edit "$1" ai_review_human_merge_gate 'steps[:] = [s for s in steps if "MINT_FAILED" not in (s.get("env") or {})]'
+}
+}
+
+# Each #1026 and #638 mutator must be caught for its own reason, not because the
 # re-serialized copy broke some other check or the guard crashed.
 POST_MINT_MUTATORS=(
   "mutate_post_mint_issues|implement/post_agent_token: mint scope is"
@@ -572,6 +705,19 @@ POST_MINT_MUTATORS=(
   "mutate_guard_fallback_on_tamper|'Fail if this run moved the default branch (pre-#1026 fallback)' runs the checkout's .claude-pipeline/scripts"
   "mutate_result_keeps_agent_evidence|the result-json output must prefer"
   "mutate_hook_stays|remove_pre_push_hook must run after the agent"
+  "mutate_unscope_review_mint|ai_review_human_merge/app_token: mint is unscoped"
+  "mutate_merge_gate_mint_actions|ai_review_ai_merge_gate/app_token: mint scope is"
+  "mutate_merge_gate_no_actions|ai_review_ai_merge_gate/app_token: mint scope is"
+  "mutate_human_gate_extra_scope|ai_review_human_merge_gate/app_token: mint scope is"
+  "mutate_merge_gate_issues_read|ai_review_ai_merge_gate/app_token: mint scope is"
+  "mutate_human_gate_contents_read|ai_review_human_merge_gate/app_token: mint scope is"
+  "mutate_add_unlisted_mint|extra_mint: unlisted mint 'app_token'"
+  "mutate_review_mint_fatal|ai_review_ai_merge/app_token: mint must be continue-on-error"
+  "mutate_drop_mint_warning|ai_review_human_merge_gate: no warning step right after the mint"
+  "mutate_reader_without_fallback|GH_TOKEN has no github.token fallback"
+  "mutate_merge_gate_skips_envelope|ai_review_ai_merge_gate: promote must run only if"
+  "mutate_merge_gate_branches_on_mint|'Recheck plan coverage on the final head' branches on the App token"
+  "mutate_human_gate_no_label|no step labels the issue when the promotion fails after a failed mint"
 )
 for entry in "${POST_MINT_MUTATORS[@]}"; do
   mutator="${entry%%|*}"; want="${entry#*|}"

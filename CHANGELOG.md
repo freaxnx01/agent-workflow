@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **security:** the review jobs and merge gates of `agent-implement.yml` mint App
+  tokens scoped to what each job uses, never `actions: write`, instead of the full
+  installation scope. A failed mint (missing permission, invalid key) is now a
+  warning, and the job continues on `GITHUB_TOKEN`. If the human-merge gate then
+  cannot promote the PR, its issue gets `ai:review-blocked` (#638).
 - **pipeline:** the warning about a PR without a closing-issue reference no longer
   blames the PR's author or points at `PIPELINE_APP_ID`. It says what to check: the
   `Closes #N` keyword, re-saving the body, or closing the issue by hand. Comments and

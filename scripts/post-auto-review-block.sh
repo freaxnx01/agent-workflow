@@ -17,6 +17,7 @@
 #   - review verdict != approve
 #   - the verdict is not bound to the PR head the gate sees (#535, ADR-020)
 #   - plan coverage on the final head is not complete (#535, ADR-020)
+#   - the App token mint failed and the human-merge promotion with it (#638)
 #   - review verdict = approve but check-merge-envelope.sh returned fail
 #
 # Required environment variables:
@@ -54,6 +55,8 @@
 #   REVIEW_JOB_RESULT    needs.<review job>.result (#375). Anything but
 #                        "success" (failure / cancelled) means the review job
 #                        did not finish; the gate still runs and refuses.
+#   MINT_FAILED       "true" iff the human-merge promotion failed after the App
+#                     token could not be minted (#638).
 #   REVIEW_FIRST_VERDICT The review job's first-verdict output, quoted in that
 #                        reason so the operator sees what the review said.
 #
@@ -85,6 +88,7 @@ REVIEW_REASON="${REVIEW_REASON:-}"
 BINDING_REASON="${BINDING_REASON:-}"
 PLAN_COVERAGE="${PLAN_COVERAGE:-}"
 REVIEW_JOB_RESULT="${REVIEW_JOB_RESULT:-}"
+MINT_FAILED="${MINT_FAILED:-false}"
 REVIEW_FIRST_VERDICT="${REVIEW_FIRST_VERDICT:-}"
 
 # Comment-prefix wording differs by mode; reason text is identical.
@@ -122,6 +126,8 @@ elif [[ -n "$BINDING_REASON" ]]; then
   reason="verdict not bound to the PR head — ${BINDING_REASON}"
 elif [[ -n "$PLAN_COVERAGE" && "$PLAN_COVERAGE" != 'complete' ]]; then
   reason="plan coverage on the final head is ${PLAN_COVERAGE}"
+elif [[ "$MINT_FAILED" == 'true' ]]; then
+  reason='the pipeline App token could not be minted, so the approved PR could not be promoted to ready — check the App key and permissions against docs/PIPELINE-APP-SETUP.md'
 else
   gate_note=''
   [[ -n "$FAILED_GATES" ]] && gate_note=" (failed gates: $FAILED_GATES)"

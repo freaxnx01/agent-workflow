@@ -335,14 +335,21 @@ job = jobs.get("ai_review_human_merge_gate") or jobs["gate_human_merge"]
 sibling = jobs.get("ai_review_ai_merge_gate") or jobs["gate_ai_merge"]
 def step(prefix, of=job): return next((s for s in of["steps"] if s["name"].startswith(prefix)), {})
 def mint(of): return step("Mint pipeline App token", of)
+def unscoped(m):
+    return {**m, "with": {k: v for k, v in m.get("with", {}).items() if not k.startswith("permission-")}}
 print(eval(sys.argv[2]))
 PY
 }
 
 # shellcheck disable=SC2016  # the ${{ }} below are workflow expressions
+# agent-implement.yml's gates ask for different scopes on purpose (#638);
+# run-agent-isolation-tests.sh pins each one exactly. All else must be equal.
+assert_equals "$(gate_query agent-implement.yml 'bool(mint(job)) and unscoped(mint(job)) == unscoped(mint(sibling))')" 'True' \
+  "agent-implement.yml mints the App token as its AI-merge gate does, apart from the scope"
+assert_equals "$(gate_query agent-review.yml 'bool(mint(job)) and mint(job) == mint(sibling)')" 'True' \
+  "agent-review.yml mints the App token exactly as its AI-merge gate does"
+# shellcheck disable=SC2016  # the ${{ }} below are workflow expressions
 for wf in agent-implement.yml agent-review.yml; do
-  assert_equals "$(gate_query "$wf" 'bool(mint(job)) and mint(job) == mint(sibling)')" 'True' \
-    "$wf mints the App token exactly as its AI-merge gate does"
   assert_equals "$(gate_query "$wf" 'job.get("env") == sibling.get("env")')" 'True' \
     "$wf exposes PIPELINE_APP_ID to the mint's if:"
   assert_equals "$(gate_query "$wf" 'job["permissions"]')" \

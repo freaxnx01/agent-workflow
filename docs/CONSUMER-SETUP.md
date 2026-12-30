@@ -388,9 +388,12 @@ App* (triggers required checks; stable bot login). To enable:
 
 1. **Create a GitHub App** — Settings → Developer settings → GitHub Apps → New.
    Repository permissions: **Contents: R/W**, **Pull requests: R/W**,
-   **Issues: R/W**, and **Workflows: R/W** if any plan will edit a file under
+   **Issues: R/W**, **Actions: read**, **Checks: read**, **Commit statuses:
+   read**, and **Workflows: R/W** if any plan will edit a file under
    `.github/workflows/` — without it such a push is rejected outright and the
-   run ends with no branch and no PR. No webhook needed. See
+   run ends with no branch and no PR. A job asks for all its permissions at
+   once, so one that is missing fails that job's whole token. If you add a
+   permission later, also accept it on the installation. No webhook needed. See
    [`PIPELINE-APP-SETUP.md`](PIPELINE-APP-SETUP.md) for the full permission
    table and what each one is used for.
 2. **Generate a private key** (downloads a `.pem`) and **install the App** on the

@@ -2195,6 +2195,20 @@ calls="$(cat "$LOG")"; rm -f "$LOG"
 assert_contains "$calls" 'issue comment 42 --repo o/r --body Auto-review held: the review job did not finish (job result: failure; first review verdict: <none>)' \
   "failed review job before find_pr → issue comment names it (#375)"
 
+# #638: the human-merge promotion failed because the App token mint failed. The
+# comment names the mint, not the envelope, and the issue gets its label.
+LOG="$(mktemp)"
+PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
+REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=100 FOUND=true \
+VERDICT=approve REVIEW_JOB_RESULT=success MINT_FAILED=true MODE=human-merge \
+  bash "$POST_BLOCK" >/dev/null
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_contains "$calls" 'pr comment 100 --repo o/r --body Review held: the pipeline App token could not be minted' \
+  "failed mint → block comment names it (#638)"
+assert_not_contains "$calls" 'merge-envelope' "failed mint → not blamed on the envelope (#638)"
+assert_contains "$calls" 'issue edit 42 --repo o/r --add-label ai:review-blocked' \
+  "failed mint → labels ai:review-blocked (#638)"
+
 # A successful review job keeps today's reasons.
 LOG="$(mktemp)"
 PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
@@ -4179,6 +4193,25 @@ out="$(envelope_run env \
         REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true)"
 assert_contains "$out" 'envelope=fail'    "unreadable count + checks not-green → fail (no vacuous pass)"
 assert_contains "$out" 'failed-gates=5'   "  → gate 5 blocks on unreadable+not-green"
+
+# #638: after a failed App token mint the AI-merge gate runs on github.token,
+# through the live gh calls. Checks it cannot read must hold the PR; checks it
+# can read decide as they do for a consumer without App secrets.
+MINT_FM="$(mktemp)"
+printf 'required_status_checks\tHTTP 403: Resource not accessible by integration\n' > "$MINT_FM"
+fallback_envelope() {
+  envelope_run env PATH="$MOCKS:$PATH" GH_MOCK_LOG=/dev/null GH_MOCK_FAIL_MAP="$MINT_FM" \
+    GH_TOKEN=bot-tok PR_NUMBER=42 REPO=o/r PR_BASE_BRANCH=main \
+    PR_AUTHOR='app/my-pipeline' AUTHOR_ALLOWLIST='my-pipeline[bot]' PR_FILES='src/foo.ts' \
+    REPO_ALLOWS_SQUASH=true REPO_ALLOWS_AUTO_MERGE=true
+}
+out="$(fallback_envelope)"
+assert_contains "$out" 'envelope=pass' "github.token fallback, checks readable and green → pass (#638)"
+printf 'pr checks\tHTTP 403: Resource not accessible by integration\n' >> "$MINT_FM"
+out="$(fallback_envelope)"
+assert_contains "$out" 'envelope=fail'  "github.token fallback, checks unreadable → held (#638)"
+assert_contains "$out" 'failed-gates=5' "  → by gate 5"
+rm -f "$MINT_FM"
 
 # Gate 5 (live decision path): invalid REQUIRED_CHECKS_PASS → exit 2
 ec="$(run_capture_ec env \
