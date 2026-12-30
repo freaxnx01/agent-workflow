@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/ai-stats` reports lead time (dispatch → PR, PR → merge) and a change failure rate per review lane, based on `caused-by` markers in bug issues (#1099)
 - Human-merge lane: when the reviewer reports a test gate it could not run (e.g. a manual playtest), the promoted PR is labelled `needs-manual-verification` and the promotion comment names what is owed (#263)
 
+### Changed
+
+- **pipeline:** `claude-timeout-minutes` now defaults to `0` (auto): the agent
+  step's wall-clock cap follows the turn budget (50/80/120/160 turns →
+  10/20/30/40 minutes), at most 5 minutes below the job's `timeout-minutes`. With
+  the default job cap of 30, the top two tiers get 25 minutes. An explicit value is used
+  unchanged. The run log shows both budgets (#311).
+
 ### Fixed
 
 - **self-fix:** the self-fix loop ends itself after 28 minutes instead of being
