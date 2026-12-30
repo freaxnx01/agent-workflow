@@ -10,9 +10,9 @@ This document is written by the pipeline. The operator runs it.
 
 ## Before you start
 
-1. **Reopen #245.** Merging this PR closed it (it carries a `Closes #245`
-   line, per this repo's pipeline convention), but the issue isn't actually
-   resolved until every GitHub scenario below has a result:
+1. **Reopen #245 if it is closed.** Merging the PR that added this runbook
+   does not resolve the issue; it stays open until every GitHub scenario below
+   has a result. On an open issue the command changes nothing:
 
    ```bash
    gh issue reopen 245 --repo freaxnx01/agent-workflow
