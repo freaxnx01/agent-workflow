@@ -431,30 +431,116 @@ for f in agent-yml-no-allowlist agent-yml-allowlist-default agent-yml-allowlist-
     "no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)" "$reason"
 done
 
-# Verify the refusal makes no further API call: check that the protection call count
-# does not increase after the agent-yml-no-app case
-: > "$GH_MOCK_LOG"
-write_map "$FIX/agent-yml-no-app.yml" "$FIX/runs-one.json" "$TMPDIR_T/no-app-call-check.map"
-GH_MOCK_STDOUT_MAP="$TMPDIR_T/no-app-call-check.map" repo_eligible o/r ci.yml >/dev/null 2>&1 || true
-protection_calls="$(grep -c 'protection' "$GH_MOCK_LOG" || true)"
-if (( protection_calls == 0 )); then
-  pass "pipeline-app check makes no extra protection call on refusal"
-else
-  fail "pipeline-app check makes no extra protection call on refusal" "found $protection_calls protection calls"
-fi
+# "Makes no extra gh call" is asserted on the whole call list, not one endpoint:
+# a refusal stops after reading agent.yml, and the eligible path makes exactly
+# the calls it made before the pipeline-App check existed.
+for f in agent-yml-no-app agent-yml-no-allowlist; do
+  : > "$GH_MOCK_LOG"
+  GH_MOCK_STDOUT_MAP="$TMPDIR_T/$f.map" repo_eligible o/r ci.yml >/dev/null 2>&1 || true
+  protection_calls="$(grep -c 'protection' "$GH_MOCK_LOG" || true)"
+  assert_eq "$f refusal makes no protection call" "0" "$protection_calls"
+  assert_eq "$f refusal makes only the agent.yml call" \
+    "repos/o/r/contents/.github/workflows/agent.yml" "$(grep -oE 'repos/o/r[^ ]*' "$GH_MOCK_LOG")"
+  assert_eq "$f refusal makes one gh call in total" "1" "$(wc -l < "$GH_MOCK_LOG")"
+done
 
-# Verify the eligible path makes no extra API call: when pipeline-app check passes,
-# the same set of protection/ruleset queries should follow
 : > "$GH_MOCK_LOG"
-write_map "$FIX/agent-yml-app-explicit.yml" "$FIX/runs-one.json" "$TMPDIR_T/app-eligible-call-check.map"
-GH_MOCK_STDOUT_MAP="$TMPDIR_T/app-eligible-call-check.map" repo_eligible o/r ci.yml >/dev/null 2>&1 || true
-all_calls="$(wc -l < "$GH_MOCK_LOG")"
-agent_yml_calls="$(grep -c 'contents/.github/workflows/agent.yml' "$GH_MOCK_LOG" || true)"
-if (( agent_yml_calls == 1 )); then
-  pass "pipeline-app check makes no extra API call on eligible path (total calls: $all_calls)"
-else
-  fail "pipeline-app check makes no extra API call on eligible path" "agent.yml reads: $agent_yml_calls (expected 1); total calls: $all_calls"
-fi
+rc=0
+GH_MOCK_STDOUT_MAP="$TMPDIR_T/agent-yml-app-explicit.map" repo_eligible o/r ci.yml >/dev/null || rc=$?
+assert_eq "call-list run is eligible" "0" "$rc"
+expected_calls='repos/o/r/contents/.github/workflows/agent.yml
+repos/o/r
+repos/o/r/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=1
+repos/o/r/actions/workflows/ci.yml/runs?event=pull_request&status=completed&per_page=1
+repos/o/r/branches/main/protection'
+assert_eq "eligible path makes exactly the pre-existing gh calls" \
+  "$expected_calls" "$(grep -oE 'repos/o/r[^ ]*' "$GH_MOCK_LOG")"
+assert_eq "eligible path makes five gh calls in total" "5" "$(wc -l < "$GH_MOCK_LOG")"
+
+section "pipeline-author-allowlist parsing (#508)"
+
+# allowlist_verdict <yaml> — "app-bot" or "default-only".
+allowlist_verdict() {
+  if agent_yml_allowlists_app_bot "$1"; then printf 'app-bot'; else printf 'default-only'; fi
+}
+
+assert_eq "inline: both defaults on one line" "default-only" \
+  "$(allowlist_verdict '      pipeline-author-allowlist: github-actions[bot] app/github-actions')"
+assert_eq "inline: default plus an App bot" "app-bot" \
+  "$(allowlist_verdict '      pipeline-author-allowlist: "github-actions[bot] my-app[bot]"')"
+assert_eq "inline: App bot only in a trailing comment" "default-only" \
+  "$(allowlist_verdict '      pipeline-author-allowlist: github-actions[bot] # my-app[bot]')"
+assert_eq "empty value, next key follows" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist:\n      agent: claude')"
+assert_eq "commented-out key" "default-only" \
+  "$(allowlist_verdict '      # pipeline-author-allowlist: my-app[bot]')"
+assert_eq "block: defaults only, ending at end of file" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        github-actions[bot]\n        app/github-actions')"
+assert_eq "block: both defaults on one line" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: >\n        github-actions[bot] app/github-actions')"
+assert_eq "block: quoted default" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        \'github-actions[bot]\'')"
+assert_eq "block: App bot after a blank line" "app-bot" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        github-actions[bot]\n\n        my-app[bot]')"
+
+section "App secret forwarding (#508)"
+
+# forwards_verdict <yaml> — "yes" or "no".
+forwards_verdict() {
+  if agent_yml_forwards_app_secrets "$1"; then printf 'yes'; else printf 'no'; fi
+}
+
+# shellcheck disable=SC2016  # literal Actions expressions
+assert_eq "a non-secrets expression does not count" "no" \
+  "$(forwards_verdict $'      PIPELINE_APP_ID: ${{ inputs.app-id }}\n      PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}')"
+# shellcheck disable=SC2016  # literal Actions expressions
+assert_eq "a differently named repo secret counts" "yes" \
+  "$(forwards_verdict $'      PIPELINE_APP_ID: ${{ secrets.MY_ID }}\n      PIPELINE_APP_PRIVATE_KEY: ${{secrets.MY_KEY}}')"
+
+# The `secrets: inherit` pattern also lives in integration-status.sh, which is
+# installed and run on its own. Pin the two copies to the same answers.
+integration_verdict() {
+  (
+    # shellcheck source=../scripts/lib/integration-status.sh disable=SC1091
+    source "$ROOT/scripts/lib/integration-status.sh"
+    if [[ "$(detect_forwarded_secrets "$1")" == '["*"]' ]]; then printf 'yes'; else printf 'no'; fi
+  )
+}
+for spelling in '    secrets: inherit' '    secrets:   inherit  # all' '    # secrets: inherit' \
+                '    secrets: inherited' '    secrets: "inherit"'; do
+  assert_eq "inherit parity with integration-status.sh: [$spelling]" \
+    "$(integration_verdict "$spelling")" "$(forwards_verdict "$spelling")"
+done
+
+section "the onboarding stub against the gate (#508)"
+
+# Generated by the shipped build_agent_yml, extracted as in
+# run-onboard-stub-tests.sh, so generator and gate cannot disagree unnoticed.
+onboard_stub() {
+  # shellcheck disable=SC2034  # inputs of the sourced generator
+  (
+    AGENT=claude MODEL=claude-sonnet-5 REF=v2 RUNNER_LABELS='["ubuntu-latest"]'
+    PIPELINE_REPO=freaxnx01/agent-workflow AI_MERGE=true HUMAN_MERGE=false
+    # shellcheck disable=SC1090
+    source <(sed -n '/^build_agent_yml()/,/^}/p' "$ROOT/scripts/onboard-consumer.sh")
+    build_agent_yml
+  )
+}
+
+onboard_stub > "$TMPDIR_T/onboard.yml"
+write_map "$TMPDIR_T/onboard.yml" "$FIX/runs-one.json" "$TMPDIR_T/onboard.map"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/onboard.map" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "a freshly generated stub is refused" "1" "$rc"
+assert_eq "only the allowlist is missing from it" \
+  "no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)" "$reason"
+
+sed 's/^\( *\)# pipeline-author-allowlist: .*/\1pipeline-author-allowlist: my-app[bot]/' \
+  "$TMPDIR_T/onboard.yml" > "$TMPDIR_T/onboard-filled.yml"
+write_map "$TMPDIR_T/onboard-filled.yml" "$FIX/runs-one.json" "$TMPDIR_T/onboard-filled.map"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/onboard-filled.map" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "filling in the placeholder makes it eligible" "0" "$rc"
 
 printf '\n%s──────────%s\n' "$C_DIM" "$C_OFF"
 printf 'passed: %d   failed: %d\n' "$PASS" "$FAIL"

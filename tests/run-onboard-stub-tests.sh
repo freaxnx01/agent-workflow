@@ -40,7 +40,7 @@ assert_not_contains() {
   if [[ "$2" != *"$1"* ]]; then pass "$3"; else fail "$3" "unexpectedly present: $1"; fi
 }
 
-# stub <agent> [model] — echoes the generated agent.yml for that agent choice.
+# stub <agent> [model] [AI_MERGE] [HUMAN_MERGE] — echoes the generated agent.yml for that agent choice.
 # Extracts build_agent_yml from the shipped script so the test cannot drift from it.
 stub() {
   local agent="$1" model="${2:-claude-sonnet-5}"
@@ -54,8 +54,8 @@ stub() {
     REF='v2'
     RUNNER_LABELS='["ubuntu-latest"]'
     PIPELINE_REPO='freaxnx01/agent-workflow'
-    AI_MERGE=false
-    HUMAN_MERGE=true
+    AI_MERGE="${3:-false}"
+    HUMAN_MERGE="${4:-true}"
     # shellcheck disable=SC1090
     source <(sed -n '/^build_agent_yml()/,/^}/p' "$SRC")
     build_agent_yml
@@ -177,6 +177,33 @@ for variant in "$out" "$out_oc"; do
   assert_contains 'CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}' "$variant" \
     "stub forwards the personal token"
 done
+
+section "consumer stub — the pipeline App is wired (#508)"
+
+# The secrets are optional in agent-implement.yml, so forwarding them is a no-op
+# until they are set. The allowlist needs the operator's own bot login, so the
+# stub carries a commented placeholder, never an invented value.
+out_ai="$(stub claude claude-sonnet-5 true false)"
+for variant in "$out" "$out_oc" "$out_ai"; do
+  # shellcheck disable=SC2016  # `${{ }}` is Actions expression syntax, not shell
+  assert_contains 'PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}' "$variant" \
+    "stub forwards the App id"
+  # shellcheck disable=SC2016  # as above
+  assert_contains 'PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}' "$variant" \
+    "stub forwards the App private key"
+  assert_contains $'\n      # pipeline-author-allowlist: ' "$variant" \
+    "stub carries the allowlist placeholder, commented out"
+  assert_not_contains $'\n      pipeline-author-allowlist:' "$variant" \
+    "stub sets no allowlist of its own"
+done
+
+if command -v yamllint >/dev/null 2>&1; then
+  if printf '%s\n' "$out_ai" | yamllint -d '{extends: relaxed, rules: {line-length: disable}}' - >/dev/null 2>&1; then
+    pass "generated ai-merge stub is valid YAML"
+  else
+    fail "generated ai-merge stub is valid YAML" "yamllint rejected it"
+  fi
+fi
 
 section "health stub — the daily budget check (#517)"
 

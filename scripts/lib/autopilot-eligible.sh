@@ -22,10 +22,15 @@
 #      a `pipeline-author-allowlist` exists naming an App bot (not just the
 #      default `github-actions[bot]` or `app/github-actions`). Without this,
 #      the PR is authored by github-actions[bot], and its required checks sit at
-#      `action_required`, making gate 5 unreachable unattended (#508). This
-#      enforces gate 1: the PR must be pipeline-authored using an App identity
-#      with its own allowlist (the driver's allowlist from autopilot.conf
-#      augments but does not replace this gate).
+#      `action_required`, making gate 5 unreachable unattended (#508). The
+#      allowlist is what ADR-002 gate 1 matches the PR's author against.
+#
+# (Separate from all three: the driver's allowlist of REPOS in autopilot.conf,
+# enforced before this is called — an outer gate that cannot be flipped from
+# inside a consumer repo. It is also where <gate> comes from: see
+# scripts/lib/autopilot-config.sh. <gate> cannot live in the consumer's
+# agent.yml — the reusable workflow does not declare that input, and
+# workflow_call hard-fails on an undeclared one.)
 #
 # Condition 2 is #263: no auto-merge on a gate that has never run. The gate is
 # named by the operator rather than this script guessing which workflow is
@@ -67,7 +72,9 @@ ruleset_required_check_count() {
 # Check if the agent.yml forwards the pipeline App secrets.
 # Returns 0 if `secrets: inherit` is present, or both PIPELINE_APP_ID and
 # PIPELINE_APP_PRIVATE_KEY are explicitly forwarded. Returns 1 otherwise.
-# Prints nothing either way.
+# Prints nothing either way. The `inherit` pattern is a deliberate copy of the
+# one in integration-status.sh, which is not sourceable here (it sets its own
+# globals); run-autopilot-eligible-tests.sh pins the two to the same answers.
 agent_yml_forwards_app_secrets() {
   local yaml="$1"
   if grep -E '^[[:space:]]*secrets:[[:space:]]*inherit[[:space:]]*(#|$)' <<< "$yaml" >/dev/null; then
@@ -75,12 +82,27 @@ agent_yml_forwards_app_secrets() {
   fi
   local has_id has_key
   # shellcheck disable=SC2016  # $ is literal in the grep pattern
-  has_id="$(grep -c '^[[:space:]]*PIPELINE_APP_ID:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
+  has_id="$(grep -c '^[[:space:]]*PIPELINE_APP_ID:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_][A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
   # shellcheck disable=SC2016  # $ is literal in the grep pattern
-  has_key="$(grep -c '^[[:space:]]*PIPELINE_APP_PRIVATE_KEY:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
+  has_key="$(grep -c '^[[:space:]]*PIPELINE_APP_PRIVATE_KEY:[[:space:]]*\${{[[:space:]]*secrets\.[A-Za-z0-9_][A-Za-z0-9_]*[[:space:]]*}}' <<< "$yaml" || true)"
   if (( has_id > 0 && has_key > 0 )); then
     return 0
   fi
+  return 1
+}
+
+# Check one line of allowlist text for a login that is neither
+# `github-actions[bot]` nor `app/github-actions`. Drops `#` comments and quotes,
+# then splits on whitespace. Returns 0 if there is one, 1 otherwise.
+names_app_bot() {
+  local text="${1%%#*}" entry
+  text="${text//[\"\']/}"
+  while read -r entry; do
+    case "$entry" in
+      ''|'github-actions[bot]'|'app/github-actions') ;;
+      *) return 0 ;;
+    esac
+  done < <(tr -s '[:space:]' '\n' <<< "$text")
   return 1
 }
 
@@ -109,19 +131,7 @@ agent_yml_allowlists_app_bot() {
       if [[ -z "$value" ]] || [[ "$value" =~ ^[\|\>] ]]; then
         in_block=1
       else
-        # Inline value: strip quotes and check each entry
-        value="${value//\'/}"
-        value="${value//\"/}"
-        value="${value%%#*}"  # Remove comments
-        value="${value%"${value##*[![:space:]]}"}"  # Remove trailing whitespace
-
-        # Split on whitespace and check each entry
-        local entry
-        while read -r entry; do
-          if [[ -n "$entry" ]] && [[ "$entry" != "github-actions[bot]" ]] && [[ "$entry" != "app/github-actions" ]]; then
-            return 0
-          fi
-        done <<< "$(echo "$value" | tr -s '[:space:]' '\n')"
+        if names_app_bot "$value"; then return 0; fi
         return 1
       fi
     elif (( in_block )); then
@@ -136,13 +146,8 @@ agent_yml_allowlists_app_bot() {
       fi
 
       # Process indented lines
-      if (( line_indent > key_indent )); then
-        local entry="${line//[[:space:]]/}"
-        entry="${entry%%#*}"  # Remove comments
-
-        if [[ -n "$entry" ]] && [[ "$entry" != "github-actions[bot]" ]] && [[ "$entry" != "app/github-actions" ]]; then
-          return 0
-        fi
+      if (( line_indent > key_indent )) && names_app_bot "$line"; then
+        return 0
       fi
     fi
   done <<< "$yaml"

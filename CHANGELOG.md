@@ -13,6 +13,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **autopilot:** a repo whose `agent.yml` does not forward the pipeline App
+  secrets, or has no `pipeline-author-allowlist` naming the App bot, is skipped
+  with `no pipeline App — checks cannot run unattended` instead of spending a run
+  that can never merge. `onboard-consumer.sh` now forwards both secrets and emits
+  the allowlist as a commented placeholder to fill in (#508).
 - **enrich:** the headless blockers hit running `/enrich` unattended. Issue
   comments are read with `--json comments` instead of flaky text mode; every
   label edit runs under `with_backoff` — including the lock release on the

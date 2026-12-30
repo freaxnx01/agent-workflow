@@ -356,6 +356,11 @@ build_agent_yml() {
   # agent-implement.yml declares them — release ordering applies.
   secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_TEAM }}'
   secrets_block+=$'\n      CLAUDE_CODE_OAUTH_TOKEN_PERSONAL: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_PERSONAL }}'
+  # Always emitted, same reasoning as NTFY_* (#508). Optional: unset, the
+  # pipeline falls back to GITHUB_TOKEN. Without these lines the autopilot
+  # refuses the repo, because required checks never run on the pipeline's PR.
+  secrets_block+=$'\n      PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}'
+  secrets_block+=$'\n      PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}'
 
   with_block=$'      issue-number: ${{ github.event.issue.number }}'
   with_block+=$'\n      runner-labels: '"'$RUNNER_LABELS'"
@@ -369,10 +374,13 @@ build_agent_yml() {
   with_block+=$'\n      agent: '"$AGENT"
   [[ "$AI_MERGE" == true ]] && with_block+=$'\n      ai-review-ai-merge: true'
   [[ "$HUMAN_MERGE" == true ]] && with_block+=$'\n      ai-review-human-merge: true'
-  # NOTE: when ai-review-ai-merge is enabled, the repo must also set up
-  # PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY secrets and add a
-  # pipeline-author-allowlist to this workflow; see docs/PIPELINE-APP-SETUP.md.
-  # This stub does not auto-emit those fields; they must be added by hand.
+  # Commented placeholder: the login is the operator's own App, so it cannot be
+  # filled in here. Emitted for every lane — once the App secrets are set, the
+  # default allowlist no longer matches the pipeline's PRs (#508).
+  with_block+=$'\n      # Required once the PIPELINE_APP_* secrets are set: name your App\'s bot,'
+  with_block+=$'\n      # or the pipeline cannot find its own PR and the autopilot skips this repo.'
+  with_block+=$'\n      # See docs/PIPELINE-APP-SETUP.md in '"$PIPELINE_REPO."
+  with_block+=$'\n      # pipeline-author-allowlist: <app-name>[bot]'
 
   cat <<YAML
 name: Claude
