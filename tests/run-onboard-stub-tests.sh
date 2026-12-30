@@ -178,23 +178,19 @@ for variant in "$out" "$out_oc"; do
     "stub forwards the personal token"
 done
 
-section "consumer stub — the pipeline App is wired (#508)"
+section "consumer stub — the pipeline App block is emitted disabled (#508)"
 
-# The secrets are optional in agent-implement.yml, so forwarding them is a no-op
-# until they are set. The allowlist needs the operator's own bot login, so the
-# stub carries a commented placeholder, never an invented value.
+# Forwarding the secrets while the allowlist is still the default breaks a repo
+# that already has them set: the PR becomes App-authored and find-pipeline-pr.sh
+# no longer finds it. So all three lines ship commented out, as one block.
 out_ai="$(stub claude claude-sonnet-5 true false)"
 for variant in "$out" "$out_oc" "$out_ai"; do
-  # shellcheck disable=SC2016  # `${{ }}` is Actions expression syntax, not shell
-  assert_contains 'PIPELINE_APP_ID: ${{ secrets.PIPELINE_APP_ID }}' "$variant" \
-    "stub forwards the App id"
-  # shellcheck disable=SC2016  # as above
-  assert_contains 'PIPELINE_APP_PRIVATE_KEY: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}' "$variant" \
-    "stub forwards the App private key"
-  assert_contains $'\n      # pipeline-author-allowlist: ' "$variant" \
-    "stub carries the allowlist placeholder, commented out"
-  assert_not_contains $'\n      pipeline-author-allowlist:' "$variant" \
-    "stub sets no allowlist of its own"
+  active="$(grep -vE '^[[:space:]]*#' <<< "$variant")"
+  assert_not_contains 'PIPELINE_APP' "$active" "stub does not activate the App"
+  assert_not_contains 'pipeline-author-allowlist' "$active" "stub sets no allowlist of its own"
+  for key in PIPELINE_APP_ID PIPELINE_APP_PRIVATE_KEY pipeline-author-allowlist; do
+    assert_contains $'\n      # '"$key: " "$variant" "stub carries $key, commented out"
+  done
 done
 
 if command -v yamllint >/dev/null 2>&1; then

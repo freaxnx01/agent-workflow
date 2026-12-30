@@ -466,7 +466,9 @@ allowlist_verdict() {
 
 assert_eq "inline: both defaults on one line" "default-only" \
   "$(allowlist_verdict '      pipeline-author-allowlist: github-actions[bot] app/github-actions')"
-assert_eq "inline: default plus an App bot" "app-bot" \
+# find-pipeline-pr.sh and check-merge-envelope.sh take one login per LINE of the
+# decoded value, so two logins on one line match no author at all.
+assert_eq "inline: default plus an App bot on one line" "default-only" \
   "$(allowlist_verdict '      pipeline-author-allowlist: "github-actions[bot] my-app[bot]"')"
 assert_eq "inline: App bot only in a trailing comment" "default-only" \
   "$(allowlist_verdict '      pipeline-author-allowlist: github-actions[bot] # my-app[bot]')"
@@ -480,6 +482,22 @@ assert_eq "block: both defaults on one line" "default-only" \
   "$(allowlist_verdict $'      pipeline-author-allowlist: >\n        github-actions[bot] app/github-actions')"
 assert_eq "block: quoted default" "default-only" \
   "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        \'github-actions[bot]\'')"
+assert_eq "inline: quoted App bot with a comment" "app-bot" \
+  "$(allowlist_verdict "      pipeline-author-allowlist: 'my-app[bot]' # ours")"
+assert_eq "inline: the unfilled placeholder" "default-only" \
+  "$(allowlist_verdict '      pipeline-author-allowlist: <app-name>[bot]')"
+assert_eq "inline: bare spelling of the default" "default-only" \
+  "$(allowlist_verdict '      pipeline-author-allowlist: github-actions')"
+assert_eq "literal block: default plus an App bot on one line" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        github-actions[bot] my-app[bot]')"
+assert_eq "literal block: a # comment is part of the entry" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        my-app[bot] # ours')"
+assert_eq "literal block with a chomping indicator" "app-bot" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: |-\n        github-actions[bot]\n        my-app[bot]\n      agent: claude')"
+assert_eq "folded block: lines are joined into one entry" "default-only" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: >\n        github-actions[bot]\n        my-app[bot]')"
+assert_eq "folded block: a single login" "app-bot" \
+  "$(allowlist_verdict $'      pipeline-author-allowlist: >-\n        my-app[bot]\n      agent: claude')"
 assert_eq "block: App bot after a blank line" "app-bot" \
   "$(allowlist_verdict $'      pipeline-author-allowlist: |\n        github-actions[bot]\n\n        my-app[bot]')"
 
@@ -532,15 +550,44 @@ write_map "$TMPDIR_T/onboard.yml" "$FIX/runs-one.json" "$TMPDIR_T/onboard.map"
 rc=0
 reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/onboard.map" repo_eligible o/r ci.yml)" || rc=$?
 assert_eq "a freshly generated stub is refused" "1" "$rc"
-assert_eq "only the allowlist is missing from it" \
-  "no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)" "$reason"
+assert_eq "because it does not forward the App secrets" \
+  "no pipeline App — checks cannot run unattended (agent.yml does not forward PIPELINE_APP_ID and PIPELINE_APP_PRIVATE_KEY)" "$reason"
 
-sed 's/^\( *\)# pipeline-author-allowlist: .*/\1pipeline-author-allowlist: my-app[bot]/' \
-  "$TMPDIR_T/onboard.yml" > "$TMPDIR_T/onboard-filled.yml"
+# enable_app_block <key>... — uncomments and fills in the named lines of the
+# generated App block on stdin, as the operator would.
+enable_app_block() {
+  local key value script=''
+  for key in "$@"; do
+    value="\${{ secrets.$key }}"
+    [[ "$key" == pipeline-author-allowlist ]] && value='my-app[bot]'
+    script+="s/^\\( *\\)# $key: .*/\\1$key: $value/;"
+  done
+  sed "$script"
+}
+
+enable_app_block PIPELINE_APP_ID PIPELINE_APP_PRIVATE_KEY pipeline-author-allowlist \
+  < "$TMPDIR_T/onboard.yml" > "$TMPDIR_T/onboard-filled.yml"
 write_map "$TMPDIR_T/onboard-filled.yml" "$FIX/runs-one.json" "$TMPDIR_T/onboard-filled.map"
 rc=0
 reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/onboard-filled.map" repo_eligible o/r ci.yml)" || rc=$?
-assert_eq "filling in the placeholder makes it eligible" "0" "$rc"
+assert_eq "enabling the whole block makes it eligible" "0" "$rc"
+
+enable_app_block PIPELINE_APP_ID PIPELINE_APP_PRIVATE_KEY \
+  < "$TMPDIR_T/onboard.yml" > "$TMPDIR_T/onboard-half.yml"
+write_map "$TMPDIR_T/onboard-half.yml" "$FIX/runs-one.json" "$TMPDIR_T/onboard-half.map"
+rc=0
+reason="$(GH_MOCK_STDOUT_MAP="$TMPDIR_T/onboard-half.map" repo_eligible o/r ci.yml)" || rc=$?
+assert_eq "enabling only the secrets is still refused" "1" "$rc"
+assert_eq "and names the missing allowlist" \
+  "no pipeline App — checks cannot run unattended (agent.yml has no pipeline-author-allowlist naming the App bot)" "$reason"
+
+# detect_forwarded_secrets counts commented lines too, so the block must not
+# spell out a secrets expression, or /integration would report the App as wired.
+assert_eq "integration-status.sh does not see the App secrets as forwarded" "[]" "$(
+  # shellcheck source=../scripts/lib/integration-status.sh disable=SC1091
+  source "$ROOT/scripts/lib/integration-status.sh"
+  detect_forwarded_secrets "$(cat "$TMPDIR_T/onboard.yml")" | jq -c 'map(select(startswith("PIPELINE_APP")))'
+)"
 
 printf '\n%s──────────%s\n' "$C_DIM" "$C_OFF"
 printf 'passed: %d   failed: %d\n' "$PASS" "$FAIL"

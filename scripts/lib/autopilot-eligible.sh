@@ -91,67 +91,60 @@ agent_yml_forwards_app_secrets() {
   return 1
 }
 
-# Check one line of allowlist text for a login that is neither
-# `github-actions[bot]` nor `app/github-actions`. Drops `#` comments and quotes,
-# then splits on whitespace. Returns 0 if there is one, 1 otherwise.
-names_app_bot() {
-  local text="${1%%#*}" entry
-  text="${text//[\"\']/}"
-  while read -r entry; do
-    case "$entry" in
-      ''|'github-actions[bot]'|'app/github-actions') ;;
-      *) return 0 ;;
-    esac
-  done < <(tr -s '[:space:]' '\n' <<< "$text")
-  return 1
+# Print the entries of the agent.yml's pipeline-author-allowlist, one per line,
+# as find-pipeline-pr.sh and check-merge-envelope.sh will see them: they split
+# the decoded YAML value on newlines ONLY. So a `|` block yields one entry per
+# line, verbatim (`#` and quotes included), while an inline value and a `>`
+# block yield a single entry — two logins in one entry match no author.
+# Blank lines in a `>` block really do separate entries; joining them anyway
+# errs towards refusing. Prints nothing when the key is absent or empty.
+allowlist_entries() {
+  awk '
+    { sub(/\r$/, "") }
+    !in_block && /^[ \t]*pipeline-author-allowlist:/ {
+      match($0, /^[ \t]*/); key_indent = RLENGTH
+      value = $0
+      sub(/^[^:]*:[ \t]*/, "", value)
+      sub(/(^|[ \t]+)#.*$/, "", value)
+      sub(/[ \t]+$/, "", value)
+      if (value == "" || value ~ /^[|>]/) {
+        literal = (value ~ /^[|]/); in_block = 1; next
+      }
+      if (value ~ /^".*"$/ || value ~ /^\047.*\047$/) value = substr(value, 2, length(value) - 2)
+      print value
+      exit
+    }
+    in_block {
+      if ($0 ~ /^[ \t]*$/) next
+      match($0, /^[ \t]*/)
+      if (RLENGTH <= key_indent) exit
+      if (!block_indent) block_indent = RLENGTH
+      entry = substr($0, block_indent + 1)
+      if (literal) print entry
+      else folded = (folded == "" ? entry : folded " " entry)
+    }
+    END { if (folded != "") print folded }
+  ' <<< "$1"
+}
+
+# Check if one allowlist entry is a login other than the default. Compares in
+# the finder's normalized form, where `app/x`, `x[bot]` and `x` are the same.
+is_app_bot_login() {
+  local login="$1"
+  [[ "$login" =~ ^(app/)?[A-Za-z0-9_-]+(\[bot\])?$ ]] || return 1
+  login="${login#app/}"
+  [[ "${login%\[bot\]}" != github-actions ]]
 }
 
 # Check if the agent.yml has a pipeline-author-allowlist naming an App bot.
-# Returns 0 if the allowlist exists and contains at least one entry that is
-# neither `github-actions[bot]` nor `app/github-actions`. Returns 1 otherwise.
-# Prints nothing either way.
+# Returns 0 if at least one entry is a login other than `github-actions[bot]`
+# (in any spelling). Returns 1 otherwise. Prints nothing either way.
 agent_yml_allowlists_app_bot() {
-  local yaml="$1"
-  local line
-  local in_block=0 key_indent
-
-  while IFS= read -r line; do
-    if [[ "$line" =~ ^[[:space:]]*pipeline-author-allowlist: ]]; then
-      key_indent=$(echo "$line" | sed -n 's/^\( *\).*/\1/p' | wc -c)
-      key_indent=$((key_indent - 1))
-
-      # Check if there's an inline value
-      local value="${line#*pipeline-author-allowlist:}"
-
-      # Remove leading/trailing whitespace
-      value="${value#"${value%%[![:space:]]*}"}"  # Remove leading whitespace
-      value="${value%"${value##*[![:space:]]}"}"  # Remove trailing whitespace
-
-      # If value is empty, | or >, it's a block scalar
-      if [[ -z "$value" ]] || [[ "$value" =~ ^[\|\>] ]]; then
-        in_block=1
-      else
-        if names_app_bot "$value"; then return 0; fi
-        return 1
-      fi
-    elif (( in_block )); then
-      # Check if this line is indented more than the key
-      local line_indent
-      line_indent=$(echo "$line" | sed -n 's/^\( *\).*/\1/p' | wc -c)
-      line_indent=$((line_indent - 1))
-
-      # If we hit a non-indented line, stop
-      if (( line_indent <= key_indent )) && [[ -n "${line//[[:space:]]/}" ]]; then
-        return 1
-      fi
-
-      # Process indented lines
-      if (( line_indent > key_indent )) && names_app_bot "$line"; then
-        return 0
-      fi
-    fi
-  done <<< "$yaml"
-
+  local entries entry
+  entries="$(allowlist_entries "$1")"
+  while IFS= read -r entry; do
+    if is_app_bot_login "$entry"; then return 0; fi
+  done <<< "$entries"
   return 1
 }
 

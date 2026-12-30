@@ -391,8 +391,8 @@ The process's own exit code, distinct from the per-line outcomes above:
 ## Prerequisite for the game repos
 
 Before any `game-*` repo is allowlisted it needs re-onboarding with
-`onboard-consumer.sh --ai-review-ai-merge`, and then its
-`pipeline-author-allowlist` placeholder filled in with the App's bot login — the
+`onboard-consumer.sh --ai-review-ai-merge`, and then the
+commented pipeline App block in its `agent.yml` enabled and filled in — the
 lane refuses the repo until then ([PIPELINE-APP-SETUP.md](PIPELINE-APP-SETUP.md)
 step 7). As of 2026-09-21 game-tschau-sepp is
 pinned at `@v2` with a deprecated `pre-preview: true` and a stub still named
