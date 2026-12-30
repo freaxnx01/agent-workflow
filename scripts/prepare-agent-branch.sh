@@ -42,7 +42,8 @@
 #   GITHUB_RUN_ATTEMPT  read when set (see above).
 #   REPO, AUTHOR_ALLOWLIST, GH_TOKEN, PIPELINE_PRS_JSON  passed through to
 #                     find-pipeline-pr.sh. REPO and GH_TOKEN also read the
-#                     merge base of the PR and the default branch.
+#                     merge base of the PR and the default branch, and the
+#                     newest issue/PR number.
 # Output, on stdout and in $GITHUB_OUTPUT:
 #   branch=<name>       the branch HEAD is on now
 #   pr-number=<n>       the PR being continued; empty for a fresh branch
@@ -60,6 +61,8 @@ set -euo pipefail
 IFS=$'\n\t'
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=scripts/lib/gh-retry.sh
+source "$HERE/lib/gh-retry.sh"
 
 if [[ -z "${ISSUE_NUMBER:-}" || -z "${DEFAULT_BRANCH:-}" ]]; then
   printf 'error: ISSUE_NUMBER and DEFAULT_BRANCH must be set\n' >&2
@@ -138,10 +141,11 @@ merge_base() {
   printf '%s' "$sha"
 }
 
-# newest_number — the repo's newest issue or PR number, or returns 1.
+# newest_number — the repo's newest issue or PR number, or returns 1. Retried:
+# without it an older PR may be taken for this run's.
 newest_number() {
   local n
-  n="$(gh api "repos/${REPO:-${GITHUB_REPOSITORY:-}}/issues?state=all&sort=created&direction=desc&per_page=1" 2>/dev/null \
+  n="$(with_backoff gh api "repos/${REPO:-${GITHUB_REPOSITORY:-}}/issues?state=all&sort=created&direction=desc&per_page=1" 2>/dev/null \
     | jq -r '.[0].number // ""' 2>/dev/null)" || return 1
   [[ "$n" =~ ^[0-9]+$ ]] || return 1
   printf '%s' "$n"

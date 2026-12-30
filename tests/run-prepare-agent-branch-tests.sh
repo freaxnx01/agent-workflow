@@ -101,7 +101,7 @@ run_prepare() {
     cd "$WORK" || exit 99
     env ISSUE_NUMBER=1284 DEFAULT_BRANCH=main RUN_ID=42 REPO=o/r PIPELINE_PRS_JSON='[]' \
       PATH="$MOCKS:$PATH" GH_MOCK_LOG="$T/gh.log" GH_MOCK_STDOUT_MAP="$T/map" \
-      GH_MOCK_FAIL_MAP="$T/fail" FIND_PR_RETRY_SLEEP_CMD=: \
+      GH_MOCK_FAIL_MAP="$T/fail" FIND_PR_RETRY_SLEEP_CMD=: GH_RETRY_SLEEP_CMD=: \
       GITHUB_OUTPUT="$T/out" "$@" bash "$SCRIPT"
   ) >"$T/log" 2>&1 || ec=$?
   printf '%s' "$ec" > "$T/ec"
@@ -353,6 +353,7 @@ assert_eq "baseline: the newest number on a fresh branch" "1500" "$(output pr-ba
 printf 'repos/o/r/issues?\tHTTP 502\n' > "$T/fail"
 run_prepare
 assert_eq "baseline unknown: exit 0" "0" "$(cat "$T/ec")"
+assert_eq "baseline unknown: a transient failure is retried" "3" "$(grep -c 'repos/o/r/issues?' "$T/gh.log")"
 assert_eq "baseline unknown: the output is present and empty" "pr-baseline=" "$(grep '^pr-baseline=' "$T/out" || true)"
 assert_contains "baseline unknown: warns" "$(cat "$T/log")" "an older pull request may be reported"
 run_prepare PIPELINE_PRS_JSON="$(prs_json fix/deleted)"
