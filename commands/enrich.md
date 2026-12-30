@@ -523,6 +523,34 @@ line, or one that names files only in its step prose, makes the whole plan
 unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
 writing-plans this rule explicitly.
 
+**The plan records the commit it was written against.** A plan can sit queued
+for hours before a runner picks it up, and in that window code it targets can
+change underneath it — the implementation contract tells the agent to trust
+the plan's line numbers and diffs rather than re-read files, so a stale plan
+is followed verbatim (#274). Resolve the baseline before invoking
+writing-plans:
+
+```bash
+git fetch origin && git merge-base HEAD origin/main
+```
+
+Not `HEAD`: it carries this run's own spec commit from Step 3, which has not
+been pushed yet. Not the commit that will add the plan file itself: a file
+cannot contain the SHA of the commit that creates it. Open the plan's
+`## Global Constraints` section with this line, substituting the resolved SHA
+for `<sha>` and the dirs resolved below for `<specs-dir>`/`<plans-dir>`:
+
+```markdown
+- **Baseline is `origin/main` at `<sha>`.** Before implementing, check the plan
+  still applies: `git log --oneline <sha>..origin/main -- . ':!<specs-dir>' ':!<plans-dir>'`
+  — empty output means nothing outside the enrichment docs has changed since the
+  plan was written; otherwise re-read the files the listed commits touch.
+```
+
+The specs/plans dirs are excluded because Step 5 always lands this run's own
+spec/plan commit after the baseline, which would otherwise make the drift
+check non-empty on every plan ever written. Tell writing-plans the baseline rule explicitly.
+
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
 writing-plans' generic ending, not the end of `/enrich`. `/enrich`'s own
@@ -861,6 +889,17 @@ awk '/^## Implementation Plan/{p=1} p && /^###? Task [0-9]+/{if (t && !f) print 
 If it prints a task, add the line to the plan file and the composed body before
 writing.
 
+Also assert that the inlined plan carries the baseline line from Step 4. The
+elision rules already keep Global Constraints verbatim (see *When the plan
+does not fit* below), so an elided body passes this check too; it must print
+nothing:
+
+```bash
+[[ $(sed -n '/^## Implementation Plan/,$p' <composed-body-file> \
+     | grep -Ec '^- \*\*Baseline is `origin/main` at `[0-9a-f]{40}`\.\*\*') -ge 1 ]] \
+  || echo "plan has no baseline line — add it (Step 4) to the plan file and the body"
+```
+
 ```bash
 gh issue edit $ISSUE --body-file <composed-body-file>
 ```
@@ -1174,6 +1213,34 @@ line, or one that names files only in its step prose, makes the whole plan
 `unverifiable`, and the AI-merge job then never runs — the PR goes green and sits
 unmerged (game-rhyflitzer, night run 2026-12-07: 11 of 55 ready plans). Tell
 writing-plans this rule explicitly.
+
+**The plan records the commit it was written against.** A plan can sit queued
+for hours before a runner picks it up, and in that window code it targets can
+change underneath it — the implementation contract tells the agent to trust
+the plan's line numbers and diffs rather than re-read files, so a stale plan
+is followed verbatim (#274). Resolve the baseline before invoking
+writing-plans:
+
+```bash
+git fetch origin && git merge-base HEAD origin/main
+```
+
+Not `HEAD`: it carries this run's own spec commit from Step 3, which has not
+been pushed yet. Not the commit that will add the plan file itself: a file
+cannot contain the SHA of the commit that creates it. Open the plan's
+`## Global Constraints` section with this line, substituting the resolved SHA
+for `<sha>` and the dirs resolved below for `<specs-dir>`/`<plans-dir>`:
+
+```markdown
+- **Baseline is `origin/main` at `<sha>`.** Before implementing, check the plan
+  still applies: `git log --oneline <sha>..origin/main -- . ':!<specs-dir>' ':!<plans-dir>'`
+  — empty output means nothing outside the enrichment docs has changed since the
+  plan was written; otherwise re-read the files the listed commits touch.
+```
+
+The specs/plans dirs are excluded because Step 5 always lands this run's own
+spec/plan commit after the baseline, which would otherwise make the drift
+check non-empty on every plan ever written. Tell writing-plans the baseline rule explicitly.
 
 **Do not stop at writing-plans' own handoff prompt — don't even print it.**
 That skill ends by asking "Subagent-Driven or Inline Execution?"; that is
