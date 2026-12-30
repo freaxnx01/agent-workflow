@@ -2092,6 +2092,59 @@ GITHUB_OUTPUT="$GO" GH_MOCK_LOG="$LOG" bash "$VERIFY_MOCK" >/dev/null
 out="$(cat "$GO")"; rm -f "$LOG" "$GO"
 assert_contains "$out" 'outcome-label=ai:review-blocked' "the blocked label is reported distinctly (#490)"
 
+# #846: labels taken off the issue are reported apart from the outcome label.
+LOG="$(mktemp)"; GO="$(mktemp)"
+printf 'pr ready 9999 --repo o/r\nissue edit 42 --repo o/r --remove-label ai:review-blocked --remove-label ai:review-failed\nissue edit 42 --repo o/r --remove-label ai:review-blocked\n' > "$LOG"
+GITHUB_OUTPUT="$GO" GH_MOCK_LOG="$LOG" bash "$VERIFY_MOCK" >/dev/null
+out="$(cat "$GO")"; rm -f "$LOG" "$GO"
+assert_equals "$(grep '^cleared-labels=' <<<"$out" || true)" 'cleared-labels=ai:review-blocked,ai:review-failed' \
+  "remove-label lines → cleared-labels, in order and deduplicated (#846)"
+assert_equals "$(grep '^outcome-label=' <<<"$out")" 'outcome-label=' "remove-label lines never set outcome-label (#846)"
+
+LOG="$(mktemp)"; GO="$(mktemp)"
+printf 'issue edit 42 --repo o/r --add-label ai:review-blocked\npr comment 9 --repo o/r --body --remove-label x\n' > "$LOG"
+GITHUB_OUTPUT="$GO" GH_MOCK_LOG="$LOG" bash "$VERIFY_MOCK" >/dev/null
+out="$(cat "$GO")"; rm -f "$LOG" "$GO"
+assert_equals "$(grep '^cleared-labels=' <<<"$out" || true)" 'cleared-labels=' "block path → cleared-labels empty (#846)"
+
+GO="$(mktemp)"
+GITHUB_OUTPUT="$GO" GH_MOCK_LOG=/no/such/file bash "$VERIFY_MOCK" >/dev/null
+out="$(cat "$GO")"; rm -f "$GO"
+assert_equals "$(grep '^cleared-labels=' <<<"$out" || true)" 'cleared-labels=' "unreadable log → cleared-labels empty (#846)"
+
+section "clear-review-blocked — remove stale outcome labels on promote (#846)"
+
+CLEAR_BLOCK="$ROOT/scripts/clear-review-blocked.sh"
+
+LOG="$(mktemp)"; rc=0
+PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" REPO=o/r ISSUE_NUMBER=42 bash "$CLEAR_BLOCK" >/dev/null || rc=$?
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_equals "$rc" "0" "clear → exit 0 (#846)"
+assert_equals "$(grep '^issue edit' <<<"$calls" || true)" \
+  'issue edit 42 --repo o/r --remove-label ai:review-blocked --remove-label ai:review-failed' \
+  "promote → removes both outcome labels in one edit (#846)"
+assert_not_contains "$calls" 'ai:runner-blocked' "promote → leaves ai:runner-blocked alone (#846)"
+# gh refuses the whole edit when a named label does not exist in the repo.
+assert_equals "$(sed -n 's/^label create \([^ ]*\) .*/\1/p; s/^issue edit .*/edit/p' <<<"$calls" | paste -sd, -)" \
+  'ai:review-blocked,ai:review-failed,edit' "both labels are ensured before the edit (#846)"
+
+LOG="$(mktemp)"; rc=0
+out="$(PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" REPO=o/r ISSUE_NUMBER='' bash "$CLEAR_BLOCK")" || rc=$?
+calls="$(cat "$LOG")"; rm -f "$LOG"
+assert_contains "$out" 'skipping' "empty ISSUE_NUMBER → skips (#846)"
+assert_equals "$rc:$calls" "0:" "empty ISSUE_NUMBER → exit 0, no gh call (#846)"
+
+LOG="$(mktemp)"; FM="$(mktemp)"; rc=0
+printf 'issue edit\tHTTP 403: Resource not accessible\n' > "$FM"
+out="$(PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" GH_MOCK_FAIL_MAP="$FM" REPO=o/r ISSUE_NUMBER=42 bash "$CLEAR_BLOCK" 2>&1)" || rc=$?
+rm -f "$LOG" "$FM"
+assert_contains "$out" '::warning::could not clear review-block labels on #42: HTTP 403: Resource not accessible' \
+  "gh failure → warns with gh's error (#846)"
+assert_equals "$rc" "0" "gh failure → still exit 0 (#846)"
+
+rc=0; REPO='' ISSUE_NUMBER=42 bash "$CLEAR_BLOCK" >/dev/null 2>&1 || rc=$?
+assert_equals "$rc" "2" "missing REPO → exit 2 (#846)"
+
 section "post-auto-review-block — reason selection + PR-vs-issue addressing"
 
 POST_BLOCK="$ROOT/scripts/post-auto-review-block.sh"

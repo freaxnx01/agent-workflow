@@ -2667,6 +2667,7 @@ jobs:
         run: bash .claude-pipeline/scripts/check-merge-envelope.sh
 
       - name: Promote draft to ready + enable auto-merge
+        id: promote
         if: steps.binding.outputs.bound == 'true' && steps.envelope.outputs.envelope == 'pass'
         env:
           # The App token, not github.token: a merge github.token arms runs as
@@ -2679,6 +2680,15 @@ jobs:
         run: |
           gh pr ready "$PR_NUMBER" --repo "$REPO"
           gh pr merge "$PR_NUMBER" --repo "$REPO" --auto --squash --match-head-commit "$HEAD_SHA"
+
+      - name: Clear stale review-block label
+        # #846: an approve that promotes supersedes an earlier refusal's label.
+        if: steps.promote.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+        run: bash .claude-pipeline/scripts/clear-review-blocked.sh
 
       - name: Mark issue blocked when review or envelope refuses
         # Fires on every refusal path: self-mod guard, missing PR,
@@ -3169,6 +3179,7 @@ jobs:
         run: bash .claude-pipeline/scripts/plan-coverage-step.sh
 
       - name: Promote draft to ready (human-merge — no auto-merge)
+        id: promote
         if: steps.binding.outputs.bound == 'true' && (inputs.dry-run || steps.coverage.outputs.coverage != 'partial')
         env:
           # #788: the App token promotes; the comment and label stay on
@@ -3181,6 +3192,15 @@ jobs:
           # `${{ }}` inside `run:`. Empty or `[]` keeps the pre-#263 comment.
           UNVERIFIABLE: ${{ needs.ai_review_human_merge.outputs.unverifiable }}
         run: bash .claude-pipeline/scripts/promote-human-merge.sh
+
+      - name: Clear stale review-block label
+        # #846: an approve that promotes supersedes an earlier refusal's label.
+        if: steps.promote.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+        run: bash .claude-pipeline/scripts/clear-review-blocked.sh
 
       - name: Mark issue blocked when review refuses or PR missing
         if: |
