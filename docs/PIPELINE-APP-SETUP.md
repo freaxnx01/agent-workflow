@@ -226,7 +226,7 @@ The review side after a failed mint (#638):
 - **Human-merge gate** usually cannot promote the PR (#788). The job then fails,
   and a comment names the mint and the issue gets `ai:review-blocked`.
 
-The step summary and a `::warning::` name it, so check
+Each job names it in a `::warning::` (`implement` also in its step summary), so check
 there first if a run that used to be App-authored suddenly isn't.
 
 ## If you skip this
