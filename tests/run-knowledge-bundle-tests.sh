@@ -223,8 +223,13 @@ job() { awk -v j="$1" '$0 ~ "^  "j":$"{f=1;next} f && /^  [a-z_-]+:$/{exit} f' "
 J="$(job bundle)"
 assert_contains "$W" "workflow_dispatch:" "dispatch trigger"
 assert_contains "$W" "schedule:" "nightly schedule trigger"
-assert_contains "$W" "- '!docs/generated/**'" "push trigger excludes the generated directory"
-assert_contains "$W" "- 'docs/knowledge-bundle.txt'" "push trigger names the list file"
+# No push trigger (#609): every regen PR auto-merges and moves main, which
+# leaves every open PR BEHIND under "require branches up to date". Scoped to the
+# `on:` block, because "push" is a legitimate word in the rest of the file.
+triggers="$(awk '/^on:/{f=1;print;next} f && /^[^ #]/{exit} f' "$WF" 2>/dev/null || true)"
+assert_contains "$triggers" "workflow_dispatch:" "on: block keeps the dispatch trigger"
+assert_contains "$triggers" "- cron: '17 3 * * *'" "on: block keeps the nightly cron"
+assert_not_contains "$triggers" "push" "no push trigger — regen PRs would leave open PRs BEHIND"
 assert_contains "$W" "group: knowledge-bundle" "concurrency group"
 top="$(awk '/^jobs:/{exit} {print}' "$WF" 2>/dev/null || true)"
 assert_contains "$top" $'permissions:\n  contents: read' "workflow permissions are contents: read"
