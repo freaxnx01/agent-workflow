@@ -199,7 +199,13 @@ Then dispatch to the matching phase below.
      Step 6 does (it is the source of truth for that block). Never pipe the read
      straight into the filter, which skips the fetch's guard. Without the strip a
      re-run appends a second `## Acceptance Criteria` instead of replacing the
-     first (#499),
+     first (#499). When this is a bug issue and the investigation traced the
+     defect to a merged PR, append `<!-- caused-by: owner/repo#N -->` to
+     `kept-body.md` the same way `/enrich` Step 6 does: on its own line at the
+     end, above where `## Acceptance Criteria` goes, and never a second line
+     for the same cause. `/ai-stats` reads it for the change failure rate
+     (#1099). **Never guess the cause**: without evidence leave the marker
+     out, and don't ask for it,
    - an `## Acceptance Criteria` section as a `- [ ]` checklist,
    - an `## Implementation Plan` section with the **full plan content inlined
      verbatim** (not a link) — read `plan=` and paste its contents in, so the

@@ -171,6 +171,8 @@ one is the usual way this gets misquoted.
 | **Shipped by the pipeline** | shipped issues ÷ **dispatched issues** | `/ai-funnel` |
 | **Per dispatch shipped** | shipped issues ÷ **dispatch attempts** | `/ai-stats` |
 | **First-attempt shipped** | shipped on attempt 1 ÷ issues dispatched once | `/ai-stats` |
+| **Lead time** | median/p90 seconds, dispatch → PR opened, and PR opened → merged | `/ai-stats` |
+| **Change failure rate** | failed ÷ shipped issues whose 14-day window has closed, per lane | `/ai-stats` |
 
 The first two are **the same measure** — `ai-stats.sh`'s record set is
 dispatched-only (`select(.dispatches | length > 0)`, `:174`), so its denominator

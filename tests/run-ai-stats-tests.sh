@@ -151,6 +151,44 @@ assert_eq "$(jq -rs --arg repo "acme/alpha" "$(shape_program)" <<< "$CAPPED_PAGE
             | jq -c '.label_events_capped')" 'true' \
   "a full label-event page is flagged as capped"
 
+# --- shaping: PRs and caused-by (#1099) --------------------------------------
+
+section "shaping — PRs and caused-by (#1099)"
+
+FAIL_FIXTURE="$ROOT/tests/fixtures/ai-stats-graphql-failures.json"
+FAIL_RECORDS="$(jq -rs --arg repo "acme/alpha" "$(shape_program)" "$FAIL_FIXTURE" | jq -s '.')"
+FAIL_BUGS="$(jq -rs --arg repo "acme/alpha" "$(bugs_program)" "$FAIL_FIXTURE" | jq -s '.')"
+ATTACHED="$(jq -n --argjson r "$FAIL_RECORDS" --argjson b "$FAIL_BUGS" '{records:$r, bugs:$b}' | jq "$(attach_program)")"
+
+rec() { jq -c --argjson n "$1" ".[] | select(.issue == \$n) | $2" <<< "$ATTACHED"; }
+bug() { jq -c --argjson n "$1" '.[] | select(.issue == $n) | .causes' <<< "$FAIL_BUGS"; }
+
+assert_eq "$(rec 501 .prs)" \
+  '[{"repo":"acme/alpha","number":901,"created_at":"2026-11-01T10:30:00Z","merged_at":"2026-11-01T12:00:00Z"}]' \
+  "a PR named by both sources yields one prs entry with its timestamps"
+assert_eq "$(rec 501 .shipped_prs)" '[901]' "shipped_prs stays an array of numbers"
+assert_eq "$(rec 502 '.prs[0].repo')" '"acme/beta"' "a PR in another repo keeps its own repo"
+assert_eq "$(rec 503 .prs)" '[{"repo":"acme/alpha","number":903,"created_at":null,"merged_at":null}]' \
+  "missing timestamps are null and the repo falls back to the scanned one"
+assert_eq "$(jq -c 'map(.issue)' <<< "$FAIL_BUGS")" '[510,511,512,513,515]' \
+  "fix titles and the bug label make a bug issue, a chore does not"
+assert_eq "$(bug 510)" '["acme/alpha#901"]' "a marker is read and lower-cased"
+assert_eq "$(bug 511)" '["acme/alpha#501","acme/beta#902"]' "several markers are read, CRLF included"
+assert_eq "$(bug 512)" '[]' "a ref without owner/repo is not a marker"
+assert_eq "$(bug 513)" '[]' "a marker in prose or below an enrich heading is ignored"
+assert_eq "$(bug 515)" '[]' "a null body is an unmarked bug"
+assert_eq "$(rec 501 '[.failure_refs[].ref]')" '["acme/alpha#510","acme/alpha#511"]' \
+  "a cause may name the PR or the issue it closed"
+assert_eq "$(rec 502 .failure_refs)" \
+  '[{"ref":"acme/alpha#511","at":"2026-11-06T10:00:00Z","merged_at":"2026-11-01T12:00:00Z"}]' \
+  "a cross-repo cause is matched on the PR's repo"
+assert_eq "$(rec 503 .failure_refs)" '[]' "no marker, no failure ref"
+
+# shellcheck disable=SC2329,SC2034  # gh and REPOS are used by collect(), sourced from ai-stats.sh
+COLLECTED="$(gh() { cat "$FAIL_FIXTURE"; }; REPOS=(acme/alpha); collect)"
+assert_eq "$(jq -c '[(.records | length), (.bugs | length)]' <<< "$COLLECTED")" '[3,5]' \
+  "collect returns records and bugs from one read of the pages"
+
 # --- derivation: lane, source, enrichment (#843) -----------------------------
 
 section "derivation — lane, source, enrichment (#843)"
@@ -216,6 +254,49 @@ assert_eq "$(jq -c '.[] | select(.issue == 1) | [.lane,.source,.enrichment_sourc
   '["unknown","unknown","unknown","unknown",1]' \
   "a dump from before #843 grades with every new field unknown"
 assert_eq "$(grade_of "$OLD" 1)" "A" "old dumps still grade as before"
+
+# --- derivation: lead time and failure (#1099) -------------------------------
+
+section "derivation — lead time and failure (#1099)"
+
+derive() { # <record overrides as JSON> [extra ai-stats args...] -> the five fields
+  local file overrides="$1"; shift; file="$(mktemp)"
+  jq -n --argjson o "$overrides" '[{repo:"acme/alpha", issue:1, title:"t", state:"CLOSED",
+    dispatches:["2026-11-01T10:00:00Z"], shipped_prs:[901], runs:[],
+    prs:[{repo:"acme/alpha",number:901,created_at:"2026-11-01T10:30:00Z",merged_at:"2026-11-01T12:00:00Z"}],
+    failure_refs:[]} + $o]' > "$file"
+  AI_STATS_NOW="${NOW:-2026-12-01T00:00:00Z}" bash "$SCRIPT" --from "$file" --json "$@" \
+    | jq -c '.[0] | [.dispatch_to_pr_s, .pr_to_merge_s, .failure, .failure_window, .failed_by]'
+  rm -f "$file"
+}
+ref_at() { printf '{"failure_refs":[{"ref":"acme/alpha#9","at":"%s","merged_at":"2026-11-01T12:00:00Z"}]}' "$1"; }
+
+assert_eq "$(derive '{}')" '[1800,5400,"none","closed",[]]' "shipped, window closed, no known failure"
+assert_eq "$(derive "$(ref_at 2026-11-05T10:00:00Z)")" '[1800,5400,"failed","closed",["acme/alpha#9"]]' \
+  "a bug opened inside the window is a failure"
+assert_eq "$(derive "$(ref_at 2026-11-15T12:00:00Z)")" '[1800,5400,"failed","closed",["acme/alpha#9"]]' \
+  "exactly 14 days still counts"
+assert_eq "$(derive "$(ref_at 2026-11-15T12:00:01Z)")" '[1800,5400,"none","closed",[]]' \
+  "one second later does not"
+assert_eq "$(derive "$(ref_at 2026-11-01T11:00:00Z)")" '[1800,5400,"none","closed",[]]' \
+  "a bug opened before the merge does not count"
+assert_eq "$(NOW=2026-11-05T00:00:00Z derive '{}')" '[1800,5400,"none","open",[]]' \
+  "a recent merge has an open window"
+assert_eq "$(derive '{"prs":[
+    {"repo":"acme/alpha","number":901,"created_at":"2026-11-01T10:30:00Z","merged_at":"2026-11-01T12:00:00Z"},
+    {"repo":"acme/alpha","number":902,"created_at":"2026-11-01T11:00:00Z","merged_at":"2026-11-01T13:30:00Z"}]}')" \
+  '[1800,10800,"none","closed",[]]' "several PRs: earliest creation, latest merge"
+assert_eq "$(derive '{"dispatches":["2026-11-01T10:00:00Z","2026-11-01T10:20:00Z"]}' --since 2026-11-01T10:10:00Z)" \
+  '[1800,5400,"none","closed",[]]' "--since does not move the start of the lead time"
+assert_eq "$(derive '{"prs":[{"repo":"acme/alpha","number":901,"created_at":null,"merged_at":null}]}')" \
+  '[null,null,"unknown","unknown",[]]' "missing timestamps read unknown"
+assert_eq "$(derive '{"dispatches":["2026-11-01T11:00:00Z"]}')" '[null,5400,"none","closed",[]]' \
+  "a PR older than the first dispatch has no dispatch-to-PR time"
+assert_eq "$(derive '{"shipped_prs":[],"prs":[]}')" '[null,null,"unknown","unknown",[]]' \
+  "an unshipped issue has no lead time and no failure state"
+assert_eq "$(jq -c '.[] | select(.issue == 1 and .repo == "acme/alpha")
+    | [.dispatch_to_pr_s,.pr_to_merge_s,.failure,.failure_window,.failed_by]' <<< "$OLD")" \
+  '[null,null,"unknown","unknown",[]]' "a dump from before #1099 reads unknown throughout"
 
 # --- report rendering: the provenance tables (#843) --------------------------
 #
@@ -344,6 +425,68 @@ assert_contains "$REPORT" "acme/beta#5"         "per-issue table names repo and 
 assert_contains "$REPORT" '$0.40'               "money renders trailing cents"
 # shellcheck disable=SC2016  # literal dollar amounts, not expansions
 assert_not_contains "$REPORT" '$0.4 '           "money never renders a single decimal"
+
+# --- report rendering: lead time and failure (#1099) -------------------------
+
+section "report rendering — lead time and failure (#1099)"
+
+DORA_FILE="$(mktemp)"
+jq -n '
+  def rec($n; $lane; $merged; $refs): {repo:"acme/alpha", issue:$n, title:"t", state:"CLOSED",
+    dispatches:["2026-11-01T10:00:00Z"], shipped_prs:[$n], runs:[],
+    prs:[{repo:"acme/alpha", number:$n, created_at:"2026-11-01T10:10:00Z", merged_at:$merged}],
+    failure_refs:[$refs[] | {ref:"acme/alpha#99", at:., merged_at:$merged}],
+    review_events:[{at:"2026-11-01T09:00:00Z", label:$lane, added:true}],
+    label_events_capped:false, dispatch_markers:[]};
+  [ rec(1; "ai-review-ai-merge";    "2026-11-01T11:10:00Z"; []),
+    rec(2; "ai-review-ai-merge";    "2026-11-01T12:10:00Z"; ["2026-11-02T00:00:00Z"]),
+    rec(3; "ai-review-ai-merge";    "2026-11-25T10:10:00Z"; ["2026-11-26T00:00:00Z"]),
+    rec(4; "ai-review-human-merge"; "2026-11-04T10:10:00Z"; []),
+    rec(5; "ai-review-human-merge"; null;                   []),
+    (rec(6; "ai-review-human-merge"; "2026-11-04T10:10:00Z"; []) | del(.failure_refs)) ]' > "$DORA_FILE"
+DORA_REPORT="$(AI_STATS_NOW=2026-12-01T00:00:00Z bash "$SCRIPT" --from "$DORA_FILE")"
+rm -f "$DORA_FILE"
+
+assert_contains "$DORA_REPORT" "| Dispatch → PR opened | 10m | 10m | 5 | 1 |" "lead time: first segment, one unknown"
+assert_contains "$DORA_REPORT" "| PR opened → merged | 3d | 24d | 5 | 1 |"     "lead time: second segment"
+assert_contains "$DORA_REPORT" "| ai-merge | 1 | 2 | 50% | 1 (1) | 0 |"        "failure rate counts closed windows only"
+assert_contains "$DORA_REPORT" "| human-merge | 0 | 1 | 0% | 0 (0) | 2 |"      "unknown stays out of the rate"
+assert_contains "$DORA_REPORT" "Unmarked bug issues: not recorded in this dump" "--from has no bug count"
+
+assert_contains "$REPORT" "| Dispatch → PR opened | - | - | 0 | 5 |" "an old dump renders with unknown lead times"
+
+# shellcheck disable=SC2329  # gh is used by collect(), sourced from ai-stats.sh
+LIVE_REPORT="$(gh() { cat "$FAIL_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha)"
+assert_contains "$LIVE_REPORT" "Unmarked bug issues: 3 of 5" "a live report counts bugs without a valid marker"
+# shellcheck disable=SC2329  # gh is used by collect(), sourced from ai-stats.sh
+LIVE_SINCE="$(gh() { cat "$FAIL_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha --since 2026-11-06)"
+assert_contains "$LIVE_SINCE" "Unmarked bug issues: 3 of 4" "--since applies to the bug issue's creation date"
+
+# Linux caps a single argument at 128 KiB. Two real repos already exceed that,
+# so records and bugs must reach jq through files, never through --argjson.
+BIG_FIXTURE="$(mktemp)"
+jq -c '.data.repository.issues.nodes |= [range(0; 400) as $k | .[]
+         | .number += $k * 1000 | if $k > 0 then .body = null else . end]' \
+  "$FAIL_FIXTURE" > "$BIG_FIXTURE"
+# shellcheck disable=SC2317,SC2329  # gh is a mock, called inside main
+BIG_REPORT="$(gh() { cat "$BIG_FIXTURE"; }; AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha 2>&1)" || true
+rm -f "$BIG_FIXTURE"
+assert_contains "$BIG_REPORT" "**Issues:** 1200" "collection survives more data than one argument can hold"
+assert_contains "$BIG_REPORT" "Unmarked bug issues: 1998 of 2000" "the bug list survives it too"
+
+# gh prints the pages it already has before a later page fails.
+PARTIAL_ERR="$(mktemp)"
+# shellcheck disable=SC2317,SC2329  # gh is a mock, called inside main
+PARTIAL_REPORT="$(gh() { cat "$FAIL_FIXTURE"; printf '{"data":{"repository":null}}\n{"data":'; return 1; }
+  AI_STATS_NOW=2026-12-01T00:00:00Z main --repo acme/alpha 2>"$PARTIAL_ERR")" || true
+assert_contains "$PARTIAL_REPORT" "**Issues:** 3" "a failure on a later page keeps the pages already read"
+assert_contains "$PARTIAL_REPORT" "Unmarked bug issues: 3 of 5" "and keeps their bug issues"
+assert_contains "$(cat "$PARTIAL_ERR")" "acme/alpha" "and warns that the repo is incomplete"
+rm -f "$PARTIAL_ERR"
+
+EMPTY_FILE="$(mktemp)"; echo '[]' > "$EMPTY_FILE"
+assert_contains "$(bash "$SCRIPT" --from "$EMPTY_FILE")" "| PR opened → merged | - | - | 0 | 0 |" "no records, no division error"
+rm -f "$EMPTY_FILE"
 
 # --- enrichment correlation -------------------------------------------------
 
