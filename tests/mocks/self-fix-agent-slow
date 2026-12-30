@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+#
+# self-fix-agent-slow — self-fix-pr.sh FIX_AGENT_CMD mock for Layer-1 tests:
+# edits a file, then runs past any short deadline (#1109).
+set -euo pipefail
+IFS=$'\n\t'
+printf 'half done\n' >> file.txt
+sleep 30
