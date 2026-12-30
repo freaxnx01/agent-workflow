@@ -3520,6 +3520,26 @@ assert_contains "$out" 'pr-number=50' "SKIP_FORK_PRS=1 passes over a fork's PR"
 out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PIPELINE_PRS_JSON="$fp_forks")"
 assert_contains "$out" 'pr-number=51' "without SKIP_FORK_PRS the selection is unchanged"
 
+# PR_NUMBER_ABOVE (#1102): a run on a fresh branch must not get a PR that
+# existed before it. 51 is a fork's.
+fp_stale='[{"number":40,"isDraft":true,"isCrossRepository":false,"headRefOid":"a","author":{"login":"github-actions[bot]"},"body":"Closes #42"},{"number":50,"isDraft":true,"isCrossRepository":false,"headRefOid":"b","author":{"login":"github-actions[bot]"},"body":"Closes #42"},{"number":51,"isDraft":true,"isCrossRepository":true,"headRefOid":"c","author":{"login":"github-actions[bot]"},"body":"Closes #42"}]'
+fp_new="$(jq -c '. + [.[0] | .number = 61 | .headRefOid = "new"]' <<<"$fp_stale")"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON="$fp_stale" 2>/dev/null)"
+assert_contains "$out" 'found=false' "PR_NUMBER_ABOVE passes over every older PR (#1102)"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=51 PIPELINE_PRS_JSON="$fp_stale" 2>/dev/null)"
+assert_contains "$out" 'found=false' "PR_NUMBER_ABOVE excludes the number itself (#1102)"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON="$fp_new")"
+assert_contains "$out" 'pr-number=61' "PR_NUMBER_ABOVE keeps a newer PR (#1102)"
+out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE= PIPELINE_PRS_JSON="$fp_stale")"
+assert_contains "$out" 'pr-number=51' "an empty PR_NUMBER_ABOVE changes nothing (#1102)"
+err="$(ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON="$fp_stale" bash "$FIND_PR" 2>&1 >/dev/null)"
+assert_contains "$err" '::warning' "a passed-over older PR is reported (#1102)"
+assert_contains "$err" '51' "the warning names the older PR (#1102)"
+err="$(ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=60 PIPELINE_PRS_JSON='[]' bash "$FIND_PR" 2>&1 >/dev/null)"
+assert_equals "$err" "" "no older PR, no warning (#1102)"
+ec="$(run_capture_ec env ISSUE_NUMBER=42 REPO=o/r PR_NUMBER_ABOVE=x PIPELINE_PRS_JSON='[]' bash "$FIND_PR")"
+assert_equals "$ec" "2" "PR_NUMBER_ABOVE that is not a number exits 2 (#1102)"
+
 ec="$(run_capture_ec env REPO=o/r bash "$FIND_PR")"
 assert_equals "$ec" "2" "missing ISSUE_NUMBER → exit 2"
 
@@ -3539,6 +3559,10 @@ out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
 assert_contains "$out" 'found=true'      "PR mode: allowlisted draft closing one issue → found"
 assert_contains "$out" 'issue-number=42' "PR mode: issue derived from closingIssuesReferences"
 assert_contains "$out" 'head-sha=deadbeef' "PR mode: emits the PR's current head"
+
+out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r PR_NUMBER_ABOVE=999999 \
+  PIPELINE_PR_JSON="$(pr_json 'app/github-actions' true false OPEN "$REF42" '')")"
+assert_contains "$out" 'found=true' "PR mode ignores PR_NUMBER_ABOVE (#1102)"
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
   PIPELINE_PR_JSON="$(pr_json 'github-actions[bot]' true false OPEN '[]' 'Closes #42')")"
