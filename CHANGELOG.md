@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **setup:** `link-commands.sh --link` no longer changes the mode of the checkout's own
+  `scripts/autopilot.sh` through the symlink. In the implementing agent's sandbox that
+  file is read-only, so `tests/run-script-tests.sh` died there without a summary and
+  pipeline runs in this repo spent their turns on re-running it.
+
 - **enrich:** the workflow-file guard also reads a plan's `**Files:**` line and the
   list under it. A workflow file named only there used to pass both the `/enrich`
   warning and the `/gh:implement` stop, and the run ended in a rejected push (#1106).

@@ -130,11 +130,11 @@ driver_dest="$DRIVER_DEST_DIR/autopilot.sh"
 if [ "$mode" = "copy" ]; then
   rm -f "$driver_dest"     # dest may be a symlink from a prior install → cp would error
   cp -f "$DRIVER_SRC" "$driver_dest"
+  chmod 755 "$driver_dest" # copies only: through the symlink it would chmod the checkout
   echo "  copied  scripts/autopilot.sh"
 else
   ln -sfn "$DRIVER_SRC" "$driver_dest"
   echo "  linked  scripts/autopilot.sh"
 fi
-chmod 755 "$driver_dest"
 
 echo "✓ done — agent-workflow console commands installed (e.g. /enrich, /route, /capture-idea)"
