@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **route:** `/route` asks for the weekly Claude usage, shows it, and prefers OpenCode and Sonnet over Claude direct-assign and Opus when usage is high (#192)
 - `/ai-stats` reports lead time (dispatch → PR, PR → merge) and a change failure rate per review lane, based on `caused-by` markers in bug issues (#1099)
 - Human-merge lane: when the reviewer reports a test gate it could not run (e.g. a manual playtest), the promoted PR is labelled `needs-manual-verification` and the promotion comment names what is owed (#263)
 

@@ -58,6 +58,7 @@ abc|100|unknown
 80|soon|unknown
 96|-3|unknown
 50|-3|unknown
+150|100|unknown
 CASES
 assert_eq "no arguments -> unknown" "unknown" "$(usage_pressure_for)"
 

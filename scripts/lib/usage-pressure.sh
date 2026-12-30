@@ -6,7 +6,7 @@
 # Thresholds, from the operator decision of 2026-12-22 (D2/D3 apply to /route
 # output only — see issue #192):
 #   high     used >= USAGE_HIGH_PCT and hours-to-reset > USAGE_HIGH_MIN_HOURS,
-#            or used >= USAGE_CRITICAL_PCT regardless of reset
+#            or used >= USAGE_CRITICAL_PCT with a valid or empty reset
 #   ok       everything else with a valid percent
 #   unknown  missing or malformed input, or a percent in [USAGE_HIGH_PCT,
 #            USAGE_CRITICAL_PCT) with no reset time to judge it by
