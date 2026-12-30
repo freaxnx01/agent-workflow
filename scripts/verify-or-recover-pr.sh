@@ -21,7 +21,8 @@
 # persisted, as before #1026), PIPELINE_SERVER_URL (the trusted remote),
 # PR_NUMBER_ABOVE (#1102: prepare-agent-branch.sh's pr-baseline output —
 # passed through to find-pipeline-pr.sh's step 2 lookup so a run on a fresh
-# branch does not report a PR that predates it; empty means any PR counts).
+# branch does not report a PR that predates it; empty means any PR counts. The
+# same holds for a PR `gh pr create` says already exists for the branch).
 #
 # #1026 hardening: the agent wrote this checkout's .git/config and attributes,
 # so no git command that runs in it ever has a token in its environment. Both
@@ -103,6 +104,23 @@ emit() {
   fi
 }
 
+# existing_pr_counts <gh output> — may the PR that `gh pr create` says already
+# exists be reported as this run's? With a baseline only when its number is
+# known and higher (#1102): the agent may have pushed to a refused PR's branch.
+# Sets PR_NUMBER_OUT then. Without a baseline any PR counts, as before.
+existing_pr_counts() {
+  [[ -n "${PR_NUMBER_ABOVE:-}" ]] || return 0
+  local number
+  number="$(sed -n 's#.*/pull/\([0-9][0-9]*\).*#\1#p' <<< "$1" | tail -1)"
+  if [[ -n "$number" ]] && (( 10#$number > 10#$PR_NUMBER_ABOVE )); then
+    PR_NUMBER_OUT="$number"
+    return 0
+  fi
+  printf '::warning title=Older pull request ignored::PR %s already exists for the branch of this run but is not known to be opened by it, so it is not reported.\n' \
+    "${number:-(unknown number)}" >&2
+  return 1
+}
+
 # Open the draft PR for $1 (head branch) with body $2. Echoes nothing; returns
 # the classification via the global PR_CREATE_RESULT: created | exists | failed.
 open_draft_pr() {
@@ -121,6 +139,7 @@ open_draft_pr() {
     [[ "$PR_NUMBER_OUT" =~ ^[0-9]+$ ]] || PR_NUMBER_OUT=''
   elif grep -qi 'already exists' <<< "$out"; then
     PR_CREATE_RESULT=exists
+    existing_pr_counts "$out" || PR_CREATE_RESULT=failed
   else
     PR_CREATE_RESULT=failed
   fi
@@ -135,7 +154,7 @@ fi
 # 2. Does a pipeline PR already exist?
 pr_out="$(post_agent_gh "$gh_token" env ISSUE_NUMBER="$ISSUE_NUMBER" REPO="$REPO" \
   PIPELINE_PRS_JSON="${PIPELINE_PRS_JSON:-}" PR_NUMBER_ABOVE="${PR_NUMBER_ABOVE:-}" \
-  bash "$HERE/find-pipeline-pr.sh" 2>/dev/null || printf 'found=false')"
+  bash "$HERE/find-pipeline-pr.sh" || printf 'found=false')"
 if [[ "$pr_out" == *"found=true"* ]]; then
   # find-pipeline-pr.sh already knows the number; it reports all four fields on
   # a single space-separated line, so match `pr-number=` anywhere on it.

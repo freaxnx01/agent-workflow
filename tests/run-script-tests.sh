@@ -5047,6 +5047,22 @@ assert_contains "$out" 'pr-present=false'      "old PR + no new work → no PR r
 out="$(vr_fresh PIPELINE_PRS_JSON="$(jq -c '. + [.[0] | .number = 21]' <<<"$vr_old")")"
 assert_contains "$out" 'pr-number=21'          "the agent's own new PR is reported (#1102)"
 assert_not_contains "$out" 'pr create'         "  → and no second one is opened (#1102)"
+# `gh pr create` answers "already exists": that PR counts only when it is newer.
+vr_exists() { # <text after "already exists">
+  local ctr; ctr="$(mktemp)"
+  vr_fresh GH_MOCK_PR_CREATE_FAIL_TIMES=9 GH_MOCK_PR_CREATE_CTR="$ctr" \
+    GH_MOCK_PR_CREATE_STDERR="a pull request for branch \"x\" into branch \"main\" already exists$1"
+  rm -f "$ctr"
+}
+out="$(vr_exists $':\nhttps://github.com/o/r/pull/17')"
+assert_contains "$out" 'pr-present=false'      "the branch's own PR is the refused one → not reported (#1102)"
+out="$(vr_exists $':\nhttps://github.com/o/r/pull/21')"
+assert_contains "$out" 'pr-present=true'       "the branch's PR is newer (search lag) → reported (#1102)"
+assert_contains "$out" 'pr-number=21'          "  → with its number (#1102)"
+assert_contains "$(vr_exists '')" 'pr-present=false' "an existing PR of unknown number is not vouched for (#1102)"
+err="$(SALVAGE_APPLY=0 PATH="$MOCKS:$PATH" env ISSUE_NUMBER=42 REPO=o/r DEFAULT_BRANCH=main PR_NUMBER_ABOVE=20 \
+  BRANCH=main WORKTREE_DIRTY=false PIPELINE_PRS_JSON="$vr_old" bash "$VERIFY" 2>&1 >/dev/null)"
+assert_contains "$err" 'PR 17 closes issue 42 but was opened before this run' "verify's log names the ignored PR (#1102)"
 
 # Missing required env → exit 2.
 ec="$(run_capture_ec env REPO=o/r IS_ERROR=false bash "$VERIFY")"
