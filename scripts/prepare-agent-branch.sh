@@ -141,15 +141,20 @@ merge_base() {
   printf '%s' "$sha"
 }
 
-# newest_number — the repo's newest issue or PR number, or returns 1. Retried:
-# without it an older PR may be taken for this run's.
-newest_number() {
-  local n
-  n="$(with_backoff gh api "repos/${REPO:-${GITHUB_REPOSITORY:-}}/issues?state=all&sort=created&direction=desc&per_page=1" 2>/dev/null \
-    | jq -r '.[0].number // ""' 2>/dev/null)" || return 1
+# read_newest_number — one attempt at the repo's newest issue or PR number. Prints
+# it, or nothing and fails: gh writes an error body to stdout, which must not
+# reach the output of the next attempt. gh's stderr decides about a retry.
+read_newest_number() {
+  local json n
+  json="$(gh api "repos/${REPO:-${GITHUB_REPOSITORY:-}}/issues?state=all&sort=created&direction=desc&per_page=1")" || return 1
+  n="$(jq -r '.[0].number // ""' <<< "$json" 2>/dev/null)" || return 1
   [[ "$n" =~ ^[0-9]+$ ]] || return 1
   printf '%s' "$n"
 }
+
+# newest_number — the same, retried: without it an older PR may be taken for
+# this run's.
+newest_number() { with_backoff read_newest_number 2>/dev/null; }
 
 # pr_baseline <refused number|''> — the higher of the refused PR's number and
 # the repo's newest issue/PR number, or nothing when neither is known (#1102).

@@ -356,6 +356,24 @@ assert_eq "baseline unknown: exit 0" "0" "$(cat "$T/ec")"
 assert_eq "baseline unknown: a transient failure is retried" "3" "$(grep -c 'repos/o/r/issues?' "$T/gh.log")"
 assert_eq "baseline unknown: the output is present and empty" "pr-baseline=" "$(grep '^pr-baseline=' "$T/out" || true)"
 assert_contains "baseline unknown: warns" "$(cat "$T/log")" "an older pull request may be reported"
+# gh prints an error body to stdout: it must not mix with the retry's answer.
+mkdir -p "$T/htmlbin"
+cat > "$T/htmlbin/gh" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *'repos/o/r/issues?'* ]]; then
+  if [[ ! -e "$T/html-sent" ]]; then
+    : > "$T/html-sent"
+    printf '<html><body>502 Bad Gateway</body></html>\n'
+    printf 'gh: HTTP 502\n' >&2
+    exit 1
+  fi
+  cat "$T/newest.json"; exit 0
+fi
+exec "$MOCKS/gh" "\$@"
+EOF
+chmod +x "$T/htmlbin/gh"
+run_prepare PATH="$T/htmlbin:$MOCKS:$PATH"
+assert_eq "baseline: an HTML error body does not spoil the retry" "1500" "$(output pr-baseline)"
 run_prepare PIPELINE_PRS_JSON="$(prs_json fix/deleted)"
 assert_eq "baseline unknown: the refused PR's number" "1297" "$(output pr-baseline)"
 rm -f "$T/fail"
