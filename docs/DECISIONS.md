@@ -2697,7 +2697,9 @@ the bar where nothing else catches a mistake.
 
 ## ADR-029 — The agent commits; a separate job pushes (2026-12-30)
 
-**Status:** accepted, **not yet implemented**. #554 tracks the implementation.
+**Status:** accepted, **not yet implemented**.
+**Tracking:** [#554](https://github.com/freaxnx01/agent-workflow/issues/554)
+
 Until it ships, the agents still hold a write token.
 
 **Context.** ADR-020 moved the pipeline's decisions into gate jobs and listed the
@@ -2709,13 +2711,18 @@ can influence, so a prompt injection can use whatever token the agent can reach
   the agent pushes with it (#430). That mint is scoped to contents, pull requests
   and issues, plus workflows by opt-in (#592 F8), which bounds the damage but does
   not remove the token.
-+ In `ai_review_ai_merge` and `ai_review_human_merge` the mint passes no
-  `permission-*` input, so the token carries every permission of the
-  installation. `scripts/self-fix-pr.sh` writes it into the remote URL of the
-  clone the fix agent works in.
++ In `ai_review_ai_merge` and `ai_review_human_merge` the mint is scoped the
+  same way (contents, pull requests and issues, plus workflows by opt-in,
+  #638), which bounds the damage but does not remove the write token.
+  `scripts/self-fix-pr.sh` writes it into the remote URL of the clone the fix
+  agent works in.
 
-**Decision.** No step that runs an agent gets a write token: not in its
-environment, not in `.git/config`, not in a remote URL.
+**Scope: the GitHub lanes.** The Azure DevOps lane keeps the agent holding and
+pushing with a write credential (`scripts/implement-azdo.sh`,
+`AZURE_DEVOPS_EXT_PAT` / `SYSTEM_ACCESSTOKEN`); item 4 below defers it.
+
+**Decision.** In the GitHub lanes, no step that runs an agent gets a write
+token: not in its environment, not in `.git/config`, not in a remote URL.
 
 1. The agent's job is read-only and checks out with `persist-credentials: false`.
    The agent commits locally. It neither pushes nor opens the PR.
