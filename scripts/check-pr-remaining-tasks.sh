@@ -17,7 +17,8 @@
 #                                  Task 2: not started
 # Only opening labels count, so a test step that mentions a task is not one, and
 # neither is a title such as "Task 2 — retry-pending guard". Checked boxes, code
-# fences and code spans are ignored.
+# fences, code spans and HTML comments are ignored, and "None." ends a Remaining
+# list. Known limit: a fence nested in a longer fence closes it early.
 #
 # Plain POSIX awk (mawk on some runners): no \b, no {m,n}.
 #
@@ -71,9 +72,18 @@ remaining_tasks() {
     }
     line ~ /^ *(```|~~~)/ { fenced = !fenced; next }
     fenced { next }
+    in_comment {
+      if (!(end = index(line, "-->"))) next
+      line = substr(line, end + 3)
+      in_comment = 0
+    }
+    {
+      gsub(/`[^`]*`/, "", line)
+      gsub(/<!--([^-]|-[^-])*-->/, "", line)
+      if (start = index(line, "<!--")) { line = substr(line, 1, start - 1); in_comment = 1 }
+    }
     {
       bold = line ~ /^ *(\*\*|__).*(\*\*|__):? *$/
-      gsub(/`[^`]*`/, "", line)
       gsub(/\*\*|__/, "", line)
       heading = bold || line ~ /^ *#+ /
       is_row = line ~ /^ *[|]/
@@ -85,6 +95,7 @@ remaining_tasks() {
       sub(/^[ \t]+/, "", line)
     }
 
+    line ~ /^none[. ]*$/ { in_remaining = 0; next }
     line ~ /^\[x\]/ { next }
     line ~ /^\[ \]/ {
       sub(/^\[ \][ \t]*/, "", line)

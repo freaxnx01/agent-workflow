@@ -52,23 +52,28 @@ emit() {
 # A result that already failed is false: its subtype names the real cause.
 #
 #   $gap     up to 80 characters of the same sentence (a dot inside a file name
-#            does not end one) that name no person, review, CI or merge: waiting
-#            for those is what a finished run does.
-#   $cmd     what the agent waits for; CODE stands for a code span.
+#            does not end one) that name no person, review, PR, CI or merge:
+#            waiting for those is what a finished run does.
+#   $cmd     what the agent waits for, unless it runs in CI or on the PR; CODE
+#            stands for a code span.
 #   $done    a clause that says the command ended.
 announces_wait() {
   # shellcheck disable=SC2016  # $gap, $cmd, ... are jq variables
   jq -r '
-    "(?:(?!\\.\\s|\\b(?:you|your|ci|manual|human|operator|maintainer|reviewers?|review|approval|merged?)\\b)[^\\n]){0,80}?" as $gap
-    | "\\b(?:background|waiter|suites?|tests?|runners?|jobs?|commands?|process|CODE)\\b" as $cmd
+    "(?:(?!\\.\\s|\\b(?:you|your|ci|github|pr|pull request|workflows?|checks?|required|manual|human|operator|maintainer|reviewers?|review|approval|merged?)\\b)[^\\n]){0,80}?" as $gap
+    | ("\\b(?:background|waiter|suites?|tests?|runners?|jobs?|commands?|process|CODE)\\b"
+        + "(?![^\\n.]{0,40}\\b(?:in|on) (?:the )?(?:ci|github|pr|pull request)\\b)") as $cmd
     | "(?:finish\\w*|complete\\w*|reports?|returns?|pass(?:es)?|exits?|ends?|(?:is|are) done)\\b" as $done
     | "\\bI(?:(?:\u0027|\u2019)ll| will) " as $will
     | "\\b(?:when|once|after|as soon as|until)\\b" as $conj
     | [ # "I am waiting for the suite", "... and am waiting on", "I will wait for"
         "(?:\\bI(?:\u0027|\u2019)m|\\bam) (?:(?:now|still|just|currently) )*waiting (?:for|on|until)\\b" + $gap + $cmd,
         $will + "wait (?:for|on|until)\\b" + $gap + $cmd,
-        # "Waiting for the background job" opening a sentence
-        "(?:^|[.!?:]\\s+)[-*+_\\s]*(?:(?:now|still|currently) )?waiting (?:for|on|until)\\b" + $gap + $cmd,
+        # "Waiting for the background job to finish." as a whole sentence, so
+        # that "Waiting for a job times out after 30 s" is not one
+        "(?:^|[.!?:]\\s+)[-*+_\\s]*(?:(?:now|still|currently) )?waiting (?:for|on)"
+          + "(?: (?:the|a|my|all|full|whole|integration|unit))*(?: (?:background|waiter|suites?|tests?|runners?|jobs?|commands?|process|CODE))+"
+          + "(?: to (?:finish|complete|end|pass|report|return|exit))?\\s*(?:[.!\u2026]|\\n|\\z)",
         # "I will resume when the suite reports", "... once they finish"
         $will + "(?:resume|continue|proceed|check back|pick (?:it|this) up|be notified)\\b" + $gap + $conj + $gap
           + "(?:" + $cmd + "|\\b(?:it|they|that|this)\\b" + $gap + $done + ")",

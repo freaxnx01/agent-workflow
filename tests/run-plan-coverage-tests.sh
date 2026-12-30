@@ -451,6 +451,10 @@ remains "an unchecked testing item without a task" "" '## Testing\n- [ ] manual 
 remains "a testing item that mentions a task" "" '- [ ] play the level from Task 3 on a phone\n'
 remains "Remaining risks" "" '## Remaining risks\nNone.\n- Task 2 changes a public input\n'
 remains "a checked task under Remaining" "" '## Remaining\n- [x] Task 2\n'
+remains "None. under a Remaining heading" "" '## Remaining tasks\n\nNone.\n\n- Task 1: parser\n- Task 2: workflow\n'
+remains "a None item under a Remaining heading" "" '**Remaining:**\n- none\n\nDone:\n- Task 1\n'
+remains "an HTML comment" "" '<!-- - [ ] Task 2 -->\n- [x] Task 1\n'
+remains "a multi-line HTML comment" "3" '<!--\n- [ ] Task 2\n-->\n- [ ] Task 3\n'
 remains "a done table row" "" '| Task 2 | done |\n'
 remains "an example in a code fence" "" '```\n- [ ] Task 2\n```\n'
 # Lines from real, finished pipeline PRs.
