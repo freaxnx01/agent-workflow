@@ -2692,3 +2692,64 @@ the bar where nothing else catches a mistake.
   its review *does* scale with complexity. Aligning it is separate work.
 
 **Source:** `docs/superpowers/specs/2026-12-18-review-model-policy-design.md`
+
+---
+
+## ADR-029 — The agent commits; a separate job pushes (2026-12-30)
+
+**Status:** accepted, **not yet implemented**. #554 tracks the implementation.
+Until it ships, the agents still hold a write token.
+
+**Context.** ADR-020 moved the pipeline's decisions into gate jobs and listed the
+agents' own write tokens as residual risk. An agent reads issue text that others
+can influence, so a prompt injection can use whatever token the agent can reach
+(#469).
+
++ In `implement`, `actions/checkout` persists the token in `.git/config`, because
+  the agent pushes with it (#430). That mint is scoped to contents, pull requests
+  and issues, plus workflows by opt-in (#592 F8), which bounds the damage but does
+  not remove the token.
++ In `ai_review_ai_merge` and `ai_review_human_merge` the mint passes no
+  `permission-*` input, so the token carries every permission of the
+  installation. `scripts/self-fix-pr.sh` writes it into the remote URL of the
+  clone the fix agent works in.
+
+**Decision.** No step that runs an agent gets a write token: not in its
+environment, not in `.git/config`, not in a remote URL.
+
+1. The agent's job is read-only and checks out with `persist-credentials: false`.
+   The agent commits locally. It neither pushes nor opens the PR.
+2. The job hands the commits over as a `git bundle`.
+3. A separate push job, with no agent step and a fresh checkout, verifies the
+   bundle, pushes it and opens the PR.
+4. This covers the implement agent and the self-fix agents. The Azure DevOps path
+   is deferred until the GitHub shape has settled.
+
+**Rejected: keeping the scoped write token.** It can still write code, PRs and
+issues in the repo, enable auto-merge on the agent's own PR, and be leaked while
+it is valid.
+
+**Rejected: a push step after the agent in the same job.** The agent can plant
+git hooks, edit the scripts or write `$GITHUB_ENV`, and all of them reach later
+steps of its job (ADR-020).
+
+**Rejected: a second, narrower App for the agent.** `contents: write` cannot be
+limited to one branch, and every consumer would have to install the App and add a
+ruleset before the setup is safe.
+
+**Rejected: rulesets only.** They cannot tell the agent from the gate job when
+both act as the same App.
+
+**Consequences.**
+
++ The agent's prompt contract changes from "push after every task" to "commit
+  only", and the job graph gains a push job.
++ Work reaches the remote only after the agent's job has handed it over, so the
+  salvage path (`scripts/verify-or-recover-pr.sh`) moves to the push job.
++ The push job can mint its token after the agent has ended. The same job
+  therefore serves the token-lifetime problem (#974, continued in #1026).
++ Residual risk: the agent keeps a read-only token for issue and PR lookups. If it
+  leaks, it gives read access to the repo for up to one hour.
+
+**Source:** `docs/superpowers/specs/2026-12-22-agent-push-separation-adr-design.md`
+and `docs/superpowers/specs/2026-12-19-agent-token-scoping-design.md` (#554)
