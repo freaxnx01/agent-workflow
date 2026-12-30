@@ -534,17 +534,22 @@ writing-plans:
 git fetch origin && git merge-base HEAD origin/main
 ```
 
-Not `HEAD`: it carries this run's own spec commit from Step 3, which has not
-been pushed yet. Not the commit that will add the plan file itself: a file
-cannot contain the SHA of the commit that creates it. Open the plan's
-`## Global Constraints` section with this line, substituting the resolved SHA
-for `<sha>` and the dirs resolved below for `<specs-dir>`/`<plans-dir>`:
+Not `HEAD`: although Step 3 already pushed it to `docs/enrich-$ISSUE`, that SHA
+never reaches `origin/main` — Step 5's PR is squash/rebase merged — so a later
+`<sha>..origin/main` could not resolve it. Not the commit that will add the
+plan file itself: a file cannot contain the SHA of the commit that creates it.
+Open the plan's `## Global Constraints` section with this line, substituting
+the resolved SHA for `<sha>` and the dirs resolved below for
+`<specs-dir>`/`<plans-dir>`:
 
 ```markdown
 - **Baseline is `origin/main` at `<sha>`.** Before implementing, check the plan
-  still applies: `git log --oneline <sha>..origin/main -- . ':!<specs-dir>' ':!<plans-dir>'`
-  — empty output means nothing outside the enrichment docs has changed since the
-  plan was written; otherwise re-read the files the listed commits touch.
+  still applies: `git fetch --unshallow 2>/dev/null; git log --oneline <sha>..origin/main -- . ':!<specs-dir>' ':!<plans-dir>'`
+  — the implementing checkout is shallow (`fetch-depth: 1`), so unshallow first
+  or `<sha>` is absent and `git log` fails with `fatal: bad object` instead of
+  running; empty output after that means nothing outside the enrichment docs
+  has changed since the plan was written, otherwise re-read the files the
+  listed commits touch.
 ```
 
 The specs/plans dirs are excluded because Step 5 always lands this run's own
@@ -1229,13 +1234,17 @@ Not `HEAD`: it carries this run's own spec commit from Step 3, which has not
 been pushed yet. Not the commit that will add the plan file itself: a file
 cannot contain the SHA of the commit that creates it. Open the plan's
 `## Global Constraints` section with this line, substituting the resolved SHA
-for `<sha>` and the dirs resolved below for `<specs-dir>`/`<plans-dir>`:
+for `<sha>` and, for `<specs-dir>`/`<plans-dir>`, the dirs resolved per
+*Picking `<specs-dir>` / `<plans-dir>`* under GitHub Step 4 above:
 
 ```markdown
 - **Baseline is `origin/main` at `<sha>`.** Before implementing, check the plan
-  still applies: `git log --oneline <sha>..origin/main -- . ':!<specs-dir>' ':!<plans-dir>'`
-  — empty output means nothing outside the enrichment docs has changed since the
-  plan was written; otherwise re-read the files the listed commits touch.
+  still applies: `git fetch --unshallow 2>/dev/null; git log --oneline <sha>..origin/main -- . ':!<specs-dir>' ':!<plans-dir>'`
+  — the implementing checkout is shallow (`fetch-depth: 1`), so unshallow first
+  or `<sha>` is absent and `git log` fails with `fatal: bad object` instead of
+  running; empty output after that means nothing outside the enrichment docs
+  has changed since the plan was written, otherwise re-read the files the
+  listed commits touch.
 ```
 
 The specs/plans dirs are excluded because Step 5 always lands this run's own

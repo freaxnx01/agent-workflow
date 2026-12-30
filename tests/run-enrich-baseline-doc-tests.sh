@@ -3,7 +3,8 @@
 # run-enrich-baseline-doc-tests.sh — Layer-1 checks pinning the baseline-commit
 # rule (#274): every plan `/enrich` and `/enrich-phased` write must open its
 # Global Constraints with the commit it was written against, and `/enrich`
-# Step 6 must refuse a composed body whose inlined plan lacks that line.
+# Step 6 must flag (and have you fix) a composed body whose inlined plan lacks
+# that line, the same warn-and-fix pattern as the neighbouring Files-line check.
 #
 # Usage: tests/run-enrich-baseline-doc-tests.sh
 # Exit codes: 0 all pass; 1 at least one assertion failed.
