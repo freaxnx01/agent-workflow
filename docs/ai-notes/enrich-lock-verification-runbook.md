@@ -10,11 +10,15 @@ This document is written by the pipeline. The operator runs it.
 
 ## Before you start
 
-This PR does not carry a `Closes #245` keyword, so merging it leaves #245
-open — it stays open until the Results section below records a result for
-every GitHub scenario and closes it explicitly.
+1. **Reopen #245.** Merging this PR closed it (it carries a `Closes #245`
+   line, per this repo's pipeline convention), but the issue isn't actually
+   resolved until every GitHub scenario below has a result:
 
-1. **Preflight — confirm the installed commands match this repo.** From an
+   ```bash
+   gh issue reopen 245
+   ```
+
+2. **Preflight — confirm the installed commands match this repo.** From an
    up-to-date `agent-workflow` checkout:
 
    ```bash
@@ -28,17 +32,17 @@ every GitHub scenario and closes it explicitly.
    installed. Record the commit hash from the third command in the Results
    section below.
 
-2. **The sandbox is a private throwaway repo**, created fresh for this
+3. **The sandbox is a private throwaway repo**, created fresh for this
    campaign, with no `agent-workflow` consumer stub and not listed in
    `autopilot.conf`. Do **not** use `agent-action-sandbox` — it has the
    pipeline wired up and could dispatch a real implementation run against a
    scratch issue.
 
-3. **Run every command interactively** — no `--quick`, no `--headless`. Both
+4. **Run every command interactively** — no `--quick`, no `--headless`. Both
    flags skip prompts these scenarios are testing (the stale-lock takeover
    question, the spec approval gate).
 
-4. **Never apply `ai-implement`** to anything in the sandbox. Nothing here is
+5. **Never apply `ai-implement`** to anything in the sandbox. Nothing here is
    meant to be implemented.
 
 ## Setup
@@ -364,11 +368,12 @@ phase handoff.
 **Expect:** The resumed run prints nothing about the lock — no detection
 message, no acquisition message, no new comment — and goes straight into
 Phase `plan` (re-opening the spec, invoking `superpowers:writing-plans`).
-This is the gate the phased-lock design keys on: steps 2 and 4 of Phase
-`spec` are gated to "new runs only," so a no-argument resume skips both.
-If a second 🔒 comment appears here, that's a bug — it would mean
-acquisition re-ran and would dead-end subsequent resumes against the run's
-own earlier lock.
+At this boundary the state file already reads `phase=plan`, so "On
+invocation" rule 2 (`commands/enrich-phased.md`) dispatches straight to
+Phase `plan` — Phase `spec`'s lock steps 2 and 4 are never reached at all,
+not merely skipped by their "new runs only" gate. If a second 🔒 comment
+appears here, that's a bug — it would mean acquisition re-ran and would
+dead-end subsequent resumes against the run's own earlier lock.
 
 ### P6 — mid-phase resume (interrupt during brainstorming)
 
@@ -466,9 +471,12 @@ mirror the GitHub ones with two differences:
   `.claude/enrich-phased.state`.
 - Seed the lock with `tea` instead of `gh`. Post the comment with the same
   call the Forgejo Step 2.5 in `commands/enrich.md` uses, with a backdated
-  timestamp for the stale scenarios:
+  timestamp for the stale scenarios (`$repo` is the Forgejo equivalent of
+  `$SANDBOX` above, e.g. `your-org/enrich-lock-sandbox` — set it before
+  running this):
 
   ```bash
+  export repo="your-org/enrich-lock-sandbox"   # Forgejo owner/repo
   tea api --login git-home -X POST "repos/$repo/issues/$N/comments" \
     -f body="🔒 Enrichment lock acquired at $(stamp "25 hours ago")"
   ```
