@@ -152,11 +152,14 @@ WANT_MINTS = {
     ("ai_review_ai_merge", "app_token"): REVIEW_MINT,
     ("ai_review_human_merge", "app_token"): REVIEW_MINT,
     # issues: write, not read: this token arms the auto-merge, and the merge has
-    # to close the PR's linked issue (#795).
+    # to close the PR's linked issue (#795). actions: read, because `gh pr checks`
+    # reads each check's workflowRun: without it gate 5 sees no checks in a
+    # private repo. No agent runs in this job, and read cannot cancel a run.
     ("ai_review_ai_merge_gate", "app_token"): {
         "permission-contents": "write",
         "permission-pull-requests": "write",
         "permission-issues": "write",
+        "permission-actions": "read",
         "permission-checks": "read",
         "permission-statuses": "read",
     },
@@ -620,6 +623,12 @@ $3"
 mutate_merge_gate_mint_actions() {
   job_edit "$1" ai_review_ai_merge_gate 'step("app_token")["with"]["permission-actions"] = "write"'
 }
+mutate_merge_gate_no_actions() {
+  job_edit "$1" ai_review_ai_merge_gate 'del step("app_token")["with"]["permission-actions"]'
+}
+mutate_human_gate_extra_scope() {
+  job_edit "$1" ai_review_human_merge_gate 'step("app_token")["with"]["permission-actions"] = "read"'
+}
 mutate_merge_gate_issues_read() {
   job_edit "$1" ai_review_ai_merge_gate 'step("app_token")["with"]["permission-issues"] = "read"'
 }
@@ -698,6 +707,8 @@ POST_MINT_MUTATORS=(
   "mutate_hook_stays|remove_pre_push_hook must run after the agent"
   "mutate_unscope_review_mint|ai_review_human_merge/app_token: mint is unscoped"
   "mutate_merge_gate_mint_actions|ai_review_ai_merge_gate/app_token: mint scope is"
+  "mutate_merge_gate_no_actions|ai_review_ai_merge_gate/app_token: mint scope is"
+  "mutate_human_gate_extra_scope|ai_review_human_merge_gate/app_token: mint scope is"
   "mutate_merge_gate_issues_read|ai_review_ai_merge_gate/app_token: mint scope is"
   "mutate_human_gate_contents_read|ai_review_human_merge_gate/app_token: mint scope is"
   "mutate_add_unlisted_mint|extra_mint: unlisted mint 'app_token'"

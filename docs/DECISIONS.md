@@ -1908,7 +1908,8 @@ the full installation scope. Unchanged: the agents' write tokens can still push
 and enable auto-merge, bounded only by branch protection.
 
 **Amendment (2026-12-30, #638).** The review jobs' and both merge gates' mints in
-`agent-implement.yml` are scoped too, and none requests `actions`. A failed mint
+`agent-implement.yml` are scoped too. None requests `actions: write`; `ai_review_ai_merge_gate`, which runs
+no agent, requests `actions: read` because `gh pr checks` needs it. A failed mint
 is a warning there as well; the gates' decision steps do not depend on it.
 `agent-review.yml` still mints with the full installation scope.
 

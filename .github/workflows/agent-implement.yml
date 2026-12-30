@@ -2509,12 +2509,15 @@ jobs:
           private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
           # #638: contents and pull requests for `gh pr ready` and the auto-merge;
           # issues: write so that merge can close the linked issue (#795), and
-          # to read the plan; checks and statuses for gate 5 (#482). No
+          # to read the plan; checks and statuses for gate 5 (#482), and actions
+          # because `gh pr checks` reads each check's workflowRun: without it a
+          # private repo shows no checks. Read only, and no agent runs here. No
           # `administration`: the App does not hold it, and without the
           # protection count gate 5 uses `gh pr checks --required`.
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
+          permission-actions: read
           permission-checks: read
           permission-statuses: read
 

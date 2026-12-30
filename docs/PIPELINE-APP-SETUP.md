@@ -34,7 +34,7 @@ because the secrets are unset.
    | Issues | Read and write | Run report comments, labels |
    | Checks | Read | Merge envelope gate 5 and the checks diagnostic read the PR's check runs with the App token (#482) |
    | Commit statuses | Read | The same reads, for checks reported as commit statuses (#482) |
-   | Actions | Read | Run status reads (checks diagnostic, retry paths), so they work on the App token too (#482). No job in `agent-implement.yml` requests it since #638; harmless to hold — see *Each job asks for less than the App holds* |
+   | Actions | Read | Run status reads (checks diagnostic, retry paths), so they work on the App token too (#482). In `agent-implement.yml` only `ai_review_ai_merge_gate` requests it (#638) — see *Each job asks for less than the App holds* |
    | Workflows | Read and write | Push a branch that touches `.github/workflows/` — needed only if plans will edit workflow files |
 
    **Workflows is not optional if any plan will edit a workflow file.** An
@@ -168,12 +168,18 @@ full set. Granting the App a permission no longer hands it to every job:
 | `implement` (runs the agent) | contents, pull requests, issues: write; workflows: write only with `app-token-workflows-write: true` |
 | `implement_gate` (decides) | contents, pull requests, checks, commit statuses: read; issues: write (the pipeline alarm) |
 | `ai_review_ai_merge`, `ai_review_human_merge` (run the reviewer and the self-fix agent) | contents, pull requests, issues: write; workflows: write only with `app-token-workflows-write: true` |
-| `ai_review_ai_merge_gate` (promotes and arms the auto-merge) | contents, pull requests, issues: write (the merge closes the linked issue, #795); checks, commit statuses: read |
+| `ai_review_ai_merge_gate` (promotes and arms the auto-merge) | contents, pull requests, issues: write (the merge closes the linked issue, #795); actions, checks, commit statuses: read |
 | `ai_review_human_merge_gate` (promotes the draft) | contents, pull requests: write (`gh pr ready` needs both) |
 
-No job asks for **Actions**. A job that runs an agent must not be able to
+No job asks for **Actions: write**. A job that runs an agent must not be able to
 `gh run cancel` its own run — the gate ignores cancelled runs by design, so a
 self-cancel would be a way to dodge the verdict.
+
+Only `ai_review_ai_merge_gate` asks for **Actions: read**. Gate 5 uses
+`gh pr checks`, which reads the workflow run behind each check. Without Actions
+read, a private repo's checks cannot be read and the gate refuses every PR. The
+job runs no agent, and read access cannot cancel a run. An installation that
+does not hold Actions: read fails this mint.
 
 No job asks for **Administration** either. The merge envelope's read of the
 branch protection rule would need it, but the App does not hold it (see the
