@@ -9,7 +9,7 @@ name: agent-review-test
 # on it with cancel-in-progress: false, and GitHub keeps only one pending run
 # per group, so callers sharing a number would cancel each other.
 #
-# The numbers 9101–9106 are fixed, but in stub runs the callee's group also
+# The numbers 9101–9109 are fixed, but in stub runs the callee's group also
 # carries the ref, so runs of different PRs do not collide (#1028).
 
 on:
@@ -114,6 +114,47 @@ jobs:
       stub-pr-files: |
         src/foo.ts
         tests/foo.test.ts
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-lane-none:
+    name: Review-only — no lane opted in
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9107
+      local-scripts: true
+      stub-issue-labels: ''
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9107,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-binding-mismatch:
+    name: Review-only — gate sees a different head
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9108
+      local-scripts: true
+      ai-review-human-merge: true
+      stub-issue-labels: ai-review-human-merge
+      stub-review-verdict: approve
+      stub-pr-json: '{"number":9108,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+      stub-gate-pr-json: '{"number":9108,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"fedcba9876543210fedcba9876543210fedcba98","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
+
+  call-ai-merge-request-changes:
+    name: Review-only — AI-merge request_changes
+    uses: ./.github/workflows/agent-review.yml
+    with:
+      pr-number: 9109
+      local-scripts: true
+      ai-review-ai-merge: true
+      stub-issue-labels: ai-review-ai-merge
+      stub-review-verdict: request_changes
+      stub-pr-json: '{"number":9109,"state":"OPEN","isDraft":true,"isCrossRepository":false,"headRefOid":"0123456789abcdef0123456789abcdef01234567","headRefName":"stub-branch","author":{"login":"github-actions[bot]"},"body":"Closes #9100","closingIssuesReferences":[]}'
+      stub-pr-files: |
+        src/foo.ts
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: not-used-by-stub
 
@@ -223,12 +264,81 @@ jobs:
     permissions:
       contents: read
     env:
-      LANE:  ${{ needs.call-ai-merge-approve.outputs.lane }}
-      MERGE: ${{ needs.call-ai-merge-approve.outputs.merge-attempted }}
+      LANE:    ${{ needs.call-ai-merge-approve.outputs.lane }}
+      VERDICT: ${{ needs.call-ai-merge-approve.outputs.verdict }}
+      READY:   ${{ needs.call-ai-merge-approve.outputs.ready-attempted }}
+      MERGE:   ${{ needs.call-ai-merge-approve.outputs.merge-attempted }}
       CLEARED: ${{ needs.call-ai-merge-approve.outputs.cleared-labels }}
     steps:
-      - name: Assert lane and merge
+      - name: Assert lane, verdict, promotion and merge
         run: |
           [[ "$LANE" == "ai-merge" ]] || { echo "::error::lane=$LANE (want ai-merge)"; exit 1; }
+          [[ "$VERDICT" == "approve" ]] || { echo "::error::verdict=$VERDICT (want approve)"; exit 1; }
+          [[ "$READY" == "true" ]] || { echo "::error::ready=$READY (want true)"; exit 1; }
           [[ "$MERGE" == "true" ]] || { echo "::error::merge=$MERGE (want true)"; exit 1; }
           [[ "$CLEARED" == *ai:review-blocked* ]] || { echo "::error::cleared-labels=$CLEARED (want ai:review-blocked — #846)"; exit 1; }
+
+  verify-lane-none:
+    name: Assert no lane — the review runs, no gate acts
+    needs: call-lane-none
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      LANE:    ${{ needs.call-lane-none.outputs.lane }}
+      VERDICT: ${{ needs.call-lane-none.outputs.verdict }}
+      READY:   ${{ needs.call-lane-none.outputs.ready-attempted }}
+      MERGE:   ${{ needs.call-lane-none.outputs.merge-attempted }}
+    steps:
+      # Both gates are skipped, so their outputs are empty: assert != true.
+      - name: Assert lane none, no promotion or merge
+        run: |
+          [[ "$LANE" == "none" ]] || { echo "::error::lane=$LANE (want none)"; exit 1; }
+          [[ "$VERDICT" == "approve" ]] || { echo "::error::verdict=$VERDICT (want approve)"; exit 1; }
+          [[ "$READY" != "true" ]] || { echo "::error::ready-attempted=true (no gate may run)"; exit 1; }
+          [[ "$MERGE" != "true" ]] || { echo "::error::merge-attempted=true (no gate may run)"; exit 1; }
+
+  verify-binding-mismatch:
+    name: Assert a head mismatch blocks an approve
+    needs: call-binding-mismatch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      VERDICT: ${{ needs.call-binding-mismatch.outputs.verdict }}
+      READY:   ${{ needs.call-binding-mismatch.outputs.ready-attempted }}
+      MERGE:   ${{ needs.call-binding-mismatch.outputs.merge-attempted }}
+      LABEL:   ${{ needs.call-binding-mismatch.outputs.outcome-label }}
+      CLEARED: ${{ needs.call-binding-mismatch.outputs.cleared-labels }}
+    steps:
+      - name: Assert blocked, not promoted
+        run: |
+          [[ "$VERDICT" == "approve" ]] || { echo "::error::verdict=$VERDICT (want approve)"; exit 1; }
+          [[ "$READY" == "false" ]] || { echo "::error::ready=$READY (want false)"; exit 1; }
+          [[ "$MERGE" == "false" ]] || { echo "::error::merge=$MERGE (want false)"; exit 1; }
+          [[ "$LABEL" == "ai:review-blocked" ]] || { echo "::error::outcome-label=$LABEL (want ai:review-blocked)"; exit 1; }
+          [[ -z "$CLEARED" ]] || { echo "::error::cleared-labels=$CLEARED (want empty — a refusal must not clear, #846)"; exit 1; }
+
+  verify-ai-merge-request-changes:
+    name: Assert AI-merge request_changes is blocked, not merged
+    needs: call-ai-merge-request-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      VERDICT: ${{ needs.call-ai-merge-request-changes.outputs.verdict }}
+      READY:   ${{ needs.call-ai-merge-request-changes.outputs.ready-attempted }}
+      MERGE:   ${{ needs.call-ai-merge-request-changes.outputs.merge-attempted }}
+      LABEL:   ${{ needs.call-ai-merge-request-changes.outputs.outcome-label }}
+      CLEARED: ${{ needs.call-ai-merge-request-changes.outputs.cleared-labels }}
+    steps:
+      - name: Assert blocked
+        run: |
+          [[ "$VERDICT" == "request_changes" ]] || { echo "::error::verdict=$VERDICT (want request_changes)"; exit 1; }
+          [[ "$READY" == "false" ]] || { echo "::error::ready=$READY (want false)"; exit 1; }
+          [[ "$MERGE" == "false" ]] || { echo "::error::merge=$MERGE (want false)"; exit 1; }
+          [[ "$LABEL" == "ai:review-blocked" ]] || { echo "::error::outcome-label=$LABEL (want ai:review-blocked)"; exit 1; }
+          [[ -z "$CLEARED" ]] || { echo "::error::cleared-labels=$CLEARED (want empty — a refusal must not clear, #846)"; exit 1; }

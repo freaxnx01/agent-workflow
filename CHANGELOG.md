@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **review:** a review-only re-run whose Claude Code CLI install fails now comments on
+  the PR and labels the issue `ai:runner-blocked` instead of leaving only a red run (#847).
 - **pipeline:** `claude-timeout-minutes` now defaults to `0` (auto): the agent
   step's wall-clock cap follows the turn budget (50/80/120/160 turns →
   10/20/30/40 minutes), at most 5 minutes below the job's `timeout-minutes`. With
@@ -27,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **review:** a review-only re-run that cannot read its PR (expired token, network
+  error) says `could not read PR #N: <error>` instead of "PR not found" (#847).
 - **pipeline:** the warning about a PR without a closing-issue reference no longer
   blames the PR's author or points at `PIPELINE_APP_ID`. It says what to check: the
   `Closes #N` keyword, re-saving the body, or closing the issue by hand. Comments and
