@@ -81,6 +81,14 @@ on:
         description: Test-only. One PR object replacing `gh pr view`.
         type: string
         default: ''
+      stub-gate-pr-json:
+        description: |
+          Test-only. One PR object replacing `gh pr view` in the gate jobs
+          only; empty uses `stub-pr-json`. Lets a scenario make the gate's
+          own lookup disagree with the review job's (verdict binding).
+          Ignored unless `stub-review-verdict` is set, so never in a real run.
+        type: string
+        default: ''
       stub-issue-labels:
         description: Test-only. Labels of the PR's issue, replacing `gh issue view`.
         type: string
@@ -139,6 +147,9 @@ on:
       merge-attempted:
         description: Test-only. Whether `gh pr merge` was called (gh mock log).
         value: ${{ jobs.gate_human_merge.outputs.merge-attempted || jobs.gate_ai_merge.outputs.merge-attempted }}
+      outcome-label:
+        description: Test-only. Label the gate's block step applied (gh mock log); empty when none.
+        value: ${{ jobs.gate_human_merge.outputs.outcome-label || jobs.gate_ai_merge.outputs.outcome-label }}
       cleared-labels:
         description: Test-only. Labels removed from the issue (gh mock log).
         value: ${{ jobs.gate_human_merge.outputs.cleared-labels || jobs.gate_ai_merge.outputs.cleared-labels }}
@@ -209,18 +220,9 @@ jobs:
             tests/fixtures
 
       - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        # Checkout-relative path: this step creates .claude-pipeline/ (#847).
         if: ${{ inputs.local-scripts }}
-        run: |
-          mkdir -p .claude-pipeline/scripts \
-                   .claude-pipeline/tests/mocks \
-                   .claude-pipeline/tests/fixtures
-          cp -r scripts/. .claude-pipeline/scripts/
-          if [[ -d tests/mocks ]]; then
-            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
-          fi
-          if [[ -d tests/fixtures ]]; then
-            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
-          fi
+        run: bash scripts/mirror-local-scripts.sh
 
       - name: Wire gh mock (test mode)
         # ISSUE_LABELS is exported here, in stub mode only: the lane scripts
@@ -355,6 +357,20 @@ jobs:
           && steps.self_mod_guard.outputs.blocked != 'true'
         run: bash .claude-pipeline/scripts/install-claude-cli.sh
 
+      - name: Mark issue runner-blocked
+        # As in agent-implement.yml (#384): without it a failed install aborts
+        # the job and posts nothing on the PR or issue (#847). Not reachable
+        # under act: stub mode skips the install.
+        if: failure() && steps.install_cli.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ steps.find_pr.outputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          EXIT_CODE: ${{ steps.install_cli.outputs.exit-code }}
+          JOB_NAME: AI review (review-only rerun)
+        run: bash .claude-pipeline/scripts/post-runner-block.sh
+
       - name: Set up subprocess isolation
         if: |
           steps.find_pr.outputs.found == 'true'
@@ -444,6 +460,7 @@ jobs:
     outputs:
       merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
       ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+      outcome-label: ${{ steps.verify_mock.outputs.outcome-label }}
       cleared-labels: ${{ steps.verify_mock.outputs.cleared-labels }}
     steps:
       - name: Mint pipeline App token (optional)
@@ -477,18 +494,9 @@ jobs:
             tests/fixtures
 
       - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        # Checkout-relative path: this step creates .claude-pipeline/ (#847).
         if: ${{ inputs.local-scripts }}
-        run: |
-          mkdir -p .claude-pipeline/scripts \
-                   .claude-pipeline/tests/mocks \
-                   .claude-pipeline/tests/fixtures
-          cp -r scripts/. .claude-pipeline/scripts/
-          if [[ -d tests/mocks ]]; then
-            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
-          fi
-          if [[ -d tests/fixtures ]]; then
-            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
-          fi
+        run: bash scripts/mirror-local-scripts.sh
 
       - name: Wire gh mock (test mode)
         # The promote script reads isDraft before and after gh pr ready (#788).
@@ -509,7 +517,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
-          PIPELINE_PR_JSON: ${{ inputs.stub-pr-json }}
+          PIPELINE_PR_JSON: ${{ inputs.stub-review-verdict != '' && inputs.stub-gate-pr-json || inputs.stub-pr-json }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check verdict binding
@@ -606,6 +614,7 @@ jobs:
     outputs:
       merge-attempted: ${{ steps.verify_mock.outputs.merge-attempted }}
       ready-attempted: ${{ steps.verify_mock.outputs.ready-attempted }}
+      outcome-label: ${{ steps.verify_mock.outputs.outcome-label }}
       cleared-labels: ${{ steps.verify_mock.outputs.cleared-labels }}
     steps:
       - name: Mint pipeline App token (optional)
@@ -641,18 +650,9 @@ jobs:
             tests/fixtures
 
       - name: Mirror local scripts to .claude-pipeline (self-test mode)
+        # Checkout-relative path: this step creates .claude-pipeline/ (#847).
         if: ${{ inputs.local-scripts }}
-        run: |
-          mkdir -p .claude-pipeline/scripts \
-                   .claude-pipeline/tests/mocks \
-                   .claude-pipeline/tests/fixtures
-          cp -r scripts/. .claude-pipeline/scripts/
-          if [[ -d tests/mocks ]]; then
-            cp -r tests/mocks/. .claude-pipeline/tests/mocks/
-          fi
-          if [[ -d tests/fixtures ]]; then
-            cp -r tests/fixtures/. .claude-pipeline/tests/fixtures/
-          fi
+        run: bash scripts/mirror-local-scripts.sh
 
       - name: Wire gh mock (test mode)
         if: inputs.stub-review-verdict != ''
@@ -670,7 +670,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ inputs.pr-number }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
-          PIPELINE_PR_JSON: ${{ inputs.stub-pr-json }}
+          PIPELINE_PR_JSON: ${{ inputs.stub-review-verdict != '' && inputs.stub-gate-pr-json || inputs.stub-pr-json }}
         run: bash .claude-pipeline/scripts/find-pipeline-pr.sh
 
       - name: Check verdict binding

@@ -47,7 +47,9 @@
 #   head-ref   PR head branch name (empty if none found)
 #   found      true | false
 #   issue-number  Issue the PR closes (derived in PR mode, $ISSUE_NUMBER otherwise)
-#   reason     Why the PR was refused (PR mode only; empty when found)
+#   reason     Why the PR was refused (PR mode only; empty when found). A gh
+#              read failure other than "no such PR" gives
+#              "could not read PR #<n>: <first stderr line>" (#847).
 #   lookup-failed  `true`, in $GITHUB_OUTPUT only and only when the last attempt
 #              to list the PRs failed, so found=false does not mean "no PR"
 #              (#743). Absent otherwise.
@@ -158,14 +160,30 @@ ALLOWED_JSON="$(printf '%s\n' "$AUTHOR_ALLOWLIST" \
   | jq -R . | jq -sc .)"
 
 # --- PR-number mode (#739): one named PR, for agent-review.yml ---------------
+# fetch_pr — sets PR_JSON (the PR object, or {}) and FETCH_ERROR (empty, or
+# the first line of gh's stderr when the read failed for any reason other than
+# "no such PR"). Globals, not stdout: a $(...) subshell would lose FETCH_ERROR.
 fetch_pr() {
+  PR_JSON='{}'
+  FETCH_ERROR=''
   if [[ -n "${PIPELINE_PR_JSON:-}" ]]; then
-    printf '%s' "$PIPELINE_PR_JSON"
+    PR_JSON="$PIPELINE_PR_JSON"
     return
   fi
-  gh pr view "$PR_NUMBER" --repo "$REPO" \
-    --json number,state,isDraft,isCrossRepository,headRefOid,headRefName,author,body,closingIssuesReferences \
-    2>/dev/null || printf '{}'
+  local err_file
+  err_file="$(mktemp)"
+  if PR_JSON="$(gh pr view "$PR_NUMBER" --repo "$REPO" \
+      --json number,state,isDraft,isCrossRepository,headRefOid,headRefName,author,body,closingIssuesReferences \
+      2>"$err_file")"; then
+    rm -f "$err_file"
+    return
+  fi
+  PR_JSON='{}'
+  if ! grep -q 'Could not resolve to a PullRequest' "$err_file"; then
+    FETCH_ERROR="$(head -n1 "$err_file" | tr -d '\r')"
+    FETCH_ERROR="${FETCH_ERROR:-gh pr view failed}"
+  fi
+  rm -f "$err_file"
 }
 
 # pr_refusal <pr-json> -> why the PR is refused before the allowlist, or "".
@@ -196,16 +214,20 @@ issue_of_pr() {
 }
 
 select_by_pr() {
-  local pr_json reason=''
-  pr_json="$(fetch_pr)"
-  reason="$(pr_refusal "$pr_json")"
+  local reason=''
+  fetch_pr
+  if [[ -n "$FETCH_ERROR" ]]; then
+    reason="could not read PR #$PR_NUMBER: $FETCH_ERROR"
+  else
+    reason="$(pr_refusal "$PR_JSON")"
+  fi
   if [[ -z "$reason" ]]; then
-    ISSUE_NUMBER="$(issue_of_pr "$pr_json" "$REPO")"
+    ISSUE_NUMBER="$(issue_of_pr "$PR_JSON" "$REPO")"
     [[ -n "$ISSUE_NUMBER" ]] || reason="PR does not close exactly one issue in $REPO"
   fi
   SELECTED='{}'
   if [[ -z "$reason" ]]; then
-    SELECTED="$(select_from_json "[$pr_json]" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
+    SELECTED="$(select_from_json "[$PR_JSON]" "$ALLOWED_JSON" "$ISSUE_NUMBER" "$REPO")"
     [[ -n "$(printf '%s' "$SELECTED" | jq -r '.number // ""')" ]] \
       || reason='PR author is not in the pipeline author allowlist'
   fi

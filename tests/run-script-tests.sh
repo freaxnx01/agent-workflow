@@ -1803,6 +1803,16 @@ out="$(exists_run env PR_NUMBER=5 REPO=o/r HEAD_SHA="$SHA_A" EXISTING_COMMENTS="
 assert_contains "$out" 'exists=false' "review of an older head → exists=false"
 rc=0; env -u PR_NUMBER REPO=o/r HEAD_SHA="$SHA_A" bash "$EXISTS" >/dev/null 2>&1 || rc=$?
 assert_equals "$rc" "2" "missing PR_NUMBER → exit 2"
+# The comment fetch fails → exit 1 and no `exists=` output (#847).
+CRE_FAIL_MAP="$(mktemp)"; CRE_MOCK_LOG="$(mktemp)"; CRE_OUT="$(mktemp)"
+printf 'pr view\tHTTP 502: Bad Gateway\n' > "$CRE_FAIL_MAP"
+rc=0
+env -u EXISTING_COMMENTS PATH="$MOCKS:$PATH" GH_MOCK_LOG="$CRE_MOCK_LOG" \
+  GH_MOCK_FAIL_MAP="$CRE_FAIL_MAP" GITHUB_OUTPUT="$CRE_OUT" \
+  PR_NUMBER=5 REPO=o/r HEAD_SHA="$SHA_A" bash "$EXISTS" >/dev/null 2>&1 || rc=$?
+assert_equals "$rc" "1" "comment fetch fails → exit 1"
+assert_equals "$(cat "$CRE_OUT")" "" "comment fetch fails → no exists= output"
+rm -f "$CRE_FAIL_MAP" "$CRE_MOCK_LOG" "$CRE_OUT"
 
 section "review-pr — a prior review_failed at the same head is re-posted (#739)"
 
@@ -3729,6 +3739,8 @@ assert_contains "$out" 'found=true'         "single draft PR → found=true"
 assert_contains "$out" 'pr-number=17'       "emits pr-number"
 assert_contains "$out" 'head-sha=deadbeef'  "emits head-sha"
 assert_contains "$out" 'head-ref=feat/fix-thing' "emits head-ref (branch name)"
+assert_contains "$out" 'issue-number=42' "issue mode: emits issue-number from ISSUE_NUMBER (#847)"
+assert_equals "$(grep '^reason=' <<<"$out")" "reason=" "issue mode: reason is empty (#847)"
 
 # Multiple drafts (e.g. stale + fresh) → highest-numbered wins
 out="$(find_pr_run env ISSUE_NUMBER=42 REPO=o/r \
@@ -4030,6 +4042,29 @@ assert_contains "$out" 'found=false' "PR mode: a closing reference in another re
 
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r PIPELINE_PR_JSON='{}')"
 assert_contains "$out" 'reason=PR not found' "PR mode: unknown PR refused"
+
+# A gh read failure must not read as "PR not found" (#847).
+FP_FAIL_MAP="$(mktemp)"; FP_MOCK_LOG="$(mktemp)"
+printf 'pr view\tGraphQL: Could not resolve to a PullRequest with the number of 17. (repository.pullRequest)\n' > "$FP_FAIL_MAP"
+out="$(find_pr_run env -u ISSUE_NUMBER -u PIPELINE_PR_JSON PATH="$MOCKS:$PATH" \
+  GH_MOCK_LOG="$FP_MOCK_LOG" GH_MOCK_FAIL_MAP="$FP_FAIL_MAP" PR_NUMBER=17 REPO=o/r)"
+assert_contains "$out" 'reason=PR not found' "PR mode: gh says the PR does not exist → PR not found"
+
+printf 'pr view\tHTTP 401: Bad credentials (https://api.github.com/graphql)\n' > "$FP_FAIL_MAP"
+out="$(find_pr_run env -u ISSUE_NUMBER -u PIPELINE_PR_JSON PATH="$MOCKS:$PATH" \
+  GH_MOCK_LOG="$FP_MOCK_LOG" GH_MOCK_FAIL_MAP="$FP_FAIL_MAP" PR_NUMBER=17 REPO=o/r)"
+assert_contains "$out" 'found=false' "PR mode: auth error → found=false"
+assert_contains "$out" 'reason=could not read PR #17: HTTP 401: Bad credentials' "PR mode: auth error → read-failure reason"
+assert_not_contains "$out" 'reason=PR not found' "PR mode: auth error is not reported as not found"
+
+printf 'pr view\n' > "$FP_FAIL_MAP"
+ec="$(run_capture_ec env -u ISSUE_NUMBER -u PIPELINE_PR_JSON PATH="$MOCKS:$PATH" \
+  GH_MOCK_LOG="$FP_MOCK_LOG" GH_MOCK_FAIL_MAP="$FP_FAIL_MAP" PR_NUMBER=17 REPO=o/r bash "$FIND_PR")"
+assert_equals "$ec" "0" "PR mode: a read failure still exits 0 (the gate must post its block)"
+out="$(find_pr_run env -u ISSUE_NUMBER -u PIPELINE_PR_JSON PATH="$MOCKS:$PATH" \
+  GH_MOCK_LOG="$FP_MOCK_LOG" GH_MOCK_FAIL_MAP="$FP_FAIL_MAP" PR_NUMBER=17 REPO=o/r)"
+assert_contains "$out" 'reason=could not read PR #17: gh pr view failed' "PR mode: silent gh failure → generic read-failure reason"
+rm -f "$FP_FAIL_MAP" "$FP_MOCK_LOG"
 
 # Fail closed: a PR JSON missing a field the refusal checks is refused, never waved through.
 out="$(find_pr_run env -u ISSUE_NUMBER PR_NUMBER=17 REPO=o/r \
@@ -6827,6 +6862,52 @@ assert_equals "$review_job_cap" "30" "agent-review.yml review job cap holds a 20
 callee_review_block="$(awk '/- name: Run agent review$/{on=1} on&&/^      - name: /&&!/Run agent review$/{on=0} on' "$REVIEW_CALLEE")"
 assert_equals "$(printf '%s\n' "$callee_review_block" | grep -cE '^          AGENT_TIMEOUT_SECONDS: 1200$')" "1" \
   "agent-review.yml review step sets a 1200s agent budget (#707)"
+
+# #847: the seams the Layer-2 scenarios rely on, and the trace a failed CLI
+# install leaves. Read from the parsed workflow, so a comment cannot satisfy them.
+review_step() {  # <job> <step name> <jq filter on the step>
+  python3 -c '
+import json, sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"][sys.argv[2]]["steps"]
+print(json.dumps(next((s for s in steps if s.get("name") == sys.argv[3]), {})))
+' "$REVIEW_CALLEE" "$1" "$2" | jq -r "$3"
+}
+review_seam() {  # <jq filter on the whole workflow>
+  python3 -c '
+import json, sys, yaml
+print(json.dumps(yaml.load(open(sys.argv[1]), Loader=yaml.BaseLoader)))
+' "$REVIEW_CALLEE" | jq -r "$1"
+}
+# A live run has no stub verdict, so the && yields false and the seam is ignored.
+# shellcheck disable=SC2016  # a literal Actions expression
+gate_pr_json='${{ inputs.stub-review-verdict != '"''"' && inputs.stub-gate-pr-json || inputs.stub-pr-json }}'
+for gate_job in gate_human_merge gate_ai_merge; do
+  assert_equals "$(review_step "$gate_job" 'Find the pipeline PR' '.env.PIPELINE_PR_JSON')" "$gate_pr_json" \
+    "$gate_job reads stub-gate-pr-json in stub mode only, else stub-pr-json (#847)"
+  # shellcheck disable=SC2016  # a literal Actions expression
+  assert_equals "$(review_seam ".jobs.$gate_job.outputs[\"outcome-label\"]")" \
+    '${{ steps.verify_mock.outputs.outcome-label }}' "$gate_job surfaces outcome-label (#847)"
+  assert_contains "$(review_step "$gate_job" 'Verify gh mock log (test mode)' '.if')" "inputs.stub-review-verdict != ''" \
+    "$gate_job computes outcome-label in stub mode only (#847)"
+done
+# shellcheck disable=SC2016  # a literal Actions expression
+assert_equals "$(review_step review 'Find the pipeline PR' '.env.PIPELINE_PR_JSON')" '${{ inputs.stub-pr-json }}' \
+  "the review job never reads stub-gate-pr-json (#847)"
+assert_equals "$(grep -vE '^[[:space:]]*#' "$REVIEW_CALLEE" | grep -c 'inputs\.stub-gate-pr-json' || true)" "2" \
+  "stub-gate-pr-json is read by the two gate lookups and nothing else (#847)"
+assert_equals "$(review_seam '.on.workflow_call.inputs["stub-gate-pr-json"].default')" "" \
+  "stub-gate-pr-json defaults to empty (#847)"
+assert_contains "$(review_seam '.on.workflow_call.outputs["outcome-label"].value')" \
+  'jobs.gate_human_merge.outputs.outcome-label || jobs.gate_ai_merge.outputs.outcome-label' \
+  "outcome-label is a workflow output (#847)"
+assert_equals "$(review_step review 'Mark issue runner-blocked' '.if')" \
+  "failure() && steps.install_cli.outcome == 'failure'" "a failed CLI install is reported, nothing else (#847)"
+assert_equals "$(review_step review 'Mark issue runner-blocked' '.run')" \
+  "bash .claude-pipeline/scripts/post-runner-block.sh" "the report goes through post-runner-block.sh (#847)"
+# shellcheck disable=SC2016  # a literal Actions expression
+assert_equals "$(review_step review 'Mark issue runner-blocked' '.env | "\(.ISSUE_NUMBER) \(.PR_NUMBER) \(.EXIT_CODE)"')" \
+  '${{ steps.find_pr.outputs.issue-number }} ${{ steps.find_pr.outputs.pr-number }} ${{ steps.install_cli.outputs.exit-code }}' \
+  "the report names the found issue and PR and the installer's exit code (#847)"
 
 # Every opencode ensure-toolchain step must honour dry-run. The Layer-2
 # scenarios put tests/mocks/ on PATH; install-opencode.sh calls curl, hits the
