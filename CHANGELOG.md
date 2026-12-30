@@ -14,6 +14,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **pipeline:** a failed upload of the raw agent output, for example on a full artifact
+  storage quota, no longer turns the implement job red (#404).
 - **self-fix:** the self-fix loop ends itself after 28 minutes instead of being
   killed by the 30-minute step cap. It stops a fix that would leave no time for a
   re-review, starts no pass that cannot finish, limits the re-review to the time
