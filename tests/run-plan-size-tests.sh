@@ -223,6 +223,7 @@ first_fence() {
 mkdir -p "$WORK/home/.claude/scripts/lib"
 cp "$LIB" "$WORK/home/.claude/scripts/lib/plan-size.sh"
 cp "$WORKFLOWS_LIB" "$WORK/home/.claude/scripts/lib/plan-workflows.sh"
+cp "$ROOT/scripts/lib/gh-retry.sh" "$WORK/home/.claude/scripts/lib/gh-retry.sh"
 
 # run_fence <fence> <dir> [<plan-file>] — run a doc fence the way /enrich does,
 # with `gh` replaced by the logging mock.
