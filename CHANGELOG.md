@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **self-fix:** the self-fix loop ends itself after 28 minutes instead of being
+  killed by the 30-minute step cap. It stops a fix that would leave no time for a
+  re-review, starts no pass that cannot finish, limits the re-review to the time
+  left, and says on the PR why it stopped. The "Review held" comment says "stopped
+  after 1/2" when passes were left. Azure DevOps keeps no deadline (#1109).
 - **enrich:** the workflow-file guard also reads a plan's `**Files:**` line and the
   list under it. A workflow file named only there used to pass both the `/enrich`
   warning and the `/gh:implement` stop, and the run ended in a rejected push (#1106).

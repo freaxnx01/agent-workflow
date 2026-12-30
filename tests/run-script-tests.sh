@@ -2314,6 +2314,24 @@ calls="$(cat "$LOG")"; rm -f "$LOG"
 assert_contains     "$calls" 'self-fix exhausted after 2/2 iteration(s) — last verdict: request_changes' "self-fix exhausted → distinct wording"
 assert_not_contains "$calls" 'agent review verdict: request_changes (gate 4)'                              "self-fix wording replaces the plain verdict reason"
 
+# #1109: fewer passes than the cap is a stop, not an exhausted cap. A cap that is
+# not a plain number cannot be compared and keeps the old wording.
+hold_wording() {
+  local log; log="$(mktemp)"
+  PATH="$MOCKS:$PATH" GH_MOCK_LOG="$log" \
+  REPO=o/r ISSUE_NUMBER=42 PR_NUMBER=100 FOUND=true \
+  VERDICT=request_changes MODE=human-merge \
+  SELF_FIX_ITERATIONS="$1" SELF_FIX_MAX="$2" \
+    bash "$POST_BLOCK" >/dev/null
+  cat "$log"; rm -f "$log"
+}
+assert_contains "$(hold_wording 1 2)" 'self-fix stopped after 1/2 iteration(s) — last verdict: request_changes' \
+  "self-fix below its cap → stopped, not exhausted (#1109)"
+assert_contains "$(hold_wording 9 10)" 'self-fix stopped after 9/10 iteration(s)' \
+  "the cap is compared as a number, not as text (#1109)"
+assert_contains "$(hold_wording 1 '')" 'self-fix exhausted after 1/ iteration(s)' \
+  "unknown cap → wording unchanged (#1109)"
+
 # SELF_FIX_ITERATIONS unset/0 → unchanged wording (byte-identical to today)
 LOG="$(mktemp)"
 PATH="$MOCKS:$PATH" GH_MOCK_LOG="$LOG" \
