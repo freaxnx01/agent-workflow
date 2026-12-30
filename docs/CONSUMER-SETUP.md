@@ -372,7 +372,7 @@ The AI-merge flow promotes the draft → ready → `gh pr merge --auto --squash`
 > `pipeline-author-allowlist` (the workflow normalizes `app/<name>` ⇄
 > `<name>[bot]`, so either spelling matches — see #54). Draft-PR-only (§1) works
 > fine with `GITHUB_TOKEN`; only auto-merge needs the App/PAT.
-
+>
 > **The PR must be linked to its issue (gate 8).** Auto-merge is refused when GitHub
 > lists no closing-issue reference from the PR to its issue in this repository, or when
 > that list cannot be read. The PR then stays draft and the issue gets
