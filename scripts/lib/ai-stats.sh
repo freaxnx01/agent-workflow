@@ -12,9 +12,9 @@
 # An issue "shipped" when a pull request that closed it was merged. That is read
 # from TWO sources and unioned, because neither alone is complete:
 #
-#   ClosedEvent.closer                 catches a PR authored by app/github-actions,
-#                                      for which GitHub forms NO closing reference —
-#                                      i.e. every PR this pipeline opens (#319).
+#   ClosedEvent.closer                 catches a merged PR that closed the issue even
+#                                      when its closing reference is missing at read
+#                                      time (#303, #319).
 #   closedByPullRequestsReferences     catches an issue closed by hand that a merged
 #                                      PR still points at.
 #

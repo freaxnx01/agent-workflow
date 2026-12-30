@@ -267,6 +267,16 @@ auto-review job runs:
    honors them, but we check first so we can post a clear reason in the
    PR comment when we don't promote).
 
+**Amendment (2026-12-30, [#385](https://github.com/freaxnx01/agent-workflow/issues/385)):
+gate 8, the PR closes its issue.** `closingIssuesReferences` must contain the originating
+issue in this repository; the same number in another repository does not count. Without
+the reference a merge may leave the issue open with `ai:done`, outside every candidate
+query, so nothing picks it up again. The reference can be missing although the body says
+`Closes #N`; what was measured is in ADR-014's amendment. If the list cannot be read
+after three attempts, the gate fails with its own reason. The human-merge lane keeps its
+warning only (`check-issue-link.sh`). Where this ADR counts seven gates or lists "gates 1,
+2, 3, 5, 6, 7", gate 8 now belongs to them.
+
 If any gate fails, the auto-review job:
 
 + Posts a single PR review comment naming the failed gate(s).
@@ -1612,6 +1622,16 @@ so verification costs **no additional API calls**.
   file: the canned `PIPELINE_PRS_JSON` that `agent-implement.yml` emits under
   `stub-review-verdict` had to gain a `Closes #<issue>` body, since the stub is
   now subject to the same predicate as a real response.
+
+**Amendment (2026-12-18, [#303](https://github.com/freaxnx01/agent-workflow/issues/303)):**
+the consequence "Signal 2 is the only signal that ever fires" rested on a premise that
+measurement did not confirm. 192 of 199 `app/github-actions`-authored PRs with a closing
+keyword carry the reference, so Signal 1 normally fires on pipeline PRs too. Signal 2
+stays required, because the reference can be missing: one of the seven had a malformed
+keyword, and the other six are all from one private sandbox repository, where
+App-authored PRs are linked. Why is not established. Closing a PR is not the cause: a
+second count on 2026-12-30 found 24 of 29 closed ones still linked. The decision itself
+is unchanged.
 
 ## ADR-015 — The unattended lane drives `/enrich` through a nested `claude --print` session (2026-09-21)
 

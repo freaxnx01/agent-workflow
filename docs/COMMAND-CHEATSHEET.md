@@ -197,19 +197,17 @@ automatically bad news:
 
 - **An issue closed by hand never counts.** `/ai-funnel` reports those separately
   as *shipped by hand* precisely so they don't silently drag the rate down.
-- **A PR that never linked its issue never counts.** The pipeline emits a
-  `::warning::` for this (`scripts/check-issue-link.sh`), but the ship rate has
-  no way to recover the link after the fact. That warning names the durable fix:
-  set `PIPELINE_APP_ID` / `PIPELINE_APP_PRIVATE_KEY` so the PR is authored by
-  your own GitHub App rather than `app/github-actions`, and GitHub forms the
-  reference normally.
+- **An unlinked PR whose merge did not close the issue never counts.** Close the
+  issue by hand afterwards and it reads as *shipped by hand*. If the merge did close
+  it, it counts, linked or not. The pipeline emits a `::warning::` for an unlinked PR
+  (`scripts/check-issue-link.sh`): check that the body says `Closes #N`, re-save it
+  with `gh pr edit <pr> --body-file <file>`, or close the issue by hand after merging.
 
 ### Both commands read shipped the same way
 
 `ClosedEvent.closer` unioned with `closedByPullRequestsReferences` — the first catches a
-PR authored by `app/github-actions` (every PR this pipeline opens), for which GitHub
-forms **no closing reference**; the second catches an issue closed by hand that a merged
-PR still points at.
+merged PR that closed the issue even when its closing reference is missing at read time
+(#303); the second catches an issue closed by hand that a merged PR still points at.
 
 If you are looking at a report generated before #319 landed, its shipped count is **too
 low** and its grades are too harsh — `shipped` gates the grade
@@ -217,9 +215,9 @@ low** and its grades are too harsh — `shipped` gates the grade
 read `F`. On the repo this was measured against, the fix moved the ship rate from 36% to
 79% and the grades from A3/B2/F9 to A5/B6/F3, without a single run changing.
 
-Setting `PIPELINE_APP_ID` / `PIPELINE_APP_PRIVATE_KEY` is still worth doing: it makes the
-PR author your own App, so GitHub forms the closing reference and the issue **auto-closes
-on merge** rather than needing a hand-close.
+Setting `PIPELINE_APP_ID` / `PIPELINE_APP_PRIVATE_KEY` is still worth doing, for another
+reason: it makes the PR author your own App, so the **required checks run** on the PR
+instead of waiting for a manual approval (#364).
 
 ### The rate you should be suspicious of
 
@@ -239,16 +237,16 @@ Each dispatch leaves a `## ai-implement run` comment. What to look at:
 |---|---|
 | **Outcome** | `success` here is the *classifier's* verdict — see the caveat below |
 | **Turns: N / cap M** | N close to M means the budget was the constraint; N far below M and a failure means something else killed it |
-| **Duration** | compare against `claude-timeout-minutes` (default **10**), which is unlinked from the turn budget |
+| **Duration** | compare against the wall-clock cap, which by default follows the turn budget (50/80/120/160 turns → 10/20/30/40 min, at most `timeout-minutes` − 5). An explicit `claude-timeout-minutes` overrides it. The run log's `Agent budget` notice shows both budgets |
 | **Plan** | `enriched` / `none` / `unknown` — `none` means the run was guessing |
 | **Cost** | the per-attempt figure `/ai-stats` sums |
 
 > **On re-triggering a PR's checks:** an empty commit is the right tool because it
 > fires a `push` event, which the required workflows subscribe to. Close/reopen is not
 > the alternative — it only churns the timeline and re-fires `issues: labeled`
-> handlers. It is **not** the reason a closing reference goes missing: GitHub never
-> forms one for an `app/github-actions`-authored PR in the first place (see the ship
-> rate section), so there is nothing for a reopen to break.
+> handlers. Closing does not reliably cost the PR its closing reference (most closed
+> pipeline PRs measured for #303 still had theirs), but an empty commit cannot touch it
+> at all.
 
 A run killed on **wall clock** truncates the agent's output stream, so there is no
 terminal result event to classify. Cross-check a `success` against the job

@@ -53,10 +53,9 @@ Nothing extra is tracked. Labels, the issue body, and the timeline:
 
 - **Shipped** — a merged pull request that closed the issue, read from
   **`ClosedEvent.closer`** with `closedByPullRequestsReferences` as a second source.
-  Both are needed: GitHub forms **no closing reference** for a PR authored by
-  `app/github-actions`, which is every PR this pipeline opens. On
-  `work-uploader`, #263, #328 and #258 all shipped via a merged agent PR and all
-  three read as an empty `closedByPullRequestsReferences`. `closer` sees them.
+  Both are needed: the reference can be missing although the merge closed the issue
+  (#303). On `work-uploader`, #263, #328 and #258 all shipped via a merged agent PR
+  and all three read as an empty `closedByPullRequestsReferences`. `closer` sees them.
 
   `/ai-stats` reads the same union (it did not, until #319 — it read the reference list
   alone and undercounted shipped on exactly the repos it exists to measure), so the two

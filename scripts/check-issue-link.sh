@@ -3,20 +3,22 @@
 # check-issue-link.sh — Warn when the pipeline's PR will not auto-close its issue.
 #
 # GitHub forms a PR's closing-issue reference by parsing `Closes #N` from the PR
-# description — but it does NOT form one for a PR authored by the `github-actions`
-# app. So when the pipeline opens its PR with GITHUB_TOKEN (i.e. PIPELINE_APP_ID is
-# unset), the keyword sits inert in the body: merging the PR does not close the
-# issue, and /ai-stats reads the issue as never shipped because it keys off that same
-# reference.
+# description, and normally does so for a pipeline PR whichever identity opened it.
+# It can still be missing (#303):
+#   - the keyword is malformed, e.g. glued to a literal `\n`;
+#   - every GITHUB_TOKEN-authored PR in one private sandbox repository had none,
+#     while App-authored PRs there and GITHUB_TOKEN-authored PRs in public
+#     repositories had theirs. The cause is not established.
 #
-# Both consequences were silent before this check. Observed on
-# work-org/work-uploader: three pipeline PRs each carried `Closes #N`
-# and had zero closing references, and the issues stayed open after their PRs were
-# approved and promoted to ready.
+# Without the reference the merge may not close the issue. It is no proof either way:
+# two of those sandbox PRs were merged and did close their issues. /ai-stats copes,
+# because it also reads `ClosedEvent.closer`, which records what a merge really closed.
 #
 # This script only reports. It never edits the PR or the issue: there is no API to
 # create a closing reference, and closing the issue here would be wrong on the
-# human-merge path, where the PR has not been merged yet.
+# human-merge path, where the PR has not been merged yet. On the AI-merge path the
+# enforcing half is ADR-002 gate 8 in check-merge-envelope.sh, which refuses to merge
+# an unlinked PR (#385); this script stays a warning on every path.
 #
 # Required environment variables:
 #   ISSUE_NUMBER  GitHub issue number
@@ -33,7 +35,7 @@
 # Output (stdout one line; GITHUB_OUTPUT key=value when set):
 #   linked=true|false
 #
-# A `false` also emits a ::warning:: naming both consequences and the remedy.
+# A `false` also emits a ::warning:: naming the risk and what to check.
 #
 # Exit codes:
 #   0   check completed (regardless of linked=)
@@ -84,8 +86,9 @@ done
 IFS="$saved_ifs"
 
 if [[ "$linked" != "true" ]]; then
-  printf '::warning::PR #%s has no closing-issue reference to #%s. Merging it will NOT close the issue, and /ai-stats will read #%s as never shipped. GitHub does not create the reference for a PR authored by the github-actions app; set PIPELINE_APP_ID/PIPELINE_APP_PRIVATE_KEY so the PR is authored by your App, or close the issue by hand after merging.\n' \
-    "$PR_NUMBER" "$ISSUE_NUMBER" "$ISSUE_NUMBER"
+  # shellcheck disable=SC2016  # the backticks are markdown, not a command
+  printf '::warning::PR #%s has no closing-issue reference to #%s yet, so merging it may not close the issue. Check that the PR body says `Closes #%s` as a separate word, re-save the body (gh pr edit %s --body-file <file>) so GitHub re-parses it, or close the issue by hand after merging if it stays open.\n' \
+    "$PR_NUMBER" "$ISSUE_NUMBER" "$ISSUE_NUMBER" "$PR_NUMBER"
 fi
 
 printf 'linked=%s\n' "$linked"

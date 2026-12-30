@@ -191,7 +191,7 @@ three a report actually shows and which denominator each uses. In short:
 at and a human then fixed still counts.
 
 Definition kept there rather than duplicated here, because it comes with caveats
-(a hand-closed issue never counts; a PR with no closing reference never counts)
+(a hand-closed issue never counts; neither does a PR whose merge left it open)
 that are useless separated from it.
 
 ## SDLC

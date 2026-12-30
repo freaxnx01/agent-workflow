@@ -706,6 +706,9 @@ jobs:
           GH_TOKEN: ${{ steps.app_token.outputs.token || github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          # Gate 8 (#385): live runs query GitHub; the stub path is a linked PR.
+          ISSUE_NUMBER: ${{ steps.find_pr.outputs.issue-number }}
+          PR_CLOSING_REFS: ${{ inputs.stub-review-verdict != '' && format('{0}#{1}', github.repository, steps.find_pr.outputs.issue-number) || '' }}
           AUTHOR_ALLOWLIST: ${{ inputs.pipeline-author-allowlist }}
           # Stub seams — under stub-review-verdict the script skips its
           # gh-cli calls and uses these values directly.
