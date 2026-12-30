@@ -15,7 +15,7 @@ This document is written by the pipeline. The operator runs it.
    resolved until every GitHub scenario below has a result:
 
    ```bash
-   gh issue reopen 245
+   gh issue reopen 245 --repo freaxnx01/agent-workflow
    ```
 
 2. **Preflight — confirm the installed commands match this repo.** From an
@@ -393,10 +393,12 @@ N=$(new_issue "P6 mid-phase resume")
 2. `/clear`, then `/enrich-phased` with no argument. Interrupt again,
    partway through.
 
-**Expect:** Brainstorming continues from where it left off. `show "$N"`
-still reports exactly **one** 🔒 comment and **no** 🔓 comment — resuming
-mid-`phase=spec` must not re-run step 2 or step 4. `.claude/enrich-phased.state`
-still reads `issue=$N` and `phase=spec`.
+**Expect:** `show "$N"` still reports exactly **one** 🔒 comment and **no** 🔓
+comment — resuming mid-`phase=spec` must not re-run step 2 or step 4.
+`.claude/enrich-phased.state` still reads `issue=$N` and `phase=spec`.
+
+The brainstorming interview starts over. That is expected, not a deviation: the
+state file records only the phase, and `/clear` discards the conversation.
 
 **Clean up:** keep the issue and the lock as they are — **P7(a)** continues
 from here.
@@ -502,7 +504,7 @@ Notes column. Close #245 only once every GitHub scenario (E1-E5, P1-P7) has
 a result; the Forgejo section may stay "not run".
 
 Date: \_\_\_\_\_\_\_\_\_\_. `agent-workflow` commit: \_\_\_\_\_\_\_\_\_\_ (from
-*Before you start*, step 1).
+*Before you start*, step 2).
 
 | Scenario | Result (pass / fail / not run) | Notes or bug issue |
 |---|---|---|
