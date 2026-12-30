@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **security:** the review jobs and merge gates of `agent-implement.yml` mint App
+  tokens scoped to what each job uses, never `actions`, instead of the full
+  installation scope. A failed mint (missing permission, invalid key) is now a
+  warning, and the job continues on `GITHUB_TOKEN`. If the human-merge gate then
+  cannot promote the PR, its issue gets `ai:review-blocked` (#638).
 - **pipeline:** a failed upload of the raw agent output, for example on a full artifact
   storage quota, no longer turns the implement job red (#404).
 - **self-fix:** the self-fix loop ends itself after 28 minutes instead of being

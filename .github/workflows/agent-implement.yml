@@ -2141,10 +2141,26 @@ jobs:
         # between jobs through a job output, which is not secret-masked.
         id: app_token
         if: ${{ env.PIPELINE_APP_ID != '' }}
+        # A 422 or an invalid key must not end the job; the token's readers fall
+        # back to github.token (#638). See the implement job's mint: a SHA bump
+        # must be re-verified against the empty-`permission-*` skip.
+        continue-on-error: true
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
         with:
           app-id: ${{ secrets.PIPELINE_APP_ID }}
           private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+          # #638: only the self-fix step uses it: clone, push, read the PR and
+          # comment on it. `workflows` only with the consumer's opt-in. Never
+          # `actions`, or the agents here could cancel their own run.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-workflows: ${{ inputs.app-token-workflows-write && 'write' || '' }}
+
+      - name: Warn when the pipeline App token could not be minted
+        if: ${{ steps.app_token.outcome == 'failure' }}
+        run: |
+          printf '::warning title=App token mint failed::The review continues on GITHUB_TOKEN; self-fix pushes will come from github-actions and their checks will need manual approval. Check the App key, the App and the installation permissions against docs/PIPELINE-APP-SETUP.md\n'
 
       - name: Checkout consumer repo
         # Needed so .claude-auto-merge-blocklist (if present) is on disk
@@ -2483,10 +2499,29 @@ jobs:
         # between jobs through a job output, which is not secret-masked.
         id: app_token
         if: ${{ env.PIPELINE_APP_ID != '' }}
+        # A 422 or an invalid key must not end the job; the token's readers fall
+        # back to github.token (#638). See the implement job's mint: a SHA bump
+        # must be re-verified against the empty-`permission-*` skip.
+        continue-on-error: true
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
         with:
           app-id: ${{ secrets.PIPELINE_APP_ID }}
           private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+          # #638: contents and pull requests for `gh pr ready` and the auto-merge;
+          # issues: write so that merge can close the linked issue (#795), and
+          # to read the plan; checks and statuses for gate 5 (#482). No
+          # `administration`: the App does not hold it, and without the
+          # protection count gate 5 uses `gh pr checks --required`.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-checks: read
+          permission-statuses: read
+
+      - name: Warn when the pipeline App token could not be minted
+        if: ${{ steps.app_token.outcome == 'failure' }}
+        run: |
+          printf '::warning title=App token mint failed::The gate continues on GITHUB_TOKEN with the same checks as without an App. Required checks it cannot read hold the PR as a draft; a merge it arms may leave the linked issue open. Check the App key, the App and the installation permissions against docs/PIPELINE-APP-SETUP.md\n'
 
       - name: Checkout consumer repo
         # Needed so .claude-auto-merge-blocklist (if present) is on disk
@@ -2810,10 +2845,26 @@ jobs:
         # between jobs through a job output, which is not secret-masked.
         id: app_token
         if: ${{ env.PIPELINE_APP_ID != '' }}
+        # A 422 or an invalid key must not end the job; the token's readers fall
+        # back to github.token (#638). See the implement job's mint: a SHA bump
+        # must be re-verified against the empty-`permission-*` skip.
+        continue-on-error: true
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
         with:
           app-id: ${{ secrets.PIPELINE_APP_ID }}
           private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+          # #638: only the self-fix step uses it: clone, push, read the PR and
+          # comment on it. `workflows` only with the consumer's opt-in. Never
+          # `actions`, or the agents here could cancel their own run.
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+          permission-workflows: ${{ inputs.app-token-workflows-write && 'write' || '' }}
+
+      - name: Warn when the pipeline App token could not be minted
+        if: ${{ steps.app_token.outcome == 'failure' }}
+        run: |
+          printf '::warning title=App token mint failed::The review continues on GITHUB_TOKEN; self-fix pushes will come from github-actions and their checks will need manual approval. Check the App key, the App and the installation permissions against docs/PIPELINE-APP-SETUP.md\n'
 
       - name: Checkout consumer repo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -3080,10 +3131,22 @@ jobs:
         # own: a job output is not secret-masked.
         id: app_token
         if: ${{ env.PIPELINE_APP_ID != '' }}
+        # A 422 or an invalid key must not end the job; the token's readers fall
+        # back to github.token (#638). See the implement job's mint: a SHA bump
+        # must be re-verified against the empty-`permission-*` skip.
+        continue-on-error: true
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
         with:
           app-id: ${{ secrets.PIPELINE_APP_ID }}
           private-key: ${{ secrets.PIPELINE_APP_PRIVATE_KEY }}
+          # #638: `gh pr ready` needs contents: write besides pull-requests.
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Warn when the pipeline App token could not be minted
+        if: ${{ steps.app_token.outcome == 'failure' }}
+        run: |
+          printf '::warning title=App token mint failed::Promoting the PR to ready will probably fail because GITHUB_TOKEN may not do it; the issue is then labelled ai:review-blocked. Check the App key, the App and the installation permissions against docs/PIPELINE-APP-SETUP.md\n'
 
       - name: Checkout consumer repo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
@@ -3246,6 +3309,21 @@ jobs:
           SELF_FIX_MAX: ${{ inputs.self-fix-max-iterations }}
           # #568: only a partial grade is a reason; unverifiable never is.
           PLAN_COVERAGE: ${{ steps.coverage.outputs.coverage == 'partial' && 'partial' || '' }}
+          MODE: human-merge
+        run: bash .claude-pipeline/scripts/post-auto-review-block.sh
+
+      - name: Mark issue blocked when a failed mint stopped the promotion
+        # #638: github.token usually may not promote (#788). The promote step has
+        # then failed the job, which skips the step above.
+        if: failure() && steps.promote.outcome == 'failure' && steps.app_token.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ inputs.issue-number }}
+          PR_NUMBER: ${{ steps.find_pr.outputs.pr-number }}
+          FOUND: ${{ steps.find_pr.outputs.found }}
+          VERDICT: ${{ steps.verdict.outputs.value }}
+          MINT_FAILED: 'true'
           MODE: human-merge
         run: bash .claude-pipeline/scripts/post-auto-review-block.sh
 

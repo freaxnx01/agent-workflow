@@ -34,7 +34,7 @@ because the secrets are unset.
    | Issues | Read and write | Run report comments, labels |
    | Checks | Read | Merge envelope gate 5 and the checks diagnostic read the PR's check runs with the App token (#482) |
    | Commit statuses | Read | The same reads, for checks reported as commit statuses (#482) |
-   | Actions | Read | Run status reads (checks diagnostic, retry paths), so they work on the App token too (#482). Used by the **review** jobs only: since #592 neither `implement` nor `implement_gate` requests it — see *Each job asks for less than the App holds* |
+   | Actions | Read | Run status reads (checks diagnostic, retry paths), so they work on the App token too (#482). No job in `agent-implement.yml` requests it since #638; harmless to hold — see *Each job asks for less than the App holds* |
    | Workflows | Read and write | Push a branch that touches `.github/workflows/` — needed only if plans will edit workflow files |
 
    **Workflows is not optional if any plan will edit a workflow file.** An
@@ -153,13 +153,13 @@ This inverts a reasonable expectation: narrowing a job's `permissions:` later
 will not constrain the App-token calls. If you need to restrict what the
 pipeline can do, change the App's permissions, not the workflow's.
 
-The App's permissions are the **ceiling**, not the grant: since #592 each job
-mints a token scoped to what that job uses, so granting the App a permission no
+The App's permissions are the **ceiling**, not the grant: since #592 and #638 each job
+of `agent-implement.yml` mints a token scoped to what that job uses, so granting the App a permission no
 longer hands it to every job. The next section is the per-job breakdown.
 
-### Each job asks for less than the App holds (#592 F8)
+### Each job asks for less than the App holds (#592 F8, #638)
 
-Since #592 each mint requests an explicit scope, so a job's token carries **what
+Each mint in `agent-implement.yml` requests an explicit scope (#592, #638), so a job's token carries **what
 that job requests, intersected with what the App holds** — not the installation's
 full set. Granting the App a permission no longer hands it to every job:
 
@@ -167,10 +167,21 @@ full set. Granting the App a permission no longer hands it to every job:
 |---|---|
 | `implement` (runs the agent) | contents, pull requests, issues: write; workflows: write only with `app-token-workflows-write: true` |
 | `implement_gate` (decides) | contents, pull requests, checks, commit statuses: read; issues: write (the pipeline alarm) |
+| `ai_review_ai_merge`, `ai_review_human_merge` (run the reviewer and the self-fix agent) | contents, pull requests, issues: write; workflows: write only with `app-token-workflows-write: true` |
+| `ai_review_ai_merge_gate` (promotes and arms the auto-merge) | contents, pull requests, issues: write (the merge closes the linked issue, #795); checks, commit statuses: read |
+| `ai_review_human_merge_gate` (promotes the draft) | contents, pull requests: write (`gh pr ready` needs both) |
 
-Neither asks for **Actions**. The agent's job must not be able to
+No job asks for **Actions**. A job that runs an agent must not be able to
 `gh run cancel` its own run — the gate ignores cancelled runs by design, so a
 self-cancel would be a way to dodge the verdict.
+
+No job asks for **Administration** either. The merge envelope's read of the
+branch protection rule would need it, but the App does not hold it (see the
+table in step 2), so requesting it would fail the mint on every standard
+install. Without it the envelope uses the PR's own required-checks result.
+
+The review-only re-run (`agent-review.yml`) still mints with the installation's
+full scope, and a failed mint there still ends the job.
 
 **A plan that edits workflow files needs both halves:** the App's Workflows
 permission *and* `app-token-workflows-write: true` on the reusable workflow.
@@ -188,13 +199,28 @@ and Commit statuses were added to the table above by #482, and an installation
 created before that — or one that never accepted the later grant, which
 *requires* the per-installation review in step 2 — does not hold them.
 
-So both mints are `continue-on-error`, and every reader falls back to
+An invalid private key fails it too.
+
+So every mint in `agent-implement.yml` is `continue-on-error`, and every reader falls back to
 `GITHUB_TOKEN`. A failed mint costs posture, not the run: the PR is authored by
 `github-actions` and its checks need manual approval, while `implement_gate`
 keeps its verdict, report and retry. One read degrades: `GITHUB_TOKEN` there
 holds no Checks or Commit statuses (the consumer's caller stub does not grant
 them, and a called job may not ask for more), so the checks diagnostic may
-report an App-authored PR's checks as unable to run. The step summary and a `::warning::` name it, so check
+report an App-authored PR's checks as unable to run.
+
+The review side after a failed mint (#638):
+
+- **Review jobs** continue; self-fix pushes come from `github-actions` and their
+  checks need manual approval.
+- **AI-merge gate** runs the same checks as for a consumer without the App.
+  Required checks it cannot read fail gate 5, so the PR stays draft with
+  `ai:review-blocked`. If it can read them and they are green, it arms the merge
+  as `github-actions`, which may leave the linked issue open (#795).
+- **Human-merge gate** usually cannot promote the PR (#788). The job then fails,
+  and a comment names the mint and the issue gets `ai:review-blocked`.
+
+The step summary and a `::warning::` name it, so check
 there first if a run that used to be App-authored suddenly isn't.
 
 ## If you skip this
