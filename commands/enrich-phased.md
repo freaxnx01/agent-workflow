@@ -180,6 +180,10 @@ Then dispatch to the matching phase below.
 1. Re-open the spec at `spec=` to re-establish context.
 2. Invoke **superpowers:writing-plans** to produce the task-by-task implementation
    plan in the repo's tracked plans dir. Commit it and record `plan=<path>`.
+   Before invoking it, resolve the baseline and tell writing-plans to open the
+   plan's Global Constraints with the line **Baseline is `origin/main` at `<sha>`.**
+   plus the drift-check command, exactly as `/enrich` Step 4 specifies — that
+   step is the source of truth for the rule and its template.
    **Do not stop at writing-plans' own "Subagent-Driven or Inline Execution?"
    handoff prompt — don't even print it.** That's the skill's generic ending, not
    this phase's; `/enrich-phased` dispatches via the issue body + `ai-implement`
@@ -474,6 +478,10 @@ Then dispatch to the matching phase below.
 1. Re-open the spec at `spec=` to re-establish context.
 2. Invoke **superpowers:writing-plans** to produce the task-by-task plan in the
    repo's tracked plans dir. Commit it and record `plan=<path>`.
+   Before invoking it, resolve the baseline and tell writing-plans to open the
+   plan's Global Constraints with the line **Baseline is `origin/main` at `<sha>`.**
+   plus the drift-check command, exactly as `/enrich` Step 4 specifies — that
+   step is the source of truth for the rule and its template.
    **Do not stop at writing-plans' own "Subagent-Driven or Inline Execution?"
    handoff prompt — don't even print it.** That's the skill's generic ending, not
    this phase's; `/enrich-phased` dispatches via the issue body + `ai-implement`

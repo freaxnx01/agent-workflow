@@ -78,6 +78,10 @@ That pipeline can run either **Claude Code** or **OpenCode → OpenRouter**, sel
 policy below by the **shape** of the work, derived from the OpenCode×OpenRouter model
 comparison (provenance: the living [model-comparison report](https://github.com/freaxnx01/agent-workflow/blob/main/docs/model-comparison.md) in agent-workflow `docs/`).
 
+This step picks the **implementation** model only. The AI review of the resulting PR
+always runs on the repo-wide `review-model`, whatever the complexity (ADR-028 in
+[DECISIONS.md](https://github.com/freaxnx01/agent-workflow/blob/main/docs/DECISIONS.md)).
+
 > **OpenCode needs tool-use models.** Never route OpenCode to `model:qwen-coder`
 > (no tool endpoint) or `model:codestral` (emits malformed tool calls → no edits).
 > Costs are rough $/M (in/out).

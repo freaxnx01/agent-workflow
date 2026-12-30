@@ -747,7 +747,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@eb30218)
+# FILE: agent-workflow/docs/DECISIONS.md (@10eb86a)
 
 # Architecture Decisions
 
@@ -3334,7 +3334,56 @@ failing towards the label is the conservative side of an advisory signal.
 
 **Source:** `docs/superpowers/specs/2026-12-18-manual-verification-owed-design.md`
 
-# FILE: agent-workflow/docs/AUTOPILOT.md (@3109fc3)
+## ADR-028 — The AI review runs on one repo-wide strong model (2026-12-30)
+
+**Status:** accepted
+**Tracking:** [#191](https://github.com/freaxnx01/agent-workflow/issues/191)
+
+**Context.** `/route` picks the implementation model by the shape of the work.
+The AI review (ADR-002 gate 4, ADR-004) does not: it runs on the `review-model`
+input, whatever implemented the issue. #191 asked whether the review model
+should scale with complexity too, and whether a cheaper OpenRouter model could
+do it.
+
+**Scope: the GitHub reusable-workflow lanes**, which are the lanes that carry a
+`review-model` input. The Azure DevOps lane (ADR-017, ADR-024) has none:
+`scripts/implement-azdo.sh` reviews and re-reviews with the run's own
+implementation model. Nothing below applies there.
+
+**Decision.** In those lanes the review model does **not** scale with
+complexity.
+
+1. `review-model` is one repo-wide input, default `claude-opus-5`, independent
+   of the implementation model.
+2. The review agent is always Claude. The review steps set `AGENT: claude`.
+3. The re-review in the self-fix loop uses `review-model` as well. The fix call
+   does not: it uses the agent and model that implemented the issue.
+
+The review is the check that stands between a diff and an unattended merge, so
+it should be at least as careful as the author. Small changes are also the ones
+a human is least likely to read closely, so a weaker reviewer there would lower
+the bar where nothing else catches a mistake.
+
+**Rejected.**
+
++ **A per-issue `review-model:*` label picked by `/route`.** It saves quota on
+  small PRs, but weakens the merge gate and adds to the public `@v1` interface.
++ **Review through OpenRouter.** It turns a flat-rate cost into per-token spend
+  and needs new wiring and new handling for replies that are not a valid
+  verdict.
+
+**Consequences.**
+
++ Every review draws on the Claude subscription quota. See "Review cost" in
+  `docs/DEFAULT-MODEL-CHEATSHEET.md`.
++ A repo that wants a cheaper reviewer sets `review-model` to another Claude
+  model for all its PRs.
++ The Azure DevOps lane keeps reviewing on the run's implementation model, so
+  its review *does* scale with complexity. Aligning it is separate work.
+
+**Source:** `docs/superpowers/specs/2026-12-18-review-model-policy-design.md`
+
+# FILE: agent-workflow/docs/AUTOPILOT.md (@d1e96b1)
 
 # The unattended enrich lane
 
@@ -3639,7 +3688,7 @@ script:
 |---|---|
 | `disabled: <path> present` | The kill switch is on; nothing was read |
 | `already running — exiting` | Another run (timer or shell) holds the lock |
-| `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection or ruleset requiring status checks — the classic endpoint 404s both when the branch is bare and when the token cannot read protection, and the ruleset fallback found nothing either, so the reason names both — or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)`, `(protection)` and `(rulesets)`) — reason names which |
+| `skipped (<reason>)` | The repo failed one of the `agent.yml` eligibility gates (missing file, `ai-review-ai-merge` not set, pipeline App not wired (`no pipeline App — checks cannot run unattended (...)`: the App secrets are not forwarded, or no `pipeline-author-allowlist` names the App bot; see `docs/PIPELINE-APP-SETUP.md`), unreadable default branch, gate workflow never completed a run on it, gate never ran on a pull request, no branch protection or ruleset requiring status checks (the classic endpoint 404s both when the branch is bare and when the token cannot read protection, and the ruleset fallback found nothing either, so the reason names both), or no required status checks on the default branch), or `repo_eligible` itself could not run the check (e.g. `skipped (eligibility check failed (could not read agent.yml))` — a `gh` outage reading `agent.yml`, not an absent gate; likewise `(gate runs)`, `(gate pull-request runs)`, `(protection)` and `(rulesets)`) — reason names which |
 | `no candidates` | The repo is eligible and the candidate query succeeded; genuinely nothing was enrichable |
 | `skipped (candidate query failed)` | The repo passed `repo_eligible`, but the candidate query (`gh issue list`) itself failed — distinct from `no candidates` (query succeeded, returned nothing) and distinct from the `skipped (<reason>)` row above (that one is `repo_eligible` failing to read `agent.yml`/its metadata, not `gh issue list` failing to list issues) |
 | `skipped (label ensure failed)` | The repo has candidates, but `ensure-issue-labels.sh` did not leave every label in place before the first dispatch of this run — either the call broke outright (#380) or a single label is still missing after its create, e.g. a token without `issues: write` (#383; the lane runs the script with `ENSURE_LABELS_STRICT=1`, so a per-label failure exits 64 instead of being reported as `present:`). The repo is skipped for this run rather than letting a later dispatch or escalation write fail against labels that were never created; no nested enrich session was spent. A repo whose token cannot create labels keeps hitting this on every run, and no issue is touched — so no `needs-human` is raised either; the log line is the only signal |
@@ -3729,7 +3778,10 @@ The process's own exit code, distinct from the per-line outcomes above:
 ## Prerequisite for the game repos
 
 Before any `game-*` repo is allowlisted it needs re-onboarding with
-`onboard-consumer.sh --ai-review-ai-merge`. As of 2026-09-21 game-tschau-sepp is
+`onboard-consumer.sh --ai-review-ai-merge`, and then the
+commented pipeline App block in its `agent.yml` enabled and filled in — the
+lane refuses the repo until then ([PIPELINE-APP-SETUP.md](PIPELINE-APP-SETUP.md)
+step 7). As of 2026-09-21 game-tschau-sepp is
 pinned at `@v2` with a deprecated `pre-preview: true` and a stub still named
 `name: Claude` / `jobs: claude`. Tracked under freaxnx01/bridge#218.
 
