@@ -135,12 +135,15 @@ rm -f "$T/go" "$T/fix.log"
     FIX_PUSHED_SHA="$(git -C "$R" rev-parse HEAD)" \
     REVIEW_SCRIPT="$MOCKS/self-fix-loop-review-stub" REVIEW_VERDICTS=request_changes,approve \
     GITHUB_OUTPUT="$T/go" \
+    FIX_DEADLINE_LOG="$T/deadline.log" REVIEW_BUDGET_LOG="$T/budget.log" AGENT_TIMEOUT_SECONDS=1200 \
     bash "$ROOT/scripts/self-fix-loop.sh" ) >/dev/null 2>&1 || true
 LOOP_GO="$(cat "$T/go" 2>/dev/null || true)"
 assert_contains "azdo_loop_head_sha_from_git: head-sha is the checkout HEAD" \
   "head-sha=$(git -C "$R" rev-parse HEAD)" "$LOOP_GO"
 assert_contains "azdo_loop_head_sha_from_git: verdict=approve" "verdict=approve" "$LOOP_GO"
 assert_contains "azdo_loop_head_sha_from_git: iterations-used=2" "iterations-used=2" "$LOOP_GO"
+assert_contains "azdo loop: the fix gets no deadline (#1109)" "$(printf 'iteration=1 deadline=\niteration=2')" "$(cat "$T/deadline.log")"
+assert_contains "azdo loop: the review budget is untouched (#1109)" "iteration=1 budget=1200" "$(cat "$T/budget.log")"
 
 section "azdo self-fix command"
 
