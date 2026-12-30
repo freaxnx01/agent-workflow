@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Dataflow analysis of a file this size takes shellcheck over 4 GB of RAM.
+# shellcheck extended-analysis=false
 #
 # run-script-tests.sh — Layer-1 fixture tests for scripts/ (no network, no gh).
 #
