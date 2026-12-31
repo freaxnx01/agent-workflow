@@ -9,7 +9,7 @@
 > Each section starts with `# FILE: <repo>/<path> (@<sha>)`: the source file and
 > the last commit that touched it.
 
-# FILE: agent-workflow/README.md (@cc765f6)
+# FILE: agent-workflow/README.md (@bd06d0c)
 
 # agent-workflow
 
@@ -340,10 +340,11 @@ integration and the Project stays current; nothing is uploaded by hand.
 
 - **Change the set:** edit `docs/knowledge-bundle.txt` (one `<repo>/<path>` per
   line, `#` comments allowed). That is the only place.
-- **Regeneration:** the `knowledge-bundle` workflow runs nightly, on pushes to
-  `main` touching `README.md` or `docs/`, and on demand. It opens (or updates) a
-  `chore/knowledge-bundle` PR that auto-merges; an unchanged bundle makes no PR.
-  Do not edit the generated file.
+- **Regeneration:** the `knowledge-bundle` workflow runs nightly and on demand,
+  so a docs change can take up to a day to reach the bundle; dispatch the
+  workflow to refresh it sooner. It opens (or updates) a `chore/knowledge-bundle`
+  PR that auto-merges; an unchanged bundle makes no PR. Do not edit the generated
+  file.
 - **Headers:** each section starts `# FILE: <repo>/<path> (@<sha>)`, the last
   commit that touched that file. There is no timestamp.
 - **Locally:** `scripts/build-knowledge-bundle.sh --root ~/repos/github/freaxnx01/public --out /tmp/bundle.md`
@@ -747,7 +748,7 @@ then follow it. Today: re-scan and report drift.
 One `list_repos` call re-derives the ground truth. Update the map, commit,
 move on.
 
-# FILE: agent-workflow/docs/DECISIONS.md (@8dbfed8)
+# FILE: agent-workflow/docs/DECISIONS.md (@9e53fc7)
 
 # Architecture Decisions
 
@@ -1017,6 +1018,16 @@ auto-review job runs:
    the diff (we don't bypass review requirements — `gh pr merge --auto`
    honors them, but we check first so we can post a clear reason in the
    PR comment when we don't promote).
+
+**Amendment (2026-12-30, [#385](https://github.com/freaxnx01/agent-workflow/issues/385)):
+gate 8, the PR closes its issue.** `closingIssuesReferences` must contain the originating
+issue in this repository; the same number in another repository does not count. Without
+the reference a merge may leave the issue open with `ai:done`, outside every candidate
+query, so nothing picks it up again. The reference can be missing although the body says
+`Closes #N`; what was measured is in ADR-014's amendment. If the list cannot be read
+after three attempts, the gate fails with its own reason. The human-merge lane keeps its
+warning only (`check-issue-link.sh`). Where this ADR counts seven gates or lists "gates 1,
+2, 3, 5, 6, 7", gate 8 now belongs to them.
 
 If any gate fails, the auto-review job:
 
@@ -2364,6 +2375,16 @@ so verification costs **no additional API calls**.
   `stub-review-verdict` had to gain a `Closes #<issue>` body, since the stub is
   now subject to the same predicate as a real response.
 
+**Amendment (2026-12-18, [#303](https://github.com/freaxnx01/agent-workflow/issues/303)):**
+the consequence "Signal 2 is the only signal that ever fires" rested on a premise that
+measurement did not confirm. 192 of 199 `app/github-actions`-authored PRs with a closing
+keyword carry the reference, so Signal 1 normally fires on pipeline PRs too. Signal 2
+stays required, because the reference can be missing: one of the seven had a malformed
+keyword, and the other six are all from one private sandbox repository, where
+App-authored PRs are linked. Why is not established. Closing a PR is not the cause: a
+second count on 2026-12-30 found 24 of 29 closed ones still linked. The decision itself
+is unchanged.
+
 ## ADR-015 — The unattended lane drives `/enrich` through a nested `claude --print` session (2026-09-21)
 
 **Context.** `/autopilot` (#373) runs from a systemd timer. A timer runs a
@@ -2657,6 +2678,12 @@ cancel its own run to skip the gate, which ignores cancelled runs.
 mints and `ai_review_ai_merge_gate`'s were out of #592's scope and still take
 the full installation scope. Unchanged: the agents' write tokens can still push
 and enable auto-merge, bounded only by branch protection.
+
+**Amendment (2026-12-30, #638).** The review jobs' and both merge gates' mints in
+`agent-implement.yml` are scoped too. None requests `actions: write`; `ai_review_ai_merge_gate`, which runs
+no agent, requests `actions: read` because `gh pr checks` needs it. A failed mint
+is a warning there as well; the gates' decision steps do not depend on it.
+`agent-review.yml` still mints with the full installation scope.
 
 ## ADR-021 — The run report carries a machine-readable run marker (2026-11-10)
 
@@ -3820,7 +3847,7 @@ step 7). As of 2026-09-21 game-tschau-sepp is
 pinned at `@v2` with a deprecated `pre-preview: true` and a stub still named
 `name: Claude` / `jobs: claude`. Tracked under freaxnx01/bridge#218.
 
-# FILE: agent-workflow/docs/ALARMS.md (@8292000)
+# FILE: agent-workflow/docs/ALARMS.md (@d29f0ee)
 
 # Pipeline alarms — what pauses the pipeline, and how to resume it
 
@@ -4040,7 +4067,9 @@ Four states, deliberately distinct:
 
 - **`pipeline-paused`** — the repo's pipeline is stopped. Nothing ran.
 - **`parked`** — *this issue* hit the attempt cap. Other issues are unaffected.
-- **`ai:review-blocked`** — the reviewer ran and refused to promote the PR.
+- **`ai:review-blocked`** — the reviewer ran and refused to promote the PR, or the
+  review job did not finish; the comment says which. An unmet runner toolchain ends
+  the review job too, so that issue carries `ai:runner-blocked` as well.
 - **`ai:runner-blocked`** — the reviewer never started; runner toolchain unmet.
 
 A stale alarm pauses the repo until it is closed. Every pause notice names the
@@ -5439,7 +5468,7 @@ Key design rationale captured in the conversation that produced this doc:
 When in doubt, prefer the simpler choice. This pipeline is for a single user;
 over-engineering is the failure mode, not under-engineering.
 
-# FILE: agent-workflow/docs/glossary.md (@326450b)
+# FILE: agent-workflow/docs/glossary.md (@a7dbc4b)
 
 # Glossary
 
@@ -5634,7 +5663,7 @@ three a report actually shows and which denominator each uses. In short:
 at and a human then fixed still counts.
 
 Definition kept there rather than duplicated here, because it comes with caveats
-(a hand-closed issue never counts; a PR with no closing reference never counts)
+(a hand-closed issue never counts; neither does a PR whose merge left it open)
 that are useless separated from it.
 
 ## SDLC
@@ -5838,7 +5867,7 @@ None acted on yet.
   markdownlint + pre-commit; scope `cliff.toml` so `commands/` edits don't churn
   a consumer-facing changelog.
 
-# FILE: bridge/README.md (@f5dea6a)
+# FILE: bridge/README.md (@2e7ff21)
 
 # bridge
 
@@ -6065,14 +6094,17 @@ export BRIDGE_DEFAULT_AGENT_ARGS="--remote-control --dangerously-skip-permission
 
 Both apply to `bridge <repo>`, `bridge open <repo>`, and the interactive picker. Explicit `--agent X` on the command line overrides `BRIDGE_DEFAULT_AGENT`; the `*_ARGS` env var is only appended when the agent comes from the env-var default (so launching `--agent code` doesn't get Claude's flags). Unset both and you're back to cd-only.
 
-- `BRIDGE_LAUNCHER` — which multiplexer `bridge nav` launches agent sessions
+- `BRIDGE_LAUNCHER` — which multiplexer bridge launches agent sessions
   into: `tmux` or `herdr`. Unset (the default) autodetects: `herdr` when
   `HERDR_ENV=1` (Herdr sets it in every managed pane), otherwise `tmux`.
   In Herdr mode nav opens one tab per session and stays running in its own
   tab, and the dashboard shows Herdr's agent lifecycle — including which
   agents are **blocked** waiting on you. Precedence: this variable, then
-  `HERDR_ENV` autodetection, then the tmux default. Note that the shell
-  `bridge open <repo>` path still uses tmux.
+  `HERDR_ENV` autodetection, then the tmux default. In Herdr mode the shell
+  path follows: `bridge <repo>`, `bridge open <repo>` and the picker open —
+  or reuse, if nav already opened it — the repo's Herdr tab, and leave the
+  calling shell where it is instead of replacing it. `bridge launch` and
+  `bridge sessions` still use tmux.
 
 Known agents: `claude`, `copilot`, `opencode`, `code`. See `internal/agents/agents.go`.
 
@@ -7009,7 +7041,7 @@ That is every route the server serves, except the two named open ones:
 5. Open the page and enter the token once with the 🔑 button.
 6. Click Enrich on one GitHub issue and check that a session card appears under Running.
 
-# FILE: bridge/docs/dispatch.md (@dbebec3)
+# FILE: bridge/docs/dispatch.md (@5dcb50b)
 
 # bridge dispatch
 
@@ -7477,9 +7509,9 @@ The host's billing label is applied before step 1, so a billing failure leaves
 no `ai:retrying` behind.
 
 A failure stops the sequence and the error names the step. `ai:failed` is never
-touched; the next run report replaces the status label. (`workflow_dispatch`
-would be simpler, but the consumer `agent.yml` has no such trigger —
-agent-workflow #351.)
+touched; the next run report replaces the status label. (A
+`workflow_dispatch` would be simpler, and this repo's `agent.yml` has had that
+trigger since #550, but a consumer's `agent.yml` may not.)
 
 **Ordering and caps.** Retries go through the same `Order` ladder, the same
 nightly / global / per-repo / lane caps and the same budget rung as new
@@ -7723,7 +7755,7 @@ journalctl --user -u bridge-dispatch -n 20
 
 Dry-run changes nothing in the forge, so there is no risk. The first real dispatch run is a deliberate choice after validation.
 
-# FILE: bridge/docs/mcp-cheatsheet.md (@f532641)
+# FILE: bridge/docs/mcp-cheatsheet.md (@ba976ae)
 
 # Bridge MCP — cheat sheet
 
@@ -7774,8 +7806,15 @@ compared in constant time. Alternatively `--auth=oauth` makes bridge its own
 OAuth 2.1 authorization server for Claude custom connectors; see the
 README's [`--auth=oauth`](../README.md#--authoauth) section.
 
-Every confirmed write (`confirm: true`) is appended to an audit log, success
-or error: `$BRIDGE_AUDIT_LOG_PATH`, else `$XDG_STATE_HOME/bridge/audit.jsonl`,
+Every confirmed write (`confirm: true`) that reaches a policy gate or the forge
+is appended to an audit log with outcome `success`, `error`, or `refused` — a
+policy gate turned it down before the forge was called (`put_file`'s path
+allowlist or missing `sha`, `update_repo`'s `archived: true` without
+`--allow-destructive`). A call rejected before that — missing required
+arguments, or a `forge` that isn't configured or can't write files — leaves no
+entry at all. Drafts (`confirm: false`) are never logged, denied ones
+included. Location:
+`$BRIDGE_AUDIT_LOG_PATH`, else `$XDG_STATE_HOME/bridge/audit.jsonl`,
 else `~/.local/state/bridge/audit.jsonl`.
 
 ### Request log
@@ -7819,7 +7858,7 @@ and listens until `SIGINT`/`SIGTERM` (graceful shutdown, 10s drain).
 | `--allow-destructive` | `false` | Lets confirmed destructive changes run. Today that's only `update_repo` with `archived: true` |
 | `--auth` | `static` | `static` (bearer token from `BRIDGE_MCP_TOKEN`) or `oauth` (see the README). `--no-auth` with `--auth=oauth` is a startup error |
 | `--no-auth` | `false` | Skips the bearer check. **Loopback only** — the server refuses to start otherwise |
-| `--put-file-allowlist` | `docs/**/*.md,*.md` | Comma-separated path patterns `put_file` may write to; `.github/**` is always denied regardless |
+| `--put-file-allowlist` | `docs/**/*.md,*.md` | Comma-separated path patterns `put_file` may write to. Each entry is `dir/**` (any path under `dir/`, at any depth, `dir` itself included), `dir/**/<glob>` (any path under `dir/`, at any depth, whose file name matches `<glob>` — as in the default `docs/**/*.md`), a root-level `*.ext` glob (no `/` in the path), or an exact path. `.github/**` is always denied regardless |
 
 ### Environment variables
 
