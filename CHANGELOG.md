@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **commands:** `/focus` keeps work to at most 3 active projects across repos: one-screen overview with a single next step, `idea` to park ideas, `switch` to swap projects, `review` once a week
 - **envelope:** AI merge refuses a PR that GitHub does not link to its issue (ADR-002
   gate 8), because merging it may leave the issue open. The PR stays draft with
   `ai:review-blocked`. A link list that cannot be read also blocks. The human-merge

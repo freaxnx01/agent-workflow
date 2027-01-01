@@ -37,6 +37,13 @@ allowlist a repo cannot opt itself into, and its default is a dry run — see
 For the interactive, human-in-the-loop version, run `/enrich-batch`: it asks
 the design questions before and after fanning out `/enrich --headless`.
 
+### Which project at all
+
+The path above works inside one repo. `/focus` sits before it: it reads a private
+`FOCUS.md` (at most 3 active projects), shows what waits for you across repos, where
+the work of the last week really went, and exactly one next step. New ideas are parked
+with `/focus idea`, and `/focus switch` starts a project only when another gives way.
+
 ### The advisor
 
 `/factory-advisor <topic>` turns a Claude Code session into the Software Factory
