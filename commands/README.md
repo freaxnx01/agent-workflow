@@ -80,6 +80,11 @@ before `push-release`. Stops and names any missing recipe instead of improvising
 **Idea capture** (forge-agnostic, local — precedes the issue funnel):
 `/capture-idea <idea>` — jot an idea into the current repo's `docs/ideas.md`.
 
+**Focus** (relies on `gh`, across all repos): `/focus` — one screen with the main
+project's goal, what waits for you and the one next step, from a private `FOCUS.md`
+with at most 3 active projects. `/focus idea <text>` parks an idea, `/focus switch
+<project>` makes room before it starts something new, `/focus review` is the weekly look.
+
 > **Feedback intake** is no longer a command. Paste tester notes and the
 > [`processing-test-feedback`](../skills/processing-test-feedback/SKILL.md) skill
 > engages on its own — or invoke it as `/processing-test-feedback`. It triages a
