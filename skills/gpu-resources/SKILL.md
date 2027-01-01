@@ -15,8 +15,9 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
 - **GPU browsers (local sessions):** always-on Chromes in homelab containers, each with a
   CDP relay. direnv exports every endpoint as a `PW_CDP_ENDPOINT*` variable: the primary
   `PW_CDP_ENDPOINT` (cirrus, Vega 11) plus one per further host, e.g.
-  `PW_CDP_ENDPOINT_FUTRO` (UHD 600) and `PW_CDP_ENDPOINT_ZIMA` (HD 500). `PW_CDP_FALLBACKS`
-  is the comma-separated order the tests fall back in. Never hard-code the list: read
+  `PW_CDP_ENDPOINT_ODROID` (Intel UHD), `PW_CDP_ENDPOINT_FUTRO` (UHD 600) and
+  `PW_CDP_ENDPOINT_ZIMA` (HD 500). `PW_CDP_FALLBACKS` is the comma-separated order the
+  tests fall back in. Never hard-code the list: read
   whatever `PW_CDP_ENDPOINT*` variables direnv exports, so a new host shows up by itself.
 - **Linux CI runners** (label `gpu-browser`, plus one per host): `gpu-cirrus` (Vega 11),
   `gpu-odroid` (Intel UHD), `gpu-futro` (UHD 600). Always on.
