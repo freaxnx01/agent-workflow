@@ -1,6 +1,6 @@
 ---
 name: processing-test-feedback
-description: Use when triaging unstructured or mixed-language (English/German) tester notes, QA feedback, or bug-bash jottings — possibly with screenshots/videos attached — turning a batch of raw notes into per-entry decisions of GitHub/Forgejo issue vs TODO.md entry vs implement-now, with dedup against existing issues and resumable state across sessions.
+description: Use when triaging unstructured or mixed-language (English/German) tester notes, QA feedback, or bug-bash jottings — possibly with screenshots/videos attached — turning a batch of raw notes into per-entry decisions of GitHub/Forgejo issue vs TODO.md entry vs implement-now, with dedup against existing issues and resumable state across sessions. Also processes the anomaly service (patrol and X-key reports from game-* repos, "Anomalien abholen"): files/links issues, uploads evidence, reports cause and fix back.
 ---
 
 # Processing Test Feedback
@@ -139,6 +139,12 @@ Testhub feedback — <game> v<version> — YYYY-MM-DD
   and commit. `test-todo.md` may go straight to main where the repo allows it, else a PR.
   Show these in the triage table as their own rows, disposition **tick test-todo**. A ✓ line
   with no exact match is never guessed: list it back to the human.
+
+## Anomaly service (game-rhyflitzer and other game-* repos)
+
+Moved to the game-rhyflitzer project skill **`anomaly-service`** (`.claude/skills/anomaly-service/` in that repo):
+"Anomalien abholen", stats, status back, the check-back ("nicht mehr gesehen"), before/after pictures and the
+service's maintenance. Use that skill; this one only applies its disposition rubric below to the triage table.
 
 ## Disposition rubric — decide in this order, first match wins
 
