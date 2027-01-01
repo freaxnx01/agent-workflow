@@ -131,6 +131,17 @@ push-release:
     v="$(cat VERSION)"
     git push origin main "v$v"
 
+# === Skills ==================================================================
+
+# Zip one user skill for upload in the Claude app (Settings → Capabilities → Skills)
+skill-zip name:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="${TMPDIR:-/tmp}/{{name}}.zip"
+    rm -f "$out"
+    cd {{justfile_directory()}}/skills && python3 -m zipfile -c "$out" "{{name}}"
+    echo "$out"
+
 # === Cleanup =================================================================
 
 # Remove generated artifacts

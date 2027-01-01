@@ -15,6 +15,7 @@ and picks up changes with a `git pull`.
 | [`email-style.md`](email-style.md) | Opt-in | Mail drafts open with a `TL;DR:` block carrying the actual conclusion, then stay short — the mail holds the conclusion and the asks, not the derivation; detail is held back (no offer line), not pasted in. |
 | [`temp-files.md`](temp-files.md) | Default | Throwaway files go in the session scratchpad or the OS temp dir, not a hand-picked fixed folder like `C:\Temp`; a shared folder only when another identity (app pool, service, elevated process) must read it, in a per-task subfolder; clean up before finishing. |
 | [`decision-interview.md`](decision-interview.md) | Default | Decisions Claude needs from you are asked as a structured interview (`AskUserQuestion`) with concrete options and the recommendation marked — never left as open questions buried in the answer. Action items stay with `task-checklist.md`. |
+| [`gh-token-handover.md`](gh-token-handover.md) | Opt-in | When a session needs a new or renewed GitHub token, it prints one `/gh-token …` line for the `gh-token` skill in the Claude desktop app instead of a click guide, and waits for „Token liegt". |
 
 > `README.md` (this file) is **not** `@`-imported — the installer skips it. A new
 > `*.md` dropped into this directory is **opt-in** until it is listed in
