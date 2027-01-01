@@ -8096,7 +8096,7 @@ bridge and the Claude Agents view are complementary, not overlapping. **bridge i
 | Replicating session transcript/interrupt in bridge | **No** — Agents view owns this |
 | More forges, more clone targets, multi-base improvements | **Yes** — pure local-first value |
 
-# FILE: ai-instructions/README.md (@f3046a4)
+# FILE: ai-instructions/README.md (@b3dbf8f)
 
 # AI Coding Agent Instructions
 
@@ -8276,6 +8276,7 @@ Idempotent: safe to run for first-time setup **or** to refresh an already-initia
 | `go` | `.ai/stacks/go.md` | Go (modules) · Cobra CLI · Bubble Tea / Bubbles / Lipgloss TUI · stdlib `net/http` ServeMux · `log/slog` · stdlib `testing` + hand-rolled fakes · `golangci-lint` · `govulncheck` · ldflags version injection |
 | `ci` | `.ai/stacks/ci.md` | Bash · GitHub Actions reusable workflows + composite actions · `actionlint` + `shellcheck` · `act` |
 | `browser-game` | `.ai/stacks/browser-game.md` | Vanilla HTML/CSS/JS browser games · static GitHub Pages · `<canvas>` + rAF game loop · manual-WebRTC P2P · release on every live push (`release.json` beta/stable, tag + `version.js` at deploy) · hand-written bilingual changelog + in-game release notes · buildless (manual playtest gate) |
+| `browser-game-vite` | `.ai/stacks/browser-game-vite.md` | Large browser games in TypeScript · built with Vite, tested with Vitest · static GitHub Pages via Actions |
 | `gdscript-godot` | `.ai/stacks/gdscript-godot.md` | Godot Engine 4.x · typed GDScript · scene/script pairing · Input Map actions · GUT for pure-logic tests · manual playtest gate · headless export CI |
 | `shell-scripts` | `.ai/stacks/shell-scripts.md` | Personal Bash/PowerShell automation script collections · no build step · Windows PowerShell 5.1 compatibility by default · shellcheck / PSScriptAnalyzer · Bats / Pester where logic justifies it |
 
