@@ -19,7 +19,7 @@ Read-only; never changes a runner, a workflow or a container. Argument: an optio
   is the comma-separated order the tests fall back in. Never hard-code the list: read
   whatever `PW_CDP_ENDPOINT*` variables direnv exports, so a new host shows up by itself.
 - **Linux CI runners** (label `gpu-browser`, plus one per host): `gpu-cirrus` (Vega 11),
-  `gpu-odroid` (Intel UHD), `gpu-futro` (UHD 600). Always on.
+  `gpu-odroid-plus` (Intel UHD), `gpu-futro` (UHD 600). Always on.
 - **Windows CI runners** (label `gpu-windows`): `gpu-desktop-1..N` (N set at install,
   max 4) on the maintainer's desktop (RX 7700 XT), one service each. Online only while
   that PC is on. Each job starts its own Chromium on debug port `9222 + i`, so between
