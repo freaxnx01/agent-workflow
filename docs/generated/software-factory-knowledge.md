@@ -9,7 +9,7 @@
 > Each section starts with `# FILE: <repo>/<path> (@<sha>)`: the source file and
 > the last commit that touched it.
 
-# FILE: agent-workflow/README.md (@bd06d0c)
+# FILE: agent-workflow/README.md (@396fb00)
 
 # agent-workflow
 
@@ -177,7 +177,7 @@ commands/
            /issues  /prs  /triage  /queue  /route  /work  /milestone  /new  /enrich
            /enrich-phased  /parked  /roadmap  /done  (forge-agnostic)
            /capture-idea  /commands  /update-commands  /factory-advisor
-           /release-package
+           /release-package  /focus
 ```
 
 `setup/link-commands.sh` installs them into `~/.claude/commands/`, preserving the
